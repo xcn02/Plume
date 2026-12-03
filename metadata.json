@@ -1,0 +1,6 @@
+{
+  "name": "Plume",
+  "description": "Application Android de notes simples et Markdown avec synchronisation WebDAV (Infomaniak kDrive), DAVx5/SAF, CalDAV et Google Drive, widget et coffre chiffré AES-256.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

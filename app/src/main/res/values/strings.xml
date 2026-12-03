@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Plume</string>
+    <string name="widget_name">Notes Plume</string>
+    <string name="widget_description">Affiche vos notes épinglées ou récentes et permet de créer rapidement une note.</string>
+    <string name="google_web_client_id">647132911984-43qdug97q6844c2rtq815ej8q67e5u65.apps.googleusercontent.com</string>
+</resources>

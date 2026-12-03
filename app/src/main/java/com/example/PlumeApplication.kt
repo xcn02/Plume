@@ -1,0 +1,22 @@
+package com.example
+
+import android.app.Application
+import com.example.data.local.PlumeDatabase
+import com.example.data.local.PreferencesRepository
+import com.example.data.repository.NotesRepository
+import com.example.data.sync.BackupManager
+import com.example.data.sync.SyncOrchestrator
+
+class PlumeApplication : Application() {
+    val database: PlumeDatabase by lazy { PlumeDatabase.create(this) }
+    val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
+    val notesRepository: NotesRepository by lazy {
+        NotesRepository(database.noteDao(), preferencesRepository)
+    }
+    val syncOrchestrator: SyncOrchestrator by lazy {
+        SyncOrchestrator(this, database.noteDao(), preferencesRepository)
+    }
+    val backupManager: BackupManager by lazy {
+        BackupManager(this, database.noteDao())
+    }
+}

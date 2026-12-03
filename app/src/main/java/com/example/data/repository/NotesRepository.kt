@@ -1,0 +1,402 @@
+package com.example.data.repository
+
+import com.example.data.crypto.CryptoManager
+import com.example.data.local.NoteDao
+import com.example.data.local.PreferencesRepository
+import com.example.data.model.Note
+import com.example.data.model.NoteColor
+import com.example.data.model.NoteEntity
+import com.example.data.model.NoteRevision
+import com.example.data.model.NoteRevisionEntity
+import com.example.data.model.NoteType
+import com.example.data.model.SyncStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import java.text.Normalizer
+import java.util.UUID
+import javax.crypto.SecretKey
+
+class NotesRepository(
+    private val noteDao: NoteDao,
+    private val prefsRepo: PreferencesRepository
+) {
+    private val _vaultKeyFlow = MutableStateFlow<SecretKey?>(null)
+    private val _vaultUnlockedState = MutableStateFlow(false)
+    val vaultUnlocked: StateFlow<Boolean> = _vaultUnlockedState.asStateFlow()
+
+    fun observePublicNotes(): Flow<List<Note>> {
+        return noteDao.observePublicNotes().map { list ->
+            list.map { it.toDomain() }
+        }
+    }
+
+    fun observeVaultNotes(): Flow<List<Note>> {
+        return combine(noteDao.observeVaultNotes(), _vaultKeyFlow) { entities, key ->
+            if (key == null) {
+                emptyList()
+            } else {
+                entities.mapNotNull { entity ->
+                    runCatching {
+                        entity.copy(
+                            title = CryptoManager.decryptWithKey(entity.title, key),
+                            content = CryptoManager.decryptWithKey(entity.content, key),
+                            formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+                        ).toDomain()
+                    }.getOrNull()
+                }
+            }
+        }
+    }
+
+    suspend fun getNoteById(id: String): Note? {
+        val entity = noteDao.getNoteById(id) ?: return null
+        if (!entity.isVaulted) return entity.toDomain()
+        val key = _vaultKeyFlow.value ?: return null
+        return runCatching {
+            entity.copy(
+                title = CryptoManager.decryptWithKey(entity.title, key),
+                content = CryptoManager.decryptWithKey(entity.content, key),
+                formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+            ).toDomain()
+        }.getOrNull()
+    }
+
+    suspend fun createNote(
+        type: NoteType,
+        color: NoteColor = NoteColor.PAPER,
+        isVaulted: Boolean = false
+    ): Note {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val note = Note(
+            id = id,
+            title = "",
+            content = "",
+            type = type,
+            color = color,
+            tags = emptyList(),
+            isPinned = false,
+            isVaulted = isVaulted,
+            isDeleted = false,
+            createdAt = now,
+            updatedAt = now,
+            remoteFilename = buildRemoteFilename("", id, type, isVaulted),
+            remoteEtag = null,
+            syncStatus = SyncStatus.PENDING
+        )
+        saveNote(note)
+        return note
+    }
+
+    suspend fun saveNote(note: Note) {
+        val now = System.currentTimeMillis()
+        val filename = buildRemoteFilename(note.title, note.id, note.type, note.isVaulted)
+        val updated = note.copy(
+            updatedAt = now,
+            remoteFilename = filename,
+            syncStatus = SyncStatus.PENDING
+        )
+        val entity = if (updated.isVaulted) {
+            val key = _vaultKeyFlow.value
+                ?: throw IllegalStateException("Vault is locked")
+            NoteEntity(
+                id = updated.id,
+                title = CryptoManager.encryptWithKey(updated.title, key),
+                content = CryptoManager.encryptWithKey(updated.content, key),
+                type = updated.type,
+                color = updated.color,
+                tagsCsv = updated.tags.joinToString(","),
+                isPinned = updated.isPinned,
+                isVaulted = true,
+                isDeleted = updated.isDeleted,
+                createdAt = updated.createdAt,
+                updatedAt = updated.updatedAt,
+                remoteFilename = updated.remoteFilename,
+                remoteEtag = updated.remoteEtag,
+                syncStatus = updated.syncStatus,
+                formattingJson = if (updated.formattingJson.isNotBlank()) {
+                    CryptoManager.encryptWithKey(updated.formattingJson, key)
+                } else {
+                    ""
+                },
+                fontStyleOverride = updated.fontStyleOverride,
+                fontSizeOverride = updated.fontSizeOverride,
+                isReadOnly = updated.isReadOnly
+            )
+        } else {
+            updated.toEntity()
+        }
+        noteDao.upsertNote(entity)
+        recordRevisionIfNeeded(entity, now)
+    }
+
+    private suspend fun recordRevisionIfNeeded(entity: NoteEntity, now: Long) {
+        val latest = noteDao.getLatestRevisionForNote(entity.id)
+        val shouldRecord = if (latest == null) {
+            entity.content.isNotBlank() || entity.title.isNotBlank()
+        } else {
+            val timeElapsed = now - latest.createdAt
+            val contentChanged = latest.content != entity.content || latest.title != entity.title
+            val significantDelta = kotlin.math.abs(latest.content.length - entity.content.length) >= 40
+            contentChanged && (timeElapsed >= 120_000L || significantDelta)
+        }
+        if (shouldRecord) {
+            noteDao.insertRevision(
+                NoteRevisionEntity(
+                    noteId = entity.id,
+                    title = entity.title,
+                    content = entity.content,
+                    formattingJson = entity.formattingJson,
+                    createdAt = now
+                )
+            )
+            noteDao.pruneOldRevisions(entity.id, keepCount = 12)
+        }
+    }
+
+    fun observeRevisions(noteId: String, isVaulted: Boolean): Flow<List<NoteRevision>> {
+        return combine(noteDao.observeRevisionsForNote(noteId), _vaultKeyFlow) { list, key ->
+            list.mapNotNull { rev ->
+                if (!isVaulted) {
+                    NoteRevision(
+                        id = rev.id,
+                        noteId = rev.noteId,
+                        title = rev.title,
+                        content = rev.content,
+                        formattingJson = rev.formattingJson,
+                        createdAt = rev.createdAt
+                    )
+                } else if (key == null) {
+                    null
+                } else {
+                    runCatching {
+                        NoteRevision(
+                            id = rev.id,
+                            noteId = rev.noteId,
+                            title = CryptoManager.decryptWithKey(rev.title, key),
+                            content = CryptoManager.decryptWithKey(rev.content, key),
+                            formattingJson = decryptFormattingIfPresent(rev.formattingJson, key),
+                            createdAt = rev.createdAt
+                        )
+                    }.getOrNull()
+                }
+            }
+        }
+    }
+
+    suspend fun togglePin(noteId: String) {
+        val note = getNoteById(noteId) ?: return
+        saveNote(note.copy(isPinned = !note.isPinned))
+    }
+
+    suspend fun batchSetPin(noteIds: Set<String>, pinned: Boolean) {
+        for (id in noteIds) {
+            val note = getNoteById(id) ?: continue
+            if (note.isPinned != pinned) saveNote(note.copy(isPinned = pinned))
+        }
+    }
+
+    suspend fun batchSetColor(noteIds: Set<String>, color: NoteColor) {
+        for (id in noteIds) {
+            val note = getNoteById(id) ?: continue
+            saveNote(note.copy(color = color))
+        }
+    }
+
+    suspend fun batchSoftDelete(noteIds: Set<String>) {
+        for (id in noteIds) {
+            noteDao.softDeleteNote(id)
+        }
+    }
+
+    suspend fun batchMoveToVault(noteIds: Set<String>) {
+        if (!_vaultUnlockedState.value) return
+        for (id in noteIds) {
+            moveNoteVaultState(id, true)
+        }
+    }
+
+    suspend fun moveNoteVaultState(noteId: String, moveToVault: Boolean): Boolean {
+        val key = _vaultKeyFlow.value ?: return false
+        val entity = noteDao.getNoteById(noteId) ?: return false
+        if (entity.isVaulted == moveToVault) return true
+
+        val plainNote = if (entity.isVaulted) {
+            runCatching {
+                entity.copy(
+                    title = CryptoManager.decryptWithKey(entity.title, key),
+                    content = CryptoManager.decryptWithKey(entity.content, key),
+                    formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+                ).toDomain()
+            }.getOrNull() ?: return false
+        } else {
+            entity.toDomain()
+        }
+
+        saveNote(plainNote.copy(isVaulted = moveToVault))
+        return true
+    }
+
+    suspend fun softDeleteNote(id: String) {
+        noteDao.softDeleteNote(id)
+    }
+
+    suspend fun restoreNote(note: Note) {
+        saveNote(note.copy(isDeleted = false))
+    }
+
+    fun observeTrashNotes(): Flow<List<Note>> {
+        return noteDao.observeTrashNotes().map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun restoreFromTrash(id: String) {
+        noteDao.restoreFromTrash(id)
+    }
+
+    suspend fun hardDeleteNote(id: String) {
+        noteDao.hardDeleteNote(id)
+    }
+
+    suspend fun emptyTrash() {
+        noteDao.emptyTrash()
+    }
+
+    suspend fun hasVaultPassword(): Boolean {
+        return !prefsRepo.getVaultVerificationToken().isNullOrBlank()
+    }
+
+    suspend fun setupVaultPassword(password: String, enableBiometric: Boolean): Boolean {
+        if (password.length < 6) return false
+        val (token, key) = CryptoManager.createMasterVerificationToken(password)
+        prefsRepo.setVaultVerificationToken(token)
+        prefsRepo.setVaultBiometric(enableBiometric, if (enableBiometric) password else null)
+        _vaultKeyFlow.value = key
+        _vaultUnlockedState.value = true
+        return true
+    }
+
+    suspend fun changeMasterPassword(currentPassword: String, newPassword: String): Boolean {
+        if (newPassword.length < 6) return false
+        val token = prefsRepo.getVaultVerificationToken() ?: return false
+        val oldKey = CryptoManager.verifyMasterPassword(currentPassword, token) ?: return false
+        val (newToken, newKey) = CryptoManager.createMasterVerificationToken(newPassword)
+
+        // Re-encrypt all existing vaulted notes with the new key
+        val vaultedEntities = noteDao.getAllNotesIncludingDeleted().filter { it.isVaulted }
+        val reEncrypted = vaultedEntities.map { entity ->
+            val plainTitle = runCatching { CryptoManager.decryptWithKey(entity.title, oldKey) }.getOrNull() ?: ""
+            val plainContent = runCatching { CryptoManager.decryptWithKey(entity.content, oldKey) }.getOrNull() ?: ""
+            val plainFormatting = decryptFormattingIfPresent(entity.formattingJson, oldKey)
+            entity.copy(
+                title = CryptoManager.encryptWithKey(plainTitle, newKey),
+                content = CryptoManager.encryptWithKey(plainContent, newKey),
+                formattingJson = if (plainFormatting.isNotBlank()) {
+                    CryptoManager.encryptWithKey(plainFormatting, newKey)
+                } else {
+                    ""
+                }
+            )
+        }
+        noteDao.upsertNotes(reEncrypted)
+        prefsRepo.setVaultVerificationToken(newToken)
+        if (prefsRepo.getBiometricWrappedPassword() != null) {
+            prefsRepo.setVaultBiometric(true, newPassword)
+        }
+        _vaultKeyFlow.value = newKey
+        _vaultUnlockedState.value = true
+        return true
+    }
+
+    private fun decryptFormattingIfPresent(raw: String, key: SecretKey): String {
+        if (raw.isBlank()) return ""
+        return runCatching { CryptoManager.decryptWithKey(raw, key) }.getOrElse { "" }
+    }
+
+    suspend fun unlockVault(password: String): Boolean {
+        val token = prefsRepo.getVaultVerificationToken() ?: return false
+        val key = CryptoManager.verifyMasterPassword(password, token) ?: return false
+        _vaultKeyFlow.value = key
+        _vaultUnlockedState.value = true
+        return true
+    }
+
+    suspend fun unlockVaultWithBiometric(): Boolean {
+        val savedPass = prefsRepo.getBiometricWrappedPassword() ?: return false
+        return unlockVault(savedPass)
+    }
+
+    fun lockVault() {
+        _vaultKeyFlow.value = null
+        _vaultUnlockedState.value = false
+    }
+
+    suspend fun getWidgetNotes(limit: Int = 6): List<Note> {
+        return noteDao.getWidgetNotes(limit).map { it.toDomain() }
+    }
+
+    companion object {
+        fun buildRemoteFilename(
+            title: String,
+            id: String,
+            type: NoteType,
+            isVaulted: Boolean
+        ): String {
+            val shortId = id.take(8)
+            val normalized = Normalizer.normalize(title.trim(), Normalizer.Form.NFD)
+                .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+                .replace("[^a-zA-Z0-9\\-_ ]".toRegex(), "")
+                .trim()
+                .replace("\\s+".toRegex(), "_")
+                .take(40)
+                .ifBlank { "note" }
+            val ext = if (isVaulted) "plume.enc" else type.extension
+            return "${normalized}__${shortId}.$ext"
+        }
+    }
+}
+
+fun NoteEntity.toDomain(): Note = Note(
+    id = id,
+    title = title,
+    content = content,
+    type = type,
+    color = color,
+    tags = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+    isPinned = isPinned,
+    isVaulted = isVaulted,
+    isDeleted = isDeleted,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    remoteFilename = remoteFilename,
+    remoteEtag = remoteEtag,
+    syncStatus = syncStatus,
+    formattingJson = formattingJson,
+    fontStyleOverride = fontStyleOverride,
+    fontSizeOverride = fontSizeOverride,
+    isReadOnly = isReadOnly
+)
+
+fun Note.toEntity(): NoteEntity = NoteEntity(
+    id = id,
+    title = title,
+    content = content,
+    type = type,
+    color = color,
+    tagsCsv = tags.joinToString(","),
+    isPinned = isPinned,
+    isVaulted = isVaulted,
+    isDeleted = isDeleted,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    remoteFilename = remoteFilename,
+    remoteEtag = remoteEtag,
+    syncStatus = syncStatus,
+    formattingJson = formattingJson,
+    fontStyleOverride = fontStyleOverride,
+    fontSizeOverride = fontSizeOverride,
+    isReadOnly = isReadOnly
+)

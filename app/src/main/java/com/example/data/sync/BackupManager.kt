@@ -1,0 +1,355 @@
+package com.example.data.sync
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.local.NoteDao
+import com.example.data.model.Note
+import com.example.data.model.NoteEntity
+import com.example.data.model.NoteType
+import com.example.data.model.SyncStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class ExternalFilePayload(
+    val uriString: String,
+    val displayName: String,
+    val content: String,
+    val noteType: NoteType,
+    val isWritable: Boolean
+)
+
+class BackupManager(
+    private val context: Context,
+    private val noteDao: NoteDao
+) {
+    suspend fun exportAllToZip(destUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val notes = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
+            val indexJson = NoteFileCodec.encodeIndex(notes)
+            context.contentResolver.openOutputStream(destUri)?.use { out ->
+                ZipOutputStream(out).use { zip ->
+                    zip.putNextEntry(ZipEntry(NoteFileCodec.INDEX_FILENAME))
+                    zip.write(indexJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+
+                    for (note in notes) {
+                        val content = if (note.isVaulted) {
+                            NoteFileCodec.serializeVaultNote(note)
+                        } else {
+                            NoteFileCodec.serializePublicNoteContent(note)
+                        }
+                        val name = note.remoteFilename.ifBlank { "${note.id}.${note.type.extension}" }
+                        zip.putNextEntry(ZipEntry(name))
+                        zip.write(content.toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                    }
+                }
+            } ?: throw IllegalStateException("Impossible d'écrire l'archive ZIP")
+            notes.size
+        }
+    }
+
+    suspend fun importFromZip(sourceUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val entries = mutableMapOf<String, String>()
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                ZipInputStream(input).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val name = entry.name.substringAfterLast('/')
+                            val text = zip.readBytes().toString(Charsets.UTF_8)
+                            entries[name] = text
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+            } ?: throw IllegalStateException("Impossible de lire l'archive ZIP")
+
+            val indexMap = entries[NoteFileCodec.INDEX_FILENAME]
+                ?.let { NoteFileCodec.decodeIndex(it) }
+                ?: emptyMap()
+
+            var imported = 0
+            val now = System.currentTimeMillis()
+            for ((filename, text) in entries) {
+                if (filename == NoteFileCodec.INDEX_FILENAME) continue
+                if (!isSupportedNoteFilename(filename)) continue
+                val parsed = NoteFileCodec.parseImportedNote(
+                    filename = filename,
+                    rawText = text,
+                    indexEntry = indexMap[filename],
+                    lastModified = now
+                )
+                noteDao.upsertNote(parsed.copy(syncStatus = SyncStatus.PENDING))
+                imported++
+            }
+            imported
+        }
+    }
+
+    suspend fun importSingleFiles(uris: List<Uri>): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            var count = 0
+            val now = System.currentTimeMillis()
+            for (uri in uris) {
+                val name = resolveDisplayName(uri) ?: "import_${now}.md"
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                    it.readText()
+                } ?: continue
+                val entity = NoteFileCodec.parseImportedNote(
+                    filename = name,
+                    rawText = text,
+                    indexEntry = null,
+                    lastModified = now
+                )
+                noteDao.upsertNote(entity.copy(syncStatus = SyncStatus.PENDING))
+                count++
+            }
+            count
+        }
+    }
+
+    suspend fun createShareNoteIntent(note: Note): Intent = withContext(Dispatchers.IO) {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeName = note.remoteFilename.ifBlank { "note.${note.type.extension}" }
+            .replace(".plume.enc", ".txt")
+        val file = File(exportDir, safeName)
+        val content = NoteFileCodec.serializePublicNoteContent(
+            NoteEntity(
+                id = note.id,
+                title = note.title,
+                content = note.content,
+                type = note.type,
+                color = note.color,
+                tagsCsv = note.tags.joinToString(","),
+                isPinned = note.isPinned,
+                isVaulted = false,
+                isDeleted = false,
+                createdAt = note.createdAt,
+                updatedAt = note.updatedAt,
+                remoteFilename = safeName
+            )
+        )
+        file.writeText(content, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        Intent(Intent.ACTION_SEND).apply {
+            type = if (note.type.extension == "md") "text/markdown" else "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, note.title.ifBlank { "Plume Note" })
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, content)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    suspend fun createSharePdfIntent(note: Note): Intent = withContext(Dispatchers.IO) {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val baseName = note.remoteFilename.ifBlank { note.id }
+            .substringBeforeLast('.')
+            .ifBlank { "note" }
+        val pdfFile = File(exportDir, "$baseName.pdf")
+
+        val pageWidth = 595
+        val pageHeight = 842
+        val margin = 44f
+        val maxWidth = pageWidth - margin * 2
+
+        val pdfDoc = android.graphics.pdf.PdfDocument()
+        var pageNum = 1
+        var page = pdfDoc.startPage(
+            android.graphics.pdf.PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create()
+        )
+        var canvas = page.canvas
+        var y = margin + 10f
+
+        val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(30, 29, 27)
+            textSize = 20f
+            isFakeBoldText = true
+        }
+        val metaPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(110, 102, 94)
+            textSize = 10f
+        }
+        val bodyPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(34, 33, 31)
+            textSize = 12f
+        }
+        val headingPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.rgb(193, 78, 34)
+            textSize = 15f
+            isFakeBoldText = true
+        }
+
+        fun ensureSpace(needed: Float) {
+            if (y + needed > pageHeight - margin) {
+                pdfDoc.finishPage(page)
+                pageNum++
+                page = pdfDoc.startPage(
+                    android.graphics.pdf.PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create()
+                )
+                canvas = page.canvas
+                y = margin + 10f
+            }
+        }
+
+        fun drawWrapped(text: String, paint: android.graphics.Paint, lineStep: Float) {
+            if (text.isEmpty()) {
+                y += lineStep * 0.6f
+                return
+            }
+            var start = 0
+            while (start < text.length) {
+                val count = paint.breakText(text, start, text.length, true, maxWidth, null)
+                val end = (start + count).coerceAtLeast(start + 1)
+                ensureSpace(lineStep)
+                canvas.drawText(text, start, end, margin, y, paint)
+                y += lineStep
+                start = end
+            }
+        }
+
+        val displayTitle = note.title.ifBlank { "Note" }
+        drawWrapped(displayTitle, titlePaint, 26f)
+
+        val dateStr = java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(note.updatedAt))
+        val tagStr = if (note.tags.isNotEmpty()) " • ${note.tags.joinToString(" ") { "#$it" }}" else ""
+        drawWrapped("$dateStr$tagStr", metaPaint, 16f)
+        y += 8f
+
+        val dividerPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.rgb(218, 210, 197)
+            strokeWidth = 1f
+        }
+        canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
+        y += 16f
+
+        for (rawLine in note.content.lines()) {
+            val trimmed = rawLine.trimStart()
+            when {
+                trimmed.startsWith("# ") -> {
+                    y += 4f
+                    drawWrapped(trimmed.removePrefix("# "), headingPaint.apply { textSize = 16f }, 22f)
+                }
+                trimmed.startsWith("## ") -> {
+                    y += 3f
+                    drawWrapped(trimmed.removePrefix("## "), headingPaint.apply { textSize = 14.5f }, 20f)
+                }
+                trimmed.startsWith("### ") -> {
+                    y += 2f
+                    drawWrapped(trimmed.removePrefix("### "), headingPaint.apply { textSize = 13f }, 18f)
+                }
+                trimmed == "---" || trimmed == "***" || trimmed == "──────────" -> {
+                    ensureSpace(14f)
+                    canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
+                    y += 14f
+                }
+                else -> {
+                    val cleaned = rawLine
+                        .replace(Regex("""</?(?:u|small|big|span[^>]*|mark[^>]*)>"""), "")
+                        .replace("**", "")
+                        .replace("~~", "")
+                        .replace("==", "")
+                    drawWrapped(cleaned, bodyPaint, 17f)
+                }
+            }
+        }
+
+        pdfDoc.finishPage(page)
+        pdfFile.outputStream().use { pdfDoc.writeTo(it) }
+        pdfDoc.close()
+
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
+        Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_SUBJECT, displayTitle)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    suspend fun readExternalTextFile(uri: Uri): Result<ExternalFilePayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val name = resolveDisplayName(uri)?.takeIf { it.isNotBlank() } ?: "document.md"
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                it.readText()
+            } ?: throw IllegalStateException("Impossible de lire ce fichier")
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            val noteType = inferNoteTypeForFile(name, mime)
+            val isWritable = when {
+                uri.scheme == "file" -> uri.path?.let { File(it).canWrite() } ?: false
+                DocumentsContract.isDocumentUri(context, uri) ->
+                    DocumentFile.fromSingleUri(context, uri)?.canWrite() ?: true
+                else -> true // Attempt direct write via ContentResolver for FileProvider URIs; falls back on write error
+            }
+            ExternalFilePayload(
+                uriString = uri.toString(),
+                displayName = name,
+                content = text,
+                noteType = noteType,
+                isWritable = isWritable
+            )
+        }
+    }
+
+    suspend fun writeExternalTextFile(uri: Uri, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (uri.scheme == "file") {
+                val path = uri.path ?: throw IllegalStateException("Chemin de fichier invalide")
+                File(path).writeText(content, Charsets.UTF_8)
+                return@runCatching
+            }
+            val stream = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                ?: runCatching { context.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
+                ?: context.contentResolver.openOutputStream(uri, "w")
+                ?: throw IllegalStateException("Écriture impossible sur ce fichier")
+            stream.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return cursor.getString(idx)
+                }
+            }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun isSupportedNoteFilename(name: String): Boolean {
+        return name.endsWith(".md", true) ||
+            name.endsWith(".markdown", true) ||
+            name.endsWith(".txt", true) ||
+            name.endsWith(".plume.enc", true)
+    }
+
+    companion object {
+        fun inferNoteTypeForFile(filename: String, mimeType: String = ""): NoteType {
+            return if (
+                filename.endsWith(".md", ignoreCase = true) ||
+                filename.endsWith(".markdown", ignoreCase = true) ||
+                mimeType.contains("markdown", ignoreCase = true)
+            ) {
+                NoteType.MARKDOWN
+            } else {
+                NoteType.SIMPLE
+            }
+        }
+    }
+}

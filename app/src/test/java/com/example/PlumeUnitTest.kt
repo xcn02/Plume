@@ -1,0 +1,219 @@
+package com.example
+
+import com.example.data.crypto.CryptoManager
+import com.example.data.model.NoteColor
+import com.example.data.model.NoteEntity
+import com.example.data.model.NoteType
+import com.example.data.sync.CalDavSyncClient
+import com.example.data.sync.NoteFileCodec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PlumeUnitTest {
+
+    @Test
+    fun `vault password verification and AES-GCM encryption roundtrip`() {
+        val (token, key) = CryptoManager.createMasterVerificationToken("monMotDePasseSecret!")
+        assertNotNull(CryptoManager.verifyMasterPassword("monMotDePasseSecret!", token))
+        assertNull(CryptoManager.verifyMasterPassword("mauvaisMotDePasse", token))
+
+        val plain = "Note secrète avec accents éàù et Markdown **gras**."
+        val encrypted = CryptoManager.encryptWithKey(plain, key)
+        assertNotEquals(plain, encrypted)
+        val decrypted = CryptoManager.decryptWithKey(encrypted, key)
+        assertEquals(plain, decrypted)
+    }
+
+    @Test
+    fun `markdown file codec preserves title and body`() {
+        val note = NoteEntity(
+            id = "12345678-abcd-efgh",
+            title = "Courses kDrive",
+            content = "- [ ] Pain\n- [x] Lait",
+            type = NoteType.MARKDOWN,
+            color = NoteColor.SAGE,
+            remoteFilename = "Courses_kDrive__12345678.md"
+        )
+        val serialized = NoteFileCodec.serializePublicNoteContent(note)
+        val parsed = NoteFileCodec.parseImportedNote(
+            filename = note.remoteFilename,
+            rawText = serialized,
+            indexEntry = null,
+            lastModified = 1000L
+        )
+        assertEquals("Courses kDrive", parsed.title)
+        assertEquals("- [ ] Pain\n- [x] Lait", parsed.content)
+        assertEquals(NoteType.MARKDOWN, parsed.type)
+    }
+
+    @Test
+    fun `caldav vjournal serialization and parsing roundtrip`() {
+        val client = CalDavSyncClient()
+        val note = NoteEntity(
+            id = "note-uuid-99",
+            title = "Idée projet",
+            content = "Ligne 1\nLigne 2, avec virgule; et point-virgule",
+            type = NoteType.MARKDOWN,
+            color = NoteColor.TERRACOTTA,
+            tagsCsv = "travail,urgent",
+            isPinned = true
+        )
+        val ics = client.serializeNoteToVJournal(note)
+        val parsed = client.parseVJournal(ics, "note-uuid-99.ics")
+        assertNotNull(parsed)
+        assertEquals("note-uuid-99", parsed!!.uid)
+        assertEquals("Idée projet", parsed.summary)
+        assertEquals("Ligne 1\nLigne 2, avec virgule; et point-virgule", parsed.description)
+        assertEquals(NoteColor.TERRACOTTA, parsed.color)
+        assertEquals(NoteType.MARKDOWN, parsed.type)
+        assertEquals(true, parsed.isPinned)
+    }
+
+    @Test
+    fun `rich span engine toggles formatting and shifts spans cleanly on text edit`() {
+        val initial = listOf<com.example.ui.components.RichSpan>()
+        val bolded = com.example.ui.components.RichSpanEngine.toggleBooleanAttribute(
+            spans = initial,
+            start = 6,
+            end = 11,
+            getter = { it.bold }
+        ) { sp, v -> sp.copy(bold = v) }
+
+        assertEquals(1, bolded.size)
+        assertEquals(6, bolded[0].start)
+        assertEquals(11, bolded[0].end)
+        assertEquals(true, bolded[0].bold)
+
+        // Insert "very " before index 6 -> span should shift right by 5
+        val shifted = com.example.ui.components.RichSpanEngine.adjustSpansForTextChange(
+            spans = bolded,
+            oldText = "Hello world!",
+            newText = "Hello very world!",
+            activeStyle = com.example.ui.components.RichTextStyleState()
+        )
+        assertEquals(11, shifted[0].start)
+        assertEquals(16, shifted[0].end)
+
+        val encoded = com.example.ui.components.RichTextCodec.encodeSpans(shifted)
+        val decoded = com.example.ui.components.RichTextCodec.decodeSpans(encoded)
+        assertEquals(shifted, decoded)
+    }
+
+    @Test
+    fun `note colors remain bright in light mode and dark in dark mode`() {
+        NoteColor.entries.forEach { color ->
+            assertEquals(true, color.containerColor(isDark = false).red > 0.8f)
+            assertEquals(true, color.containerColor(isDark = true).red < 0.3f)
+        }
+    }
+
+    @Test
+    fun `smart paste converts html to markdown and simple rich spans`() {
+        val html = "<h1>Titre</h1><p>Texte en <b>gras</b> et <i>italique</i> avec <a href=\"https://example.org\">un lien</a></p>"
+
+        val mdResult = com.example.ui.components.SmartPasteHelper.convertHtml(html, NoteType.MARKDOWN)
+            as com.example.ui.components.SmartPasteResult.MarkdownPaste
+        assertEquals(true, mdResult.markdownText.contains("# Titre"))
+        assertEquals(true, mdResult.markdownText.contains("**gras**"))
+        assertEquals(true, mdResult.markdownText.contains("*italique*"))
+        assertEquals(true, mdResult.markdownText.contains("[un lien](https://example.org)"))
+
+        val simpleResult = com.example.ui.components.SmartPasteHelper.convertHtml(html, NoteType.SIMPLE)
+            as com.example.ui.components.SmartPasteResult.SimpleRichPaste
+        assertEquals(true, simpleResult.plainText.contains("gras"))
+        assertEquals(true, simpleResult.spans.any { it.bold })
+        assertEquals(true, simpleResult.spans.any { it.italic })
+
+        val cleanedBullets = com.example.ui.components.SmartPasteHelper.cleanPlainBulletsAndSpacing(
+            " Premier\n▪ Deuxième\n\n\n\nTroisième",
+            NoteType.MARKDOWN
+        )
+        assertEquals("- Premier\n- Deuxième\n\nTroisième", cleanedBullets)
+    }
+
+    @Test
+    fun `rich span engine splices pasted spans cleanly into existing text`() {
+        val existing = listOf(com.example.ui.components.RichSpan(start = 0, end = 5, bold = true))
+        val pastedSpans = listOf(com.example.ui.components.RichSpan(start = 0, end = 4, italic = true))
+        // "Hello world" -> insert "bold " at index 6 -> "Hello bold world"
+        val merged = com.example.ui.components.RichSpanEngine.replaceRangeWithFormatted(
+            existingSpans = existing,
+            oldLength = 11,
+            replaceStart = 6,
+            replaceEnd = 6,
+            insertedLength = 5,
+            insertedSpans = pastedSpans
+        )
+        assertEquals(2, merged.size)
+        assertEquals(true, merged.any { it.start == 0 && it.end == 5 && it.bold })
+        assertEquals(true, merged.any { it.start == 6 && it.end == 10 && it.italic })
+    }
+
+    @Test
+    fun `smart color advisor suggests matching palette colors and returns null for neutral text`() {
+        assertEquals(
+            NoteColor.TERRACOTTA,
+            com.example.ui.components.SmartColorAdvisor.suggestColor("Note", "Rien", listOf("urgent"))
+        )
+        assertEquals(
+            NoteColor.SAGE,
+            com.example.ui.components.SmartColorAdvisor.suggestColor("Liste", "- [ ] Pain", emptyList())
+        )
+        assertEquals(
+            NoteColor.MIST_BLUE,
+            com.example.ui.components.SmartColorAdvisor.suggestColor("Sprint", "Compte-rendu", listOf("travail"))
+        )
+        assertNull(
+            com.example.ui.components.SmartColorAdvisor.suggestColor("Mémo", "Texte quelconque sans mot clé", emptyList())
+        )
+    }
+
+    @Test
+    fun `secret search trigger matches trimmed case-insensitively and ignores blank`() {
+        assertEquals(true, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger("/pv", "/pv"))
+        assertEquals(true, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger(" /PV ", "/pv"))
+        assertEquals(true, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger("0407", "0407"))
+        assertEquals(false, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger("/p", "/pv"))
+        assertEquals(false, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger("", ""))
+        assertEquals(false, com.example.ui.viewmodel.NotesViewModel.matchesSecretTrigger("   ", "   "))
+    }
+
+    @Test
+    fun `external file helper detects markdown and plain text types`() {
+        assertEquals(NoteType.MARKDOWN, com.example.data.sync.BackupManager.inferNoteTypeForFile("README.md"))
+        assertEquals(NoteType.MARKDOWN, com.example.data.sync.BackupManager.inferNoteTypeForFile("notes.MARKDOWN"))
+        assertEquals(NoteType.MARKDOWN, com.example.data.sync.BackupManager.inferNoteTypeForFile("sans_extension", "text/markdown"))
+        assertEquals(NoteType.SIMPLE, com.example.data.sync.BackupManager.inferNoteTypeForFile("todo.txt", "text/plain"))
+    }
+
+    @Test
+    fun `external text file read and write roundtrip preserves exact markdown`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val tempFile = java.io.File(app.cacheDir, "external_test_doc.md")
+            val initialMd = "# Mon document externe\n\n- [ ] À faire\n- [x] Fait"
+            tempFile.writeText(initialMd, Charsets.UTF_8)
+
+            val backupManager = app.backupManager
+            val uri = android.net.Uri.fromFile(tempFile)
+            val readResult = backupManager.readExternalTextFile(uri).getOrThrow()
+            assertEquals("external_test_doc.md", readResult.displayName)
+            assertEquals(NoteType.MARKDOWN, readResult.noteType)
+            assertEquals(initialMd, readResult.content)
+            assertEquals(true, readResult.isWritable)
+
+            val updatedMd = "# Mon document externe\n\n- [x] À faire\n- [x] Fait\n\nAjout direct !"
+            backupManager.writeExternalTextFile(uri, updatedMd).getOrThrow()
+            assertEquals(updatedMd, tempFile.readText(Charsets.UTF_8))
+            tempFile.delete()
+        }
+    }
+}
