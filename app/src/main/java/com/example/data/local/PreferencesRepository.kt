@@ -18,8 +18,10 @@ import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.EditorLineSpacing
 import com.example.data.model.GoogleDriveConfig
+import com.example.data.model.HomeViewMode
 import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteType
+import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SafConfig
 import com.example.data.model.SyncLogEntry
 import com.example.data.model.SyncSettings
@@ -37,7 +39,7 @@ data class AppUiPreferences(
     val themeMode: AppThemeMode = AppThemeMode.WARM_PAPER,
     val useDynamicColor: Boolean = false,
     val language: AppLanguage = AppLanguage.FR,
-    val isGridView: Boolean = true,
+    val viewMode: HomeViewMode = HomeViewMode.GRID,
     val sortOrder: NoteSortOrder = NoteSortOrder.UPDATED_DESC,
     val editorFontSize: EditorFontSize = EditorFontSize.MEDIUM,
     val editorFontStyle: EditorFontStyle = EditorFontStyle.SANS,
@@ -51,8 +53,13 @@ data class AppUiPreferences(
     val hasVaultPassword: Boolean = false,
     val smartPasteEnabled: Boolean = true,
     val smartAutoColorEnabled: Boolean = false,
-    val vaultSecretTrigger: String = "/pv"
-)
+    val vaultSecretTrigger: String = "/pv",
+    val pinnedExternalFiles: List<PinnedExternalFile> = emptyList(),
+    val workspaceFolderUri: String = "",
+    val workspaceFolderName: String = ""
+) {
+    val isGridView: Boolean get() = viewMode == HomeViewMode.GRID
+}
 
 class PreferencesRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -62,6 +69,10 @@ class PreferencesRepository(private val context: Context) {
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val LANGUAGE = stringPreferencesKey("language")
         val IS_GRID_VIEW = booleanPreferencesKey("is_grid_view")
+        val VIEW_MODE = stringPreferencesKey("home_view_mode")
+        val PINNED_EXTERNAL_FILES_JSON = stringPreferencesKey("pinned_external_files_json")
+        val WORKSPACE_FOLDER_URI = stringPreferencesKey("workspace_folder_uri")
+        val WORKSPACE_FOLDER_NAME = stringPreferencesKey("workspace_folder_name")
         val SORT_ORDER = stringPreferencesKey("sort_order")
         val EDITOR_FONT_SIZE = stringPreferencesKey("editor_font_size")
         val EDITOR_FONT_STYLE = stringPreferencesKey("editor_font_style")
@@ -117,7 +128,9 @@ class PreferencesRepository(private val context: Context) {
             language = prefs[Keys.LANGUAGE]?.let {
                 runCatching { AppLanguage.valueOf(it) }.getOrNull()
             } ?: AppLanguage.FR,
-            isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
+            viewMode = prefs[Keys.VIEW_MODE]?.let {
+                runCatching { HomeViewMode.valueOf(it) }.getOrNull()
+            } ?: if (prefs[Keys.IS_GRID_VIEW] != false) HomeViewMode.GRID else HomeViewMode.LIST,
             sortOrder = prefs[Keys.SORT_ORDER]?.let {
                 runCatching { NoteSortOrder.valueOf(it) }.getOrNull()
             } ?: NoteSortOrder.UPDATED_DESC,
@@ -143,7 +156,12 @@ class PreferencesRepository(private val context: Context) {
             hasVaultPassword = !prefs[Keys.VAULT_VERIFICATION_TOKEN].isNullOrBlank(),
             smartPasteEnabled = prefs[Keys.SMART_PASTE_ENABLED] ?: true,
             smartAutoColorEnabled = prefs[Keys.SMART_AUTO_COLOR_ENABLED] ?: false,
-            vaultSecretTrigger = prefs[Keys.VAULT_SECRET_TRIGGER] ?: "/pv"
+            vaultSecretTrigger = prefs[Keys.VAULT_SECRET_TRIGGER] ?: "/pv",
+            pinnedExternalFiles = prefs[Keys.PINNED_EXTERNAL_FILES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<PinnedExternalFile>>(raw) }.getOrNull()
+            } ?: emptyList(),
+            workspaceFolderUri = prefs[Keys.WORKSPACE_FOLDER_URI] ?: "",
+            workspaceFolderName = prefs[Keys.WORKSPACE_FOLDER_NAME] ?: ""
         )
     }
 
@@ -202,7 +220,48 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setGridView(isGrid: Boolean) {
-        context.plumeDataStore.edit { it[Keys.IS_GRID_VIEW] = isGrid }
+        setViewMode(if (isGrid) HomeViewMode.GRID else HomeViewMode.LIST)
+    }
+
+    suspend fun setViewMode(mode: HomeViewMode) {
+        context.plumeDataStore.edit {
+            it[Keys.VIEW_MODE] = mode.name
+            it[Keys.IS_GRID_VIEW] = (mode == HomeViewMode.GRID)
+        }
+    }
+
+    suspend fun pinExternalFile(file: PinnedExternalFile) {
+        context.plumeDataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_EXTERNAL_FILES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<PinnedExternalFile>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val updated = (listOf(file) + current.filterNot { it.uriString == file.uriString }).take(30)
+            prefs[Keys.PINNED_EXTERNAL_FILES_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun unpinExternalFile(uriString: String) {
+        context.plumeDataStore.edit { prefs ->
+            val current = prefs[Keys.PINNED_EXTERNAL_FILES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<PinnedExternalFile>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val updated = current.filterNot { it.uriString == uriString }
+            prefs[Keys.PINNED_EXTERNAL_FILES_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun setWorkspaceFolder(uriString: String, displayName: String) {
+        context.plumeDataStore.edit { prefs ->
+            prefs[Keys.WORKSPACE_FOLDER_URI] = uriString
+            prefs[Keys.WORKSPACE_FOLDER_NAME] = displayName
+        }
+    }
+
+    suspend fun clearWorkspaceFolder() {
+        context.plumeDataStore.edit { prefs ->
+            prefs.remove(Keys.WORKSPACE_FOLDER_URI)
+            prefs.remove(Keys.WORKSPACE_FOLDER_NAME)
+        }
     }
 
     suspend fun setSortOrder(order: NoteSortOrder) {

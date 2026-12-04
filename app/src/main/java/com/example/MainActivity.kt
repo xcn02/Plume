@@ -160,6 +160,13 @@ private fun PlumeRootNavigation(
                 navController.navigate(EditorRoute(noteId = noteId))
                 handled = true
             }
+            PlumeWidgetKeys.ACTION_OPEN_EXTERNAL -> {
+                val extUri = intent.getStringExtra(PlumeWidgetKeys.EXTRA_EXTERNAL_URI.name)
+                if (!extUri.isNullOrBlank()) {
+                    navController.navigate(EditorRoute(externalUri = extUri))
+                    handled = true
+                }
+            }
             PlumeWidgetKeys.ACTION_NEW_SIMPLE -> {
                 navController.navigate(EditorRoute(noteId = null, initialType = NoteType.SIMPLE.name))
                 handled = true
@@ -199,7 +206,8 @@ private fun PlumeRootNavigation(
             context = app,
             notesRepository = app.notesRepository,
             prefsRepository = app.preferencesRepository,
-            syncOrchestrator = app.syncOrchestrator
+            syncOrchestrator = app.syncOrchestrator,
+            backupManager = app.backupManager
         )
     )
     val vaultVm: VaultViewModel = viewModel(
@@ -239,7 +247,7 @@ private fun PlumeRootNavigation(
                                 onSelectFilterType = notesVm::setTypeFilter,
                                 onToggleColorFilter = notesVm::toggleColorFilter,
                                 onToggleTagFilter = notesVm::toggleTagFilter,
-                                onToggleGridView = notesVm::toggleGridView,
+                                onSelectViewMode = notesVm::setViewMode,
                                 onOpenNote = { noteId ->
                                     navController.navigate(EditorRoute(noteId = noteId))
                                 },
@@ -259,6 +267,20 @@ private fun PlumeRootNavigation(
                                 onOpenExternalFile = { uriStr ->
                                     navController.navigate(EditorRoute(externalUri = uriStr))
                                 },
+                                onLinkWorkspaceFolder = notesVm::linkWorkspaceFolder,
+                                onUnlinkWorkspaceFolder = notesVm::unlinkWorkspaceFolder,
+                                onCreateFileInWorkspace = { title ->
+                                    notesVm.createFileInWorkspace(title) { createdUri ->
+                                        navController.navigate(EditorRoute(externalUri = createdUri))
+                                    }
+                                },
+                                onUnpinExternalFile = notesVm::unpinExternalFile,
+                                onRefreshExternalWorkspace = notesVm::refreshExternalWorkspace,
+                                onInlineNoteContentChange = notesVm::updateInlineNoteContent,
+                                onFlushInlineNoteContent = notesVm::flushInlineNoteContent,
+                                onRenameInlineNote = notesVm::renameInlineNote,
+                                onInlineExternalContentChange = notesVm::updateInlineExternalContent,
+                                onFlushInlineExternalContent = notesVm::flushInlineExternalContent,
                                 onUndoDelete = notesVm::undoDelete,
                                 onClearDeleted = notesVm::clearLastDeleted
                             )
@@ -339,7 +361,8 @@ private fun PlumeRootNavigation(
                                 factory = EditorViewModel.factory(
                                     context = app,
                                     notesRepository = app.notesRepository,
-                                    backupManager = app.backupManager
+                                    backupManager = app.backupManager,
+                                    prefsRepository = app.preferencesRepository
                                 )
                             )
                             LaunchedEffect(route) {
@@ -397,6 +420,12 @@ private fun PlumeRootNavigation(
                                         destUri = destUri,
                                         successMsg = strings.savedExternalFileToast,
                                         errorMsg = strings.externalFileWriteError
+                                    )
+                                },
+                                onToggleKeepExternalOpen = {
+                                    editorVm.toggleKeepExternalFileOpen(
+                                        keptToast = strings.keptOpenBadge,
+                                        removedToast = strings.unkeepFileOpenAction
                                     )
                                 },
                                 onClearStatus = editorVm::clearStatusMessage

@@ -22,19 +22,44 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
-      - name: Generate debug keystore with upload alias
+      - name: Prepare release signing keystore
+        env:
+          OFFLINE_KEYSTORE_BASE64: ${{ secrets.OFFLINE_KEYSTORE_BASE64 }}
+          OFFLINE_KEYSTORE_PASSWORD: ${{ secrets.OFFLINE_KEYSTORE_PASSWORD }}
+          OFFLINE_KEY_ALIAS: ${{ secrets.OFFLINE_KEY_ALIAS }}
+          OFFLINE_KEY_PASSWORD: ${{ secrets.OFFLINE_KEY_PASSWORD }}
         run: |
-          keytool -genkey -v -keystore debug.keystore -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$OFFLINE_KEYSTORE_BASE64" ]; then
+            echo "$OFFLINE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > release.keystore
+            KEY_PASS="${OFFLINE_KEY_PASSWORD:-$OFFLINE_KEYSTORE_PASSWORD}"
+            if [ -n "$OFFLINE_KEY_ALIAS" ] && [ "$OFFLINE_KEY_ALIAS" != "upload" ]; then
+              keytool -changealias \
+                -keystore release.keystore \
+                -storepass "$OFFLINE_KEYSTORE_PASSWORD" \
+                -alias "$OFFLINE_KEY_ALIAS" \
+                -destalias "upload" \
+                -keypass "$KEY_PASS" \
+              || keytool -changealias \
+                -keystore release.keystore \
+                -storepass "$OFFLINE_KEYSTORE_PASSWORD" \
+                -alias "$OFFLINE_KEY_ALIAS" \
+                -destalias "upload"
+            fi
+            echo "KEYSTORE_PATH=${{ github.workspace }}/release.keystore" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=$OFFLINE_KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$KEY_PASS" >> $GITHUB_ENV
+          else
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "KEYSTORE_PATH=${{ github.workspace }}/debug.keystore" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=android" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=android" >> $GITHUB_ENV
+          fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Release APK with Gradle
         run: ./gradlew assembleRelease
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
-          STORE_PASSWORD: android
-          KEY_PASSWORD: android
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4

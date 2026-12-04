@@ -6,6 +6,7 @@ import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
 import com.example.data.sync.CalDavSyncClient
 import com.example.data.sync.NoteFileCodec
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -214,6 +215,64 @@ class PlumeUnitTest {
             backupManager.writeExternalTextFile(uri, updatedMd).getOrThrow()
             assertEquals(updatedMd, tempFile.readText(Charsets.UTF_8))
             tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `widget prefs roundtrip stores target note, style and color override`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+        val widgetId = 9876
+        val config = com.example.widget.WidgetNoteConfig(
+            targetKey = com.example.widget.WidgetNoteConfig.forDbNote("note-123"),
+            style = com.example.widget.WidgetDisplayStyle.FULL_COLOR,
+            colorOverride = NoteColor.MIST_BLUE
+        )
+        com.example.widget.WidgetPrefs.saveConfig(app, widgetId, config)
+
+        val loaded = com.example.widget.WidgetPrefs.loadConfig(
+            app,
+            widgetId,
+            com.example.widget.WidgetDisplayStyle.TRANSLUCENT_PAPER
+        )
+        assertEquals("note-123", loaded.noteId)
+        assertNull(loaded.externalUri)
+        assertEquals(com.example.widget.WidgetDisplayStyle.FULL_COLOR, loaded.style)
+        assertEquals(NoteColor.MIST_BLUE, loaded.colorOverride)
+
+        com.example.widget.WidgetPrefs.deleteConfig(app, widgetId)
+        val afterDelete = com.example.widget.WidgetPrefs.loadConfig(
+            app,
+            widgetId,
+            com.example.widget.WidgetDisplayStyle.TRANSLUCENT_PAPER
+        )
+        assertEquals("", afterDelete.targetKey)
+        assertEquals(com.example.widget.WidgetDisplayStyle.TRANSLUCENT_PAPER, afterDelete.style)
+    }
+
+    @Test
+    fun `preferences repository persists view modes, kept-open files and workspace folder`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val prefs = app.preferencesRepository
+            prefs.setViewMode(com.example.data.model.HomeViewMode.VERTICAL_TABS)
+            prefs.pinExternalFile(
+                com.example.data.model.PinnedExternalFile(
+                    uriString = "content://docs/marktext/todo.md",
+                    displayName = "todo.md",
+                    noteType = NoteType.MARKDOWN,
+                    pinnedAt = 1234L
+                )
+            )
+            prefs.setWorkspaceFolder("content://tree/MarkText", "MarkText")
+
+            val ui = prefs.uiPreferences.first()
+            assertEquals(com.example.data.model.HomeViewMode.VERTICAL_TABS, ui.viewMode)
+            assertEquals(1, ui.pinnedExternalFiles.size)
+            assertEquals("todo.md", ui.pinnedExternalFiles[0].displayName)
+            assertEquals("MarkText", ui.workspaceFolderName)
+
+            prefs.unpinExternalFile("content://docs/marktext/todo.md")
+            prefs.clearWorkspaceFolder()
         }
     }
 }

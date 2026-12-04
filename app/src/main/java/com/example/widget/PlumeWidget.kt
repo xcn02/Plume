@@ -42,16 +42,18 @@ import kotlinx.coroutines.withContext
 object PlumeWidgetKeys {
     val EXTRA_ACTION = ActionParameters.Key<String>("plume_widget_action")
     val EXTRA_NOTE_ID = ActionParameters.Key<String>("plume_widget_note_id")
+    val EXTRA_EXTERNAL_URI = ActionParameters.Key<String>("plume_widget_external_uri")
     const val ACTION_OPEN_NOTE = "open_note"
+    const val ACTION_OPEN_EXTERNAL = "open_external"
     const val ACTION_NEW_SIMPLE = "new_simple"
     const val ACTION_NEW_MARKDOWN = "new_markdown"
 }
 
 object PlumeWidgetUpdater {
     suspend fun refreshAll(context: Context) {
-        runCatching {
-            PlumeWidget().updateAll(context)
-        }
+        runCatching { PlumeWidget().updateAll(context) }
+        runCatching { FullNoteWidget().updateAll(context) }
+        runCatching { StickyNoteWidget().updateAll(context) }
     }
 }
 

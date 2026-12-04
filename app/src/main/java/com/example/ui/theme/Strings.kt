@@ -197,7 +197,31 @@ data class PlumeStrings(
     val saveAsAction: String,
     val savedToPlumeToast: String,
     val savedExternalFileToast: String,
-    val externalFileWriteError: String
+    val externalFileWriteError: String,
+    // View modes, MarkText-style Workspace & Full-screen Widgets
+    val viewModeLabel: String,
+    val compactView: String,
+    val verticalTabsView: String,
+    val openFilesSection: String,
+    val workspaceFolderSection: String,
+    val linkMarkdownFolderAction: String,
+    val unlinkFolderAction: String,
+    val keepFileOpenAction: String,
+    val unkeepFileOpenAction: String,
+    val keptOpenBadge: String,
+    val newFileInFolderAction: String,
+    val openInEditorAction: String,
+    val selectTabPrompt: String,
+    val workspaceEmptyFolder: String,
+    val widgetConfigTitle: String,
+    val widgetConfigPickNote: String,
+    val widgetConfigStyle: String,
+    val widgetStylePaper: String,
+    val widgetStyleColor: String,
+    val widgetConfigNoNotes: String,
+    val renameTabAction: String,
+    val openFullEditorAction: String,
+    val tabTitleLabel: String
 )
 
 val FrenchStrings = PlumeStrings(
@@ -387,7 +411,30 @@ val FrenchStrings = PlumeStrings(
     saveAsAction = "Enregistrer sous…",
     savedToPlumeToast = "Copie enregistrée dans Plume",
     savedExternalFileToast = "Fichier enregistré",
-    externalFileWriteError = "Fichier protégé en écriture : utilisez Enregistrer sous ou Enregistrer dans Plume"
+    externalFileWriteError = "Fichier protégé en écriture : utilisez Enregistrer sous ou Enregistrer dans Plume",
+    viewModeLabel = "Mode d'affichage",
+    compactView = "Condensé",
+    verticalTabsView = "Onglets verticaux",
+    openFilesSection = "Fichiers ouverts",
+    workspaceFolderSection = "Dossier lié",
+    linkMarkdownFolderAction = "Lier un dossier .md",
+    unlinkFolderAction = "Délier",
+    keepFileOpenAction = "Garder ouvert à l'accueil",
+    unkeepFileOpenAction = "Retirer de l'accueil",
+    keptOpenBadge = "Gardé ouvert",
+    newFileInFolderAction = "Nouveau .md",
+    openInEditorAction = "Éditer",
+    selectTabPrompt = "Sélectionnez un onglet pour lire ou modifier la note.",
+    workspaceEmptyFolder = "Aucun fichier .md ou .txt dans ce dossier.",
+    widgetConfigTitle = "Configurer le widget",
+    widgetConfigPickNote = "Note à afficher en plein écran",
+    widgetConfigStyle = "Apparence du widget",
+    widgetStylePaper = "Feuille claire / sombre",
+    widgetStyleColor = "Couleur pleine (Post-it)",
+    widgetConfigNoNotes = "Aucune note disponible. Créez d'abord une note dans Plume.",
+    renameTabAction = "Renommer l'onglet",
+    openFullEditorAction = "Ouvrir l'éditeur complet",
+    tabTitleLabel = "Titre de la note"
 )
 
 val EnglishStrings = PlumeStrings(
@@ -577,7 +624,30 @@ val EnglishStrings = PlumeStrings(
     saveAsAction = "Save as…",
     savedToPlumeToast = "Saved copy to Plume",
     savedExternalFileToast = "File saved",
-    externalFileWriteError = "File is read-only: use Save as or Save copy to Plume"
+    externalFileWriteError = "File is read-only: use Save as or Save copy to Plume",
+    viewModeLabel = "View mode",
+    compactView = "Compact",
+    verticalTabsView = "Vertical tabs",
+    openFilesSection = "Open files",
+    workspaceFolderSection = "Linked folder",
+    linkMarkdownFolderAction = "Link .md folder",
+    unlinkFolderAction = "Unlink",
+    keepFileOpenAction = "Keep open on home",
+    unkeepFileOpenAction = "Remove from home",
+    keptOpenBadge = "Kept open",
+    newFileInFolderAction = "New .md",
+    openInEditorAction = "Edit",
+    selectTabPrompt = "Select a tab to view or edit the note.",
+    workspaceEmptyFolder = "No .md or .txt files found in this folder.",
+    widgetConfigTitle = "Configure widget",
+    widgetConfigPickNote = "Pick note to display full-screen",
+    widgetConfigStyle = "Widget style",
+    widgetStylePaper = "Translucent paper",
+    widgetStyleColor = "Full color sticky",
+    widgetConfigNoNotes = "No notes available yet. Create a note in Plume first.",
+    renameTabAction = "Rename tab",
+    openFullEditorAction = "Open full editor",
+    tabTitleLabel = "Note title"
 )
 
 val LocalPlumeStrings = staticCompositionLocalOf { FrenchStrings }

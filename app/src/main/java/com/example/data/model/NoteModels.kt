@@ -62,6 +62,21 @@ enum class VaultAutoLock {
     MANUAL
 }
 
+enum class HomeViewMode {
+    GRID,
+    LIST,
+    COMPACT,
+    VERTICAL_TABS
+}
+
+@Serializable
+data class PinnedExternalFile(
+    val uriString: String,
+    val displayName: String,
+    val noteType: NoteType = NoteType.MARKDOWN,
+    val pinnedAt: Long = 0L
+)
+
 data class NoteRevision(
     val id: Long,
     val noteId: String,

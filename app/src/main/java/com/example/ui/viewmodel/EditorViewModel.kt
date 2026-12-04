@@ -6,12 +6,14 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.PreferencesRepository
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteRevision
 import com.example.data.model.NoteType
+import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
@@ -21,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -37,7 +40,8 @@ sealed interface EditorUiState {
         val statusMessage: String? = null,
         val externalFileUri: String? = null,
         val externalFileName: String? = null,
-        val isExternalWriteProtected: Boolean = false
+        val isExternalWriteProtected: Boolean = false,
+        val isExternalKeptOpen: Boolean = false
     ) : EditorUiState {
         val isExternalFile: Boolean get() = externalFileUri != null
     }
@@ -52,7 +56,8 @@ private data class EditorSnapshot(
 class EditorViewModel(
     private val appContext: Context,
     private val notesRepository: NotesRepository,
-    private val backupManager: BackupManager
+    private val backupManager: BackupManager,
+    private val prefsRepository: PreferencesRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<EditorUiState>(EditorUiState.Loading)
@@ -94,6 +99,9 @@ class EditorViewModel(
                     remoteEtag = null,
                     syncStatus = SyncStatus.SYNCED
                 )
+                val isKept = prefsRepository.uiPreferences.first()
+                    .pinnedExternalFiles
+                    .any { it.uriString == payload.uriString }
                 _uiState.value = EditorUiState.Ready(
                     note = note,
                     isPreviewMode = false,
@@ -101,7 +109,8 @@ class EditorViewModel(
                     isVaultUnlocked = false,
                     externalFileUri = payload.uriString,
                     externalFileName = payload.displayName,
-                    isExternalWriteProtected = !payload.isWritable
+                    isExternalWriteProtected = !payload.isWritable,
+                    isExternalKeptOpen = isKept
                 )
             }.onFailure { err ->
                 _uiState.value = EditorUiState.Error(err.message ?: "Impossible d'ouvrir ce fichier")
@@ -474,15 +483,45 @@ class EditorViewModel(
         }
     }
 
+    fun toggleKeepExternalFileOpen(keptToast: String, removedToast: String) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        val uriStr = current.externalFileUri ?: return
+        val name = current.externalFileName ?: current.note.remoteFilename
+        viewModelScope.launch {
+            if (current.isExternalKeptOpen) {
+                prefsRepository.unpinExternalFile(uriStr)
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(isExternalKeptOpen = false, statusMessage = removedToast)
+            } else {
+                prefsRepository.pinExternalFile(
+                    PinnedExternalFile(
+                        uriString = uriStr,
+                        displayName = name,
+                        noteType = current.note.type,
+                        pinnedAt = System.currentTimeMillis()
+                    )
+                )
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(isExternalKeptOpen = true, statusMessage = keptToast)
+            }
+        }
+    }
+
     companion object {
         fun factory(
             context: Context,
             notesRepository: NotesRepository,
-            backupManager: BackupManager
+            backupManager: BackupManager,
+            prefsRepository: PreferencesRepository
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return EditorViewModel(context.applicationContext, notesRepository, backupManager) as T
+                return EditorViewModel(
+                    context.applicationContext,
+                    notesRepository,
+                    backupManager,
+                    prefsRepository
+                ) as T
             }
         }
     }

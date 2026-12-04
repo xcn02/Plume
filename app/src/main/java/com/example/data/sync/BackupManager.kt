@@ -11,6 +11,7 @@ import com.example.data.local.NoteDao
 import com.example.data.model.Note
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
+import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -25,6 +26,16 @@ data class ExternalFilePayload(
     val content: String,
     val noteType: NoteType,
     val isWritable: Boolean
+)
+
+data class ExternalWorkspaceFile(
+    val uriString: String,
+    val displayName: String,
+    val title: String,
+    val noteType: NoteType,
+    val content: String,
+    val lastModified: Long,
+    val isFromFolder: Boolean
 )
 
 class BackupManager(
@@ -321,6 +332,88 @@ class BackupManager(
         }
     }
 
+    suspend fun listWorkspaceFolderFiles(folderUri: Uri): List<ExternalWorkspaceFile> = withContext(Dispatchers.IO) {
+        val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext emptyList()
+        if (!tree.exists() || !tree.isDirectory) return@withContext emptyList()
+        tree.listFiles()
+            .asSequence()
+            .filter { it.isFile }
+            .mapNotNull { doc ->
+                val name = doc.name ?: return@mapNotNull null
+                if (!isPlainTextOrMarkdownFilename(name)) return@mapNotNull null
+                val content = runCatching {
+                    context.contentResolver.openInputStream(doc.uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                }.getOrNull() ?: ""
+                ExternalWorkspaceFile(
+                    uriString = doc.uri.toString(),
+                    displayName = name,
+                    title = name.substringBeforeLast('.').ifBlank { name },
+                    noteType = inferNoteTypeForFile(name, doc.type.orEmpty()),
+                    content = content,
+                    lastModified = doc.lastModified(),
+                    isFromFolder = true
+                )
+            }
+            .sortedByDescending { it.lastModified }
+            .toList()
+    }
+
+    suspend fun loadPinnedExternalFiles(pinned: List<PinnedExternalFile>): List<ExternalWorkspaceFile> =
+        withContext(Dispatchers.IO) {
+            pinned.mapNotNull { item ->
+                val uri = Uri.parse(item.uriString)
+                val name = resolveDisplayName(uri)?.takeIf { it.isNotBlank() } ?: item.displayName
+                val content = runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                }.getOrNull() ?: return@mapNotNull null
+                val mime = runCatching { context.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+                ExternalWorkspaceFile(
+                    uriString = item.uriString,
+                    displayName = name,
+                    title = name.substringBeforeLast('.').ifBlank { name },
+                    noteType = inferNoteTypeForFile(name, mime),
+                    content = content,
+                    lastModified = item.pinnedAt,
+                    isFromFolder = false
+                )
+            }
+        }
+
+    suspend fun createFileInWorkspaceFolder(
+        folderUri: Uri,
+        rawTitle: String,
+        initialContent: String = ""
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tree = DocumentFile.fromTreeUri(context, folderUri)
+                ?: throw IllegalStateException("Dossier inaccessible")
+            val safeBase = rawTitle.trim()
+                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                .ifBlank { "note_${System.currentTimeMillis() / 1000}" }
+            val filename = if (safeBase.endsWith(".md", true) || safeBase.endsWith(".txt", true)) {
+                safeBase
+            } else {
+                "$safeBase.md"
+            }
+            val mime = if (filename.endsWith(".txt", true)) "text/plain" else "text/markdown"
+            val created = tree.createFile(mime, filename)
+                ?: throw IllegalStateException("Impossible de créer $filename")
+            val body = initialContent.ifBlank { "# ${safeBase.substringBeforeLast('.')}\n\n" }
+            writeExternalTextFile(created.uri, body).getOrThrow()
+            created.uri
+        }
+    }
+
+    fun resolveFolderDisplayName(folderUri: Uri): String {
+        return DocumentFile.fromTreeUri(context, folderUri)?.name?.takeIf { it.isNotBlank() }
+            ?: folderUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+            ?: "MarkText"
+    }
+
     private fun resolveDisplayName(uri: Uri): String? {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->
@@ -332,11 +425,14 @@ class BackupManager(
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
-    private fun isSupportedNoteFilename(name: String): Boolean {
+    private fun isPlainTextOrMarkdownFilename(name: String): Boolean {
         return name.endsWith(".md", true) ||
             name.endsWith(".markdown", true) ||
-            name.endsWith(".txt", true) ||
-            name.endsWith(".plume.enc", true)
+            name.endsWith(".txt", true)
+    }
+
+    private fun isSupportedNoteFilename(name: String): Boolean {
+        return isPlainTextOrMarkdownFilename(name) || name.endsWith(".plume.enc", true)
     }
 
     companion object {

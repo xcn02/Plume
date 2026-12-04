@@ -54,6 +54,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Plume">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".widget.PlumeWidgetReceiver"
             android:exported="false"
@@ -64,6 +73,30 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/plume_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.FullNoteWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_full_note_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/full_note_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.StickyNoteWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_sticky_note_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sticky_note_widget_info" />
         </receiver>
 
         <provider

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -25,10 +26,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,20 +47,35 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ViewHeadline
+import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,9 +88,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,15 +103,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.model.HomeViewMode
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteType
 import com.example.data.sync.SyncState
+import com.example.ui.components.CompactNoteRow
+import com.example.ui.components.ExternalFileRowCard
 import com.example.ui.components.NoteCard
+import com.example.ui.components.TabEntry
+import com.example.ui.components.VerticalTabsWorkspace
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.LocalPlumeStrings
 import com.example.ui.viewmodel.NoteFilterType
@@ -106,7 +135,7 @@ fun NotesHomeScreen(
     onSelectFilterType: (NoteFilterType) -> Unit,
     onToggleColorFilter: (NoteColor) -> Unit,
     onToggleTagFilter: (String) -> Unit,
-    onToggleGridView: () -> Unit,
+    onSelectViewMode: (HomeViewMode) -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: (NoteType) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -114,15 +143,47 @@ fun NotesHomeScreen(
     onOpenSettings: () -> Unit = {},
     onOpenPrivateNotes: () -> Unit = {},
     onOpenExternalFile: (String) -> Unit = {},
+    onLinkWorkspaceFolder: (Uri) -> Unit = {},
+    onUnlinkWorkspaceFolder: () -> Unit = {},
+    onCreateFileInWorkspace: (String) -> Unit = {},
+    onUnpinExternalFile: (String) -> Unit = {},
+    onRefreshExternalWorkspace: () -> Unit = {},
+    onInlineNoteContentChange: (String, String) -> Unit = { _, _ -> },
+    onFlushInlineNoteContent: (String, String) -> Unit = { _, _ -> },
+    onRenameInlineNote: (String, String) -> Unit = { _, _ -> },
+    onInlineExternalContentChange: (String, String) -> Unit = { _, _ -> },
+    onFlushInlineExternalContent: (String, String) -> Unit = { _, _ -> },
     onUndoDelete: () -> Unit,
     onClearDeleted: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var fabMenuExpanded by remember { mutableStateOf(false) }
+    var viewModeMenuExpanded by remember { mutableStateOf(false) }
+    var filesMenuExpanded by remember { mutableStateOf(false) }
+    var topAddMenuExpanded by remember { mutableStateOf(false) }
+    var topOverflowExpanded by remember { mutableStateOf(false) }
+    var tabsSearchExpanded by remember { mutableStateOf(false) }
+    var selectedTabKey by remember { mutableStateOf<String?>(null) }
+    var activeTabEntry by remember { mutableStateOf<TabEntry?>(null) }
+    var renameDialogNote by remember { mutableStateOf<Note?>(null) }
+    var renameTitleDraft by remember { mutableStateOf("") }
+    var showNewWorkspaceFileDialog by remember { mutableStateOf(false) }
+    var newWorkspaceFilename by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshExternalWorkspace()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val openExternalFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -145,6 +206,27 @@ fun NotesHomeScreen(
         }
     }
 
+    val linkFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }.onFailure {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            onLinkWorkspaceFolder(uri)
+        }
+    }
+
     LaunchedEffect(uiState.lastDeletedNote?.id) {
         val deleted = uiState.lastDeletedNote ?: return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
@@ -159,13 +241,322 @@ fun NotesHomeScreen(
         }
     }
 
+    val hasLinkedFolder = uiState.uiPreferences.workspaceFolderUri.isNotBlank()
+    val isTabsMode = uiState.uiPreferences.viewMode == HomeViewMode.VERTICAL_TABS
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 900.dp)
+                .widthIn(max = 960.dp)
                 .align(Alignment.TopCenter)
         ) {
+            if (isTabsMode) {
+                // Minimal clean top action bar matching the reference screenshot: [Search, Folder, +, More]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .height(52.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .combinedClickable(
+                                onClick = {},
+                                onDoubleClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenPrivateNotes()
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onOpenPrivateNotes()
+                                }
+                            )
+                            .testTag("home_title_discrete_vault")
+                    )
+
+                    IconButton(
+                        onClick = {
+                            if (tabsSearchExpanded && uiState.searchQuery.isNotEmpty()) {
+                                onSearchChange("")
+                            }
+                            tabsSearchExpanded = !tabsSearchExpanded
+                        },
+                        modifier = Modifier.testTag("tabs_search_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (tabsSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = strings.searchHint
+                        )
+                    }
+
+                    // Folder / Workspace menu
+                    Box {
+                        IconButton(
+                            onClick = { filesMenuExpanded = true },
+                            modifier = Modifier.testTag("home_open_file_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = strings.openExternalFile,
+                                tint = if (hasLinkedFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = filesMenuExpanded,
+                            onDismissRequest = { filesMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(strings.openExternalFile) },
+                                leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                                onClick = {
+                                    filesMenuExpanded = false
+                                    openExternalFileLauncher.launch(
+                                        arrayOf("text/markdown", "text/x-markdown", "text/plain", "*/*")
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (hasLinkedFolder) {
+                                            "${strings.workspaceFolderSection} : ${uiState.uiPreferences.workspaceFolderName}"
+                                        } else {
+                                            strings.linkMarkdownFolderAction
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                onClick = {
+                                    filesMenuExpanded = false
+                                    linkFolderLauncher.launch(null)
+                                }
+                            )
+                            if (hasLinkedFolder) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.newFileInFolderAction) },
+                                    leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
+                                    onClick = {
+                                        filesMenuExpanded = false
+                                        showNewWorkspaceFileDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.unlinkFolderAction) },
+                                    leadingIcon = { Icon(Icons.Default.FolderOff, contentDescription = null) },
+                                    onClick = {
+                                        filesMenuExpanded = false
+                                        onUnlinkWorkspaceFolder()
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // + Create new note menu
+                    Box {
+                        IconButton(
+                            onClick = {
+                                val defType = uiState.uiPreferences.defaultNoteType
+                                if (defType != null && !hasLinkedFolder) {
+                                    onCreateNote(defType)
+                                } else {
+                                    topAddMenuExpanded = true
+                                }
+                            },
+                            modifier = Modifier.testTag("tabs_add_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = strings.newSimpleNote
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = topAddMenuExpanded,
+                            onDismissRequest = { topAddMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(strings.newSimpleNote) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null) },
+                                onClick = {
+                                    topAddMenuExpanded = false
+                                    onCreateNote(NoteType.SIMPLE)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.newMarkdownNote) },
+                                leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
+                                onClick = {
+                                    topAddMenuExpanded = false
+                                    onCreateNote(NoteType.MARKDOWN)
+                                }
+                            )
+                            if (hasLinkedFolder) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.newFileInFolderAction) },
+                                    leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
+                                    onClick = {
+                                        topAddMenuExpanded = false
+                                        showNewWorkspaceFileDialog = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // More menu: View modes + active note actions + sync / vault / settings
+                    Box {
+                        IconButton(
+                            onClick = { topOverflowExpanded = true },
+                            modifier = Modifier.testTag("toggle_layout_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = strings.viewModeLabel
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = topOverflowExpanded,
+                            onDismissRequest = { topOverflowExpanded = false }
+                        ) {
+                            val currentMode = uiState.uiPreferences.viewMode
+                            val modes = listOf(
+                                Triple(HomeViewMode.GRID, strings.gridView, Icons.Default.GridView),
+                                Triple(HomeViewMode.LIST, strings.listView, Icons.AutoMirrored.Filled.ViewList),
+                                Triple(HomeViewMode.COMPACT, strings.compactView, Icons.Default.ViewHeadline),
+                                Triple(HomeViewMode.VERTICAL_TABS, strings.verticalTabsView, Icons.Default.ViewSidebar)
+                            )
+                            modes.forEach { (mode, label, icon) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { Icon(icon, contentDescription = null) },
+                                    trailingIcon = if (currentMode == mode) {
+                                        {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        topOverflowExpanded = false
+                                        onSelectViewMode(mode)
+                                    },
+                                    modifier = Modifier.testTag("view_mode_${mode.name}")
+                                )
+                            }
+
+                            val currentEntry = activeTabEntry
+                            if (currentEntry != null) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                if (currentEntry is TabEntry.DbNote) {
+                                    DropdownMenuItem(
+                                        text = { Text(strings.renameTabAction) },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = {
+                                            topOverflowExpanded = false
+                                            renameDialogNote = currentEntry.note
+                                            renameTitleDraft = currentEntry.note.title
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (currentEntry.note.isPinned) strings.unpinAction else strings.pinAction) },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (currentEntry.note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            topOverflowExpanded = false
+                                            onTogglePin(currentEntry.note.id)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(strings.openFullEditorAction) },
+                                    leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                                    onClick = {
+                                        topOverflowExpanded = false
+                                        when (currentEntry) {
+                                            is TabEntry.DbNote -> onOpenNote(currentEntry.note.id)
+                                            is TabEntry.ExtFile -> onOpenExternalFile(currentEntry.file.uriString)
+                                        }
+                                    }
+                                )
+                            }
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            DropdownMenuItem(
+                                text = { Text(strings.syncNow) },
+                                leadingIcon = { Icon(Icons.Default.CloudSync, contentDescription = null) },
+                                onClick = {
+                                    topOverflowExpanded = false
+                                    onSyncNow()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.openPrivateNotesAction) },
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                onClick = {
+                                    topOverflowExpanded = false
+                                    onOpenPrivateNotes()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.settingsTitle) },
+                                leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                                onClick = {
+                                    topOverflowExpanded = false
+                                    onOpenSettings()
+                                },
+                                modifier = Modifier.testTag("home_settings_button")
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = tabsSearchExpanded || uiState.searchQuery.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = { next ->
+                            if (NotesViewModel.matchesSecretTrigger(next, uiState.uiPreferences.vaultSecretTrigger)) {
+                                onSearchChange("")
+                                tabsSearchExpanded = false
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onOpenPrivateNotes()
+                            } else {
+                                onSearchChange(next)
+                            }
+                        },
+                        placeholder = { Text(strings.searchHint) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = strings.cancel)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("search_notes_input")
+                    )
+                }
+            } else {
             TopAppBar(
                 title = {
                     Row(
@@ -223,232 +614,428 @@ fun NotesHomeScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            openExternalFileLauncher.launch(
-                                arrayOf("text/markdown", "text/x-markdown", "text/plain", "*/*")
-                            )
-                        },
-                        modifier = Modifier.testTag("home_open_file_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FolderOpen,
-                            contentDescription = strings.openExternalFile
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleGridView,
-                        modifier = Modifier.testTag("toggle_layout_button")
-                    ) {
-                        Icon(
-                            imageVector = if (uiState.uiPreferences.isGridView) {
-                                Icons.AutoMirrored.Filled.ViewList
-                            } else {
-                                Icons.Default.GridView
-                            },
-                            contentDescription = if (uiState.uiPreferences.isGridView) {
-                                strings.listView
-                            } else {
-                                strings.gridView
-                            }
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("home_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = strings.settingsTitle
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
 
-            // Search bar
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = { next ->
-                    if (NotesViewModel.matchesSecretTrigger(next, uiState.uiPreferences.vaultSecretTrigger)) {
-                        onSearchChange("")
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onOpenPrivateNotes()
-                    } else {
-                        onSearchChange(next)
-                    }
-                },
-                placeholder = { Text(strings.searchHint) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = strings.cancel)
+                    // External .md/.txt file + Linked Markdown Workspace folder menu
+                    Box {
+                        IconButton(
+                            onClick = { filesMenuExpanded = true },
+                            modifier = Modifier.testTag("home_open_file_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = strings.openExternalFile,
+                                tint = if (hasLinkedFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = filesMenuExpanded,
+                            onDismissRequest = { filesMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(strings.openExternalFile) },
+                                leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+                                onClick = {
+                                    filesMenuExpanded = false
+                                    openExternalFileLauncher.launch(
+                                        arrayOf("text/markdown", "text/x-markdown", "text/plain", "*/*")
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (hasLinkedFolder) {
+                                            "${strings.workspaceFolderSection} : ${uiState.uiPreferences.workspaceFolderName}"
+                                        } else {
+                                            strings.linkMarkdownFolderAction
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                onClick = {
+                                    filesMenuExpanded = false
+                                    linkFolderLauncher.launch(null)
+                                }
+                            )
+                            if (hasLinkedFolder) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.newFileInFolderAction) },
+                                    leadingIcon = { Icon(Icons.Default.NoteAdd, contentDescription = null) },
+                                    onClick = {
+                                        filesMenuExpanded = false
+                                        showNewWorkspaceFileDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.unlinkFolderAction) },
+                                    leadingIcon = { Icon(Icons.Default.FolderOff, contentDescription = null) },
+                                    onClick = {
+                                        filesMenuExpanded = false
+                                        onUnlinkWorkspaceFolder()
+                                    }
+                                )
+                            }
                         }
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("search_notes_input")
-            )
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Filters row (Type + Color dots + Tags)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = uiState.typeFilter == NoteFilterType.ALL,
-                    onClick = { onSelectFilterType(NoteFilterType.ALL) },
-                    label = { Text(strings.allNotes) },
-                    modifier = Modifier.testTag("filter_all")
-                )
-                FilterChip(
-                    selected = uiState.typeFilter == NoteFilterType.SIMPLE,
-                    onClick = { onSelectFilterType(NoteFilterType.SIMPLE) },
-                    label = { Text(strings.simpleNote) },
-                    modifier = Modifier.testTag("filter_simple")
-                )
-                FilterChip(
-                    selected = uiState.typeFilter == NoteFilterType.MARKDOWN,
-                    onClick = { onSelectFilterType(NoteFilterType.MARKDOWN) },
-                    label = { Text(strings.markdownNote) },
-                    modifier = Modifier.testTag("filter_markdown")
-                )
-
-                val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                NoteColor.entries.filter { it != NoteColor.PAPER }.forEach { color ->
-                    val selected = uiState.colorFilter == color
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(color.containerColor(isDark))
-                            .border(
-                                width = if (selected) 2.5.dp else 1.dp,
-                                color = if (selected) color.accent else MaterialTheme.colorScheme.outline,
-                                shape = CircleShape
-                            )
-                            .clickable { onToggleColorFilter(color) }
-                            .testTag("filter_color_${color.name}")
+                    // 4-mode View Switcher (Grid, List, Compact, Vertical Tabs)
+                    Box {
+                        IconButton(
+                            onClick = { viewModeMenuExpanded = true },
+                    modifier = Modifier.testTag("toggle_layout_button")
+                ) {
+                    Icon(
+                        imageVector = when (uiState.uiPreferences.viewMode) {
+                            HomeViewMode.GRID -> Icons.Default.GridView
+                            HomeViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                            HomeViewMode.COMPACT -> Icons.Default.ViewHeadline
+                            HomeViewMode.VERTICAL_TABS -> Icons.Default.ViewSidebar
+                        },
+                        contentDescription = strings.viewModeLabel
                     )
                 }
-
-                uiState.availableTags.forEach { tag ->
-                    FilterChip(
-                        selected = uiState.tagFilter == tag,
-                        onClick = { onToggleTagFilter(tag) },
-                        label = { Text("#$tag") }
+                DropdownMenu(
+                    expanded = viewModeMenuExpanded,
+                    onDismissRequest = { viewModeMenuExpanded = false }
+                ) {
+                    val currentMode = uiState.uiPreferences.viewMode
+                    val modes = listOf(
+                        Triple(HomeViewMode.GRID, strings.gridView, Icons.Default.GridView),
+                        Triple(HomeViewMode.LIST, strings.listView, Icons.AutoMirrored.Filled.ViewList),
+                        Triple(HomeViewMode.COMPACT, strings.compactView, Icons.Default.ViewHeadline),
+                        Triple(HomeViewMode.VERTICAL_TABS, strings.verticalTabsView, Icons.Default.ViewSidebar)
                     )
+                    modes.forEach { (mode, label, icon) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            leadingIcon = { Icon(icon, contentDescription = null) },
+                            trailingIcon = if (currentMode == mode) {
+                                {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                viewModeMenuExpanded = false
+                                onSelectViewMode(mode)
+                            },
+                            modifier = Modifier.testTag("view_mode_${mode.name}")
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("home_settings_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = strings.settingsTitle
+                )
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background
+        )
+    )
+
+    // Search bar
+    OutlinedTextField(
+        value = uiState.searchQuery,
+        onValueChange = { next ->
+            if (NotesViewModel.matchesSecretTrigger(next, uiState.uiPreferences.vaultSecretTrigger)) {
+                onSearchChange("")
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onOpenPrivateNotes()
+            } else {
+                onSearchChange(next)
+            }
+        },
+        placeholder = { Text(strings.searchHint) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+            if (uiState.searchQuery.isNotEmpty()) {
+                IconButton(onClick = { onSearchChange("") }) {
+                    Icon(Icons.Default.Close, contentDescription = strings.cancel)
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(28.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("search_notes_input")
+    )
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // Filters row (Type + Color dots + Tags)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(
+            selected = uiState.typeFilter == NoteFilterType.ALL,
+            onClick = { onSelectFilterType(NoteFilterType.ALL) },
+            label = { Text(strings.allNotes) },
+            modifier = Modifier.testTag("filter_all")
+        )
+        FilterChip(
+            selected = uiState.typeFilter == NoteFilterType.SIMPLE,
+            onClick = { onSelectFilterType(NoteFilterType.SIMPLE) },
+            label = { Text(strings.simpleNote) },
+            modifier = Modifier.testTag("filter_simple")
+        )
+        FilterChip(
+            selected = uiState.typeFilter == NoteFilterType.MARKDOWN,
+            onClick = { onSelectFilterType(NoteFilterType.MARKDOWN) },
+            label = { Text(strings.markdownNote) },
+            modifier = Modifier.testTag("filter_markdown")
+        )
+
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        NoteColor.entries.filter { it != NoteColor.PAPER }.forEach { color ->
+            val selected = uiState.colorFilter == color
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(color.containerColor(isDark))
+                    .border(
+                        width = if (selected) 2.5.dp else 1.dp,
+                        color = if (selected) color.accent else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape
+                    )
+                    .clickable { onToggleColorFilter(color) }
+                    .testTag("filter_color_${color.name}")
+            )
+        }
+
+        uiState.availableTags.forEach { tag ->
+            FilterChip(
+                selected = uiState.tagFilter == tag,
+                onClick = { onToggleTagFilter(tag) },
+                label = { Text("#$tag") }
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+}
 
             val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val allEmpty = uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty()
+            val allEmpty = uiState.pinnedNotes.isEmpty() &&
+                uiState.otherNotes.isEmpty() &&
+                uiState.externalOpenFiles.isEmpty() &&
+                !hasLinkedFolder
+
             if (allEmpty && !uiState.isLoading) {
                 EmptyNotesState(
                     onCreateSimple = { onCreateNote(NoteType.SIMPLE) },
                     onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) }
                 )
-            } else if (uiState.uiPreferences.isGridView) {
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Adaptive(minSize = 165.dp),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 4.dp,
-                        bottom = 110.dp + navBottomInset
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalItemSpacing = 10.dp,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (uiState.pinnedNotes.isNotEmpty()) {
-                        item(span = StaggeredGridItemSpan.FullLine) {
-                            SectionHeader(strings.pinnedSection)
-                        }
-                        items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
-                            NoteCard(
-                                note = note,
-                                onClick = { onOpenNote(note.id) },
-                                onTogglePin = { onTogglePin(note.id) }
-                            )
-                        }
+            } else {
+                when (uiState.uiPreferences.viewMode) {
+                    HomeViewMode.VERTICAL_TABS -> {
+                        VerticalTabsWorkspace(
+                            pinnedNotes = uiState.pinnedNotes,
+                            otherNotes = uiState.otherNotes,
+                            externalOpenFiles = uiState.externalOpenFiles,
+                            uiPrefs = uiState.uiPreferences,
+                            selectedTabKey = selectedTabKey,
+                            onSelectTabKey = { selectedTabKey = it },
+                            onActiveEntryChanged = { activeTabEntry = it },
+                            onInlineNoteContentChange = onInlineNoteContentChange,
+                            onFlushInlineNoteContent = onFlushInlineNoteContent,
+                            onInlineExternalContentChange = onInlineExternalContentChange,
+                            onFlushInlineExternalContent = onFlushInlineExternalContent,
+                            onLongPressDbTab = { note ->
+                                renameDialogNote = note
+                                renameTitleDraft = note.title
+                            },
+                            onOpenDbNote = onOpenNote,
+                            onOpenExternalFile = onOpenExternalFile,
+                            bottomContentPadding = navBottomInset
+                        )
                     }
-                    if (uiState.otherNotes.isNotEmpty()) {
-                        if (uiState.pinnedNotes.isNotEmpty()) {
-                            item(span = StaggeredGridItemSpan.FullLine) {
-                                SectionHeader(strings.otherSection)
+
+                    HomeViewMode.GRID -> {
+                        LazyVerticalStaggeredGrid(
+                            columns = StaggeredGridCells.Adaptive(minSize = 165.dp),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = 110.dp + navBottomInset
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalItemSpacing = 10.dp,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (uiState.externalOpenFiles.isNotEmpty() || hasLinkedFolder) {
+                                item(span = StaggeredGridItemSpan.FullLine) {
+                                    WorkspaceHeaderRow(
+                                        hasLinkedFolder = hasLinkedFolder,
+                                        folderName = uiState.uiPreferences.workspaceFolderName,
+                                        onNewFile = { showNewWorkspaceFileDialog = true }
+                                    )
+                                }
+                                if (uiState.externalOpenFiles.isEmpty()) {
+                                    item(span = StaggeredGridItemSpan.FullLine) {
+                                        Text(
+                                            text = strings.workspaceEmptyFolder,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    items(uiState.externalOpenFiles, key = { "ext_${it.uriString}" }) { extFile ->
+                                        ExternalFileRowCard(
+                                            file = extFile,
+                                            isCompact = false,
+                                            onOpen = { onOpenExternalFile(extFile.uriString) },
+                                            onUnpin = if (!extFile.isFromFolder) {
+                                                { onUnpinExternalFile(extFile.uriString) }
+                                            } else null
+                                        )
+                                    }
+                                }
+                            }
+                            if (uiState.pinnedNotes.isNotEmpty()) {
+                                item(span = StaggeredGridItemSpan.FullLine) {
+                                    SectionHeader(strings.pinnedSection)
+                                }
+                                items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
+                                    NoteCard(
+                                        note = note,
+                                        onClick = { onOpenNote(note.id) },
+                                        onTogglePin = { onTogglePin(note.id) }
+                                    )
+                                }
+                            }
+                            if (uiState.otherNotes.isNotEmpty()) {
+                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty()) {
+                                    item(span = StaggeredGridItemSpan.FullLine) {
+                                        SectionHeader(strings.otherSection)
+                                    }
+                                }
+                                items(uiState.otherNotes, key = { it.id }) { note ->
+                                    NoteCard(
+                                        note = note,
+                                        onClick = { onOpenNote(note.id) },
+                                        onTogglePin = { onTogglePin(note.id) }
+                                    )
+                                }
                             }
                         }
-                        items(uiState.otherNotes, key = { it.id }) { note ->
-                            NoteCard(
-                                note = note,
-                                onClick = { onOpenNote(note.id) },
-                                onTogglePin = { onTogglePin(note.id) }
-                            )
-                        }
                     }
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 4.dp,
-                        bottom = 110.dp + navBottomInset
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (uiState.pinnedNotes.isNotEmpty()) {
-                        item { SectionHeader(strings.pinnedSection) }
-                        items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
-                            NoteCard(
-                                note = note,
-                                onClick = { onOpenNote(note.id) },
-                                onTogglePin = { onTogglePin(note.id) }
-                            )
-                        }
-                    }
-                    if (uiState.otherNotes.isNotEmpty()) {
-                        if (uiState.pinnedNotes.isNotEmpty()) {
-                            item { SectionHeader(strings.otherSection) }
-                        }
-                        items(uiState.otherNotes, key = { it.id }) { note ->
-                            NoteCard(
-                                note = note,
-                                onClick = { onOpenNote(note.id) },
-                                onTogglePin = { onTogglePin(note.id) }
-                            )
+
+                    HomeViewMode.LIST, HomeViewMode.COMPACT -> {
+                        val isCompact = uiState.uiPreferences.viewMode == HomeViewMode.COMPACT
+                        LazyColumn(
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = 110.dp + navBottomInset
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (uiState.externalOpenFiles.isNotEmpty() || hasLinkedFolder) {
+                                item {
+                                    WorkspaceHeaderRow(
+                                        hasLinkedFolder = hasLinkedFolder,
+                                        folderName = uiState.uiPreferences.workspaceFolderName,
+                                        onNewFile = { showNewWorkspaceFileDialog = true }
+                                    )
+                                }
+                                if (uiState.externalOpenFiles.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = strings.workspaceEmptyFolder,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else {
+                                    items(uiState.externalOpenFiles, key = { "ext_${it.uriString}" }) { extFile ->
+                                        ExternalFileRowCard(
+                                            file = extFile,
+                                            isCompact = isCompact,
+                                            onOpen = { onOpenExternalFile(extFile.uriString) },
+                                            onUnpin = if (!extFile.isFromFolder) {
+                                                { onUnpinExternalFile(extFile.uriString) }
+                                            } else null
+                                        )
+                                    }
+                                }
+                            }
+                            if (uiState.pinnedNotes.isNotEmpty()) {
+                                item { SectionHeader(strings.pinnedSection) }
+                                items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
+                                    if (isCompact) {
+                                        CompactNoteRow(
+                                            note = note,
+                                            onClick = { onOpenNote(note.id) },
+                                            onTogglePin = { onTogglePin(note.id) }
+                                        )
+                                    } else {
+                                        NoteCard(
+                                            note = note,
+                                            onClick = { onOpenNote(note.id) },
+                                            onTogglePin = { onTogglePin(note.id) }
+                                        )
+                                    }
+                                }
+                            }
+                            if (uiState.otherNotes.isNotEmpty()) {
+                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty()) {
+                                    item { SectionHeader(strings.otherSection) }
+                                }
+                                items(uiState.otherNotes, key = { it.id }) { note ->
+                                    if (isCompact) {
+                                        CompactNoteRow(
+                                            note = note,
+                                            onClick = { onOpenNote(note.id) },
+                                            onTogglePin = { onTogglePin(note.id) }
+                                        )
+                                    } else {
+                                        NoteCard(
+                                            note = note,
+                                            onClick = { onOpenNote(note.id) },
+                                            onTogglePin = { onTogglePin(note.id) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Snackbar + Dual-mode FAB menu at bottom end
+        // Snackbar + Dual-mode FAB menu at bottom end (FAB hidden in full-screen tabs mode where + is in top bar)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(end = 16.dp, bottom = 16.dp),
             horizontalAlignment = Alignment.End,
@@ -456,57 +1043,154 @@ fun NotesHomeScreen(
         ) {
             SnackbarHost(hostState = snackbarHostState)
 
-            AnimatedVisibility(
-                visible = fabMenuExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            if (!isTabsMode) {
+                AnimatedVisibility(
+                    visible = fabMenuExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            fabMenuExpanded = false
-                            onCreateNote(NoteType.SIMPLE)
-                        },
-                        icon = { Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null) },
-                        text = { Text(strings.newSimpleNote) },
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.testTag("fab_new_simple")
-                    )
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            fabMenuExpanded = false
-                            onCreateNote(NoteType.MARKDOWN)
-                        },
-                        icon = { Icon(Icons.Default.Code, contentDescription = null) },
-                        text = { Text(strings.newMarkdownNote) },
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.testTag("fab_new_markdown")
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                fabMenuExpanded = false
+                                onCreateNote(NoteType.SIMPLE)
+                            },
+                            icon = { Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null) },
+                            text = { Text(strings.newSimpleNote) },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.testTag("fab_new_simple")
+                        )
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                fabMenuExpanded = false
+                                onCreateNote(NoteType.MARKDOWN)
+                            },
+                            icon = { Icon(Icons.Default.Code, contentDescription = null) },
+                            text = { Text(strings.newMarkdownNote) },
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.testTag("fab_new_markdown")
+                        )
+                    }
+                }
+
+                FloatingActionButton(
+                    onClick = {
+                        val defType = uiState.uiPreferences.defaultNoteType
+                        if (defType != null) {
+                            onCreateNote(defType)
+                        } else {
+                            fabMenuExpanded = !fabMenuExpanded
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("fab_create_note")
+                ) {
+                    Icon(
+                        imageVector = if (fabMenuExpanded) Icons.Default.Close else Icons.Default.Add,
+                        contentDescription = strings.newSimpleNote
                     )
                 }
             }
+        }
+    }
 
-            FloatingActionButton(
-                onClick = {
-                    val defType = uiState.uiPreferences.defaultNoteType
-                    if (defType != null) {
-                        onCreateNote(defType)
-                    } else {
-                        fabMenuExpanded = !fabMenuExpanded
-                    }
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("fab_create_note")
-            ) {
-                Icon(
-                    imageVector = if (fabMenuExpanded) Icons.Default.Close else Icons.Default.Add,
-                    contentDescription = strings.newSimpleNote
+    val noteToRename = renameDialogNote
+    if (noteToRename != null) {
+        AlertDialog(
+            onDismissRequest = { renameDialogNote = null },
+            title = { Text(strings.renameTabAction) },
+            text = {
+                OutlinedTextField(
+                    value = renameTitleDraft,
+                    onValueChange = { renameTitleDraft = it },
+                    placeholder = { Text(strings.tabTitleLabel) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
                 )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = renameTitleDraft.trim()
+                        renameDialogNote = null
+                        onRenameInlineNote(noteToRename.id, cleaned)
+                    }
+                ) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameDialogNote = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showNewWorkspaceFileDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewWorkspaceFileDialog = false },
+            title = { Text(strings.newFileInFolderAction) },
+            text = {
+                OutlinedTextField(
+                    value = newWorkspaceFilename,
+                    onValueChange = { newWorkspaceFilename = it },
+                    placeholder = { Text("notes.md") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val title = newWorkspaceFilename.trim()
+                        newWorkspaceFilename = ""
+                        showNewWorkspaceFileDialog = false
+                        onCreateFileInWorkspace(title)
+                    }
+                ) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewWorkspaceFileDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceHeaderRow(
+    hasLinkedFolder: Boolean,
+    folderName: String,
+    onNewFile: () -> Unit
+) {
+    val strings = LocalPlumeStrings.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        val header = if (hasLinkedFolder && folderName.isNotBlank()) {
+            "${strings.openFilesSection} • $folderName"
+        } else {
+            strings.openFilesSection
+        }
+        Text(
+            text = header.uppercase(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (hasLinkedFolder) {
+            TextButton(
+                onClick = onNewFile,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(strings.newFileInFolderAction, style = MaterialTheme.typography.labelMedium)
             }
         }
     }

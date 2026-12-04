@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -142,6 +144,7 @@ fun NoteEditorScreen(
     onDeleteNote: () -> Unit,
     onSaveCopyToPlume: () -> Unit = {},
     onSaveExternalAs: (Uri) -> Unit = {},
+    onToggleKeepExternalOpen: () -> Unit = {},
     onClearStatus: () -> Unit
 ) {
     val strings = LocalPlumeStrings.current
@@ -442,6 +445,31 @@ fun NoteEditorScreen(
                                 ) {
                                     if (uiState.isExternalFile) {
                                         DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (uiState.isExternalKeptOpen) {
+                                                        strings.unkeepFileOpenAction
+                                                    } else {
+                                                        strings.keepFileOpenAction
+                                                    }
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (uiState.isExternalKeptOpen) {
+                                                        Icons.Filled.PushPin
+                                                    } else {
+                                                        Icons.Outlined.PushPin
+                                                    },
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onToggleKeepExternalOpen()
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text(strings.saveAsAction) },
                                             leadingIcon = { Icon(Icons.Default.SaveAs, contentDescription = null) },
                                             onClick = {
@@ -707,6 +735,31 @@ fun NoteEditorScreen(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
+                                IconButton(
+                                    onClick = onToggleKeepExternalOpen,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("editor_keep_open_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (uiState.isExternalKeptOpen) {
+                                            Icons.Filled.PushPin
+                                        } else {
+                                            Icons.Outlined.PushPin
+                                        },
+                                        contentDescription = if (uiState.isExternalKeptOpen) {
+                                            strings.unkeepFileOpenAction
+                                        } else {
+                                            strings.keepFileOpenAction
+                                        },
+                                        tint = if (uiState.isExternalKeptOpen) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                                 if (uiState.isExternalWriteProtected) {
                                     TextButton(
                                         onClick = { saveAsLauncher.launch(uiState.externalFileName ?: "note.md") }
