@@ -234,7 +234,11 @@ data class PlumeStrings(
     val saveFileAction: String,
     val shareAction: String,
     val exportSavedToast: String,
-    val exportErrorToast: String
+    val exportErrorToast: String,
+    val aboutTitle: String,
+    val aboutDescription: String,
+    val aboutAuthorLabel: String,
+    val aboutVersionLabel: String
 )
 
 val FrenchStrings = PlumeStrings(
@@ -460,7 +464,11 @@ val FrenchStrings = PlumeStrings(
     saveFileAction = "Enregistrer",
     shareAction = "Partager",
     exportSavedToast = "Note exportée",
-    exportErrorToast = "Impossible d'exporter le fichier"
+    exportErrorToast = "Impossible d'exporter le fichier",
+    aboutTitle = "À propos",
+    aboutDescription = "Carnet de notes hors ligne minimaliste : texte enrichi, Markdown, coffre-fort chiffré AES-256 et synchronisation libre.",
+    aboutAuthorLabel = "Créé par",
+    aboutVersionLabel = "Version"
 )
 
 val EnglishStrings = PlumeStrings(
@@ -686,7 +694,11 @@ val EnglishStrings = PlumeStrings(
     saveFileAction = "Save file",
     shareAction = "Share",
     exportSavedToast = "Note exported",
-    exportErrorToast = "Failed to export file"
+    exportErrorToast = "Failed to export file",
+    aboutTitle = "About",
+    aboutDescription = "Minimalist offline-first notebook: rich text, Markdown, AES-256 encrypted vault, and flexible sync.",
+    aboutAuthorLabel = "Created by",
+    aboutVersionLabel = "Version"
 )
 
 val LocalPlumeStrings = staticCompositionLocalOf { FrenchStrings }
