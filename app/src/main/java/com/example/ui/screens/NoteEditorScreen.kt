@@ -93,10 +93,13 @@ import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteType
+import com.example.data.sync.NoteExportFormat
+import com.example.data.sync.NoteExportFormatter
 import com.example.ui.components.ColorPickerSheet
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.MarkdownToolbar
+import com.example.ui.components.NoteExportDialog
 import com.example.ui.components.NotePropertiesSheet
 import com.example.ui.components.RichSpan
 import com.example.ui.components.RichSpanEngine
@@ -141,6 +144,8 @@ fun NoteEditorScreen(
     onRemoveTag: (String) -> Unit,
     onMoveVault: (Boolean) -> Unit,
     onShareNote: suspend () -> Intent?,
+    onShareExport: suspend (NoteExportFormat) -> Intent? = { null },
+    onExportToUri: (Uri, NoteExportFormat) -> Unit = { _, _ -> },
     onDeleteNote: () -> Unit,
     onSaveCopyToPlume: () -> Unit = {},
     onSaveExternalAs: (Uri) -> Unit = {},
@@ -157,10 +162,32 @@ fun NoteEditorScreen(
     ) { uri ->
         if (uri != null) onSaveExternalAs(uri)
     }
+    var pendingExportFormat by remember { mutableStateOf(NoteExportFormat.MARKDOWN) }
+    val exportMdLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) onExportToUri(uri, pendingExportFormat)
+    }
+    val exportHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) onExportToUri(uri, pendingExportFormat)
+    }
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) onExportToUri(uri, pendingExportFormat)
+    }
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) onExportToUri(uri, pendingExportFormat)
+    }
 
     var showColorSheet by remember { mutableStateOf(false) }
     var showPropertiesSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
 
@@ -490,12 +517,7 @@ fun NoteEditorScreen(
                                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                             onClick = {
                                                 showOverflowMenu = false
-                                                scope.launch {
-                                                    val intent = onShareNote()
-                                                    if (intent != null) {
-                                                        context.startActivity(Intent.createChooser(intent, strings.exportShare))
-                                                    }
-                                                }
+                                                showExportDialog = true
                                             }
                                         )
                                     } else {
@@ -540,12 +562,7 @@ fun NoteEditorScreen(
                                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                                             onClick = {
                                                 showOverflowMenu = false
-                                                scope.launch {
-                                                    val intent = onShareNote()
-                                                    if (intent != null) {
-                                                        context.startActivity(Intent.createChooser(intent, strings.exportShare))
-                                                    }
-                                                }
+                                                showExportDialog = true
                                             }
                                         )
                                         DropdownMenuItem(
@@ -693,11 +710,12 @@ fun NoteEditorScreen(
                     }
                 }
             ) { innerPadding ->
+                val hideToolbar = uiState.isPreviewMode || note.isReadOnly
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .imePadding()
+                        .then(if (hideToolbar) Modifier.navigationBarsPadding() else Modifier)
                         .widthIn(max = 780.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -1006,6 +1024,31 @@ fun NoteEditorScreen(
                     onOpenAddTag = { showAddTagDialog = true },
                     onRemoveTag = onRemoveTag,
                     onDismiss = { showPropertiesSheet = false }
+                )
+            }
+
+            if (showExportDialog) {
+                NoteExportDialog(
+                    noteTitle = note.title.ifBlank { uiState.externalFileName ?: strings.untitledNote },
+                    onSaveToFile = { format ->
+                        pendingExportFormat = format
+                        val suggestedName = NoteExportFormatter.buildExportFilename(note, format)
+                        when (format) {
+                            NoteExportFormat.MARKDOWN -> exportMdLauncher.launch(suggestedName)
+                            NoteExportFormat.HTML -> exportHtmlLauncher.launch(suggestedName)
+                            NoteExportFormat.PDF -> exportPdfLauncher.launch(suggestedName)
+                            NoteExportFormat.TEXT -> exportTxtLauncher.launch(suggestedName)
+                        }
+                    },
+                    onShare = { format ->
+                        scope.launch {
+                            val intent = onShareExport(format) ?: onShareNote()
+                            if (intent != null) {
+                                context.startActivity(Intent.createChooser(intent, strings.exportShare))
+                            }
+                        }
+                    },
+                    onDismiss = { showExportDialog = false }
                 )
             }
 

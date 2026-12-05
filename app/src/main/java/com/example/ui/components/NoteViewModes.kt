@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -50,7 +52,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -257,6 +261,11 @@ sealed interface TabEntry {
     }
 }
 
+private data class TabEditSnapshot(
+    val content: String,
+    val formattingJson: String
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VerticalTabsWorkspace(
@@ -265,19 +274,25 @@ fun VerticalTabsWorkspace(
     externalOpenFiles: List<ExternalWorkspaceFile>,
     uiPrefs: AppUiPreferences,
     selectedTabKey: String?,
+    isPreviewMode: Boolean = false,
     onSelectTabKey: (String?) -> Unit,
     onActiveEntryChanged: (TabEntry?) -> Unit,
     onInlineNoteContentChange: (String, String) -> Unit,
+    onInlineNoteContentAndFormattingChange: (String, String, String) -> Unit = { _, _, _ -> },
+    onInlineNoteFormattingChange: (String, String) -> Unit = { _, _ -> },
     onFlushInlineNoteContent: (String, String) -> Unit,
+    onFlushInlineNoteContentAndFormatting: (String, String, String) -> Unit = { _, _, _ -> },
     onInlineExternalContentChange: (String, String) -> Unit,
     onFlushInlineExternalContent: (String, String) -> Unit,
     onLongPressDbTab: (Note) -> Unit,
     onOpenDbNote: (String) -> Unit,
     onOpenExternalFile: (String) -> Unit,
+    onSmartPasteMessage: (String) -> Unit = {},
     bottomContentPadding: Dp,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
+    val context = LocalContext.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     // Keep tab order stable while typing (pinned first, then external files, then notes by createdAt)
@@ -360,7 +375,7 @@ fun VerticalTabsWorkspace(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
         }
 
-        // Full-screen directly editable note canvas below the tabs
+        // Full-screen directly editable note canvas + docked formatting toolbar below the tabs
         if (activeEntry == null) {
             Box(
                 modifier = Modifier
@@ -386,6 +401,10 @@ fun VerticalTabsWorkspace(
             val sourceContent = when (activeEntry) {
                 is TabEntry.DbNote -> activeEntry.note.content
                 is TabEntry.ExtFile -> activeEntry.file.content
+            }
+            val sourceFormattingJson = when (activeEntry) {
+                is TabEntry.DbNote -> activeEntry.note.formattingJson
+                is TabEntry.ExtFile -> ""
             }
             val isReadOnly = when (activeEntry) {
                 is TabEntry.DbNote -> activeEntry.note.isReadOnly
@@ -415,13 +434,38 @@ fun VerticalTabsWorkspace(
             var fieldValue by remember(activeEntry.tabKey) {
                 mutableStateOf(TextFieldValue(sourceContent))
             }
+            var richSpans by remember(activeEntry.tabKey) {
+                mutableStateOf(RichTextCodec.decodeSpans(sourceFormattingJson))
+            }
+            var activeSimpleStyle by remember(activeEntry.tabKey) {
+                mutableStateOf(RichTextStyleState())
+            }
+            val undoStack = remember(activeEntry.tabKey) { mutableStateListOf<TabEditSnapshot>() }
+            val redoStack = remember(activeEntry.tabKey) { mutableStateListOf<TabEditSnapshot>() }
+
             val latestText by rememberUpdatedState(fieldValue.text)
+            val latestSpans by rememberUpdatedState(richSpans)
             val latestEntry by rememberUpdatedState(activeEntry)
 
-            // Sync if underlying note changes externally (e.g., from Sync or EditorRoute)
-            LaunchedEffect(activeEntry.tabKey, sourceContent) {
+            // Sync if underlying note changes externally (e.g., from Sync, Properties or EditorRoute)
+            LaunchedEffect(activeEntry.tabKey, sourceContent, sourceFormattingJson) {
                 if (fieldValue.text != sourceContent) {
-                    fieldValue = TextFieldValue(sourceContent)
+                    fieldValue = fieldValue.copy(text = sourceContent)
+                }
+                val decoded = RichTextCodec.decodeSpans(sourceFormattingJson)
+                if (decoded != richSpans) {
+                    richSpans = decoded
+                }
+            }
+
+            // Update active style indicator whenever cursor/selection moves in Simple note
+            LaunchedEffect(fieldValue.selection, richSpans, activeEntry.noteType) {
+                if (activeEntry.noteType == NoteType.SIMPLE) {
+                    activeSimpleStyle = RichSpanEngine.styleAt(
+                        richSpans,
+                        fieldValue.selection.min,
+                        fieldValue.selection.max
+                    )
                 }
             }
 
@@ -430,9 +474,16 @@ fun VerticalTabsWorkspace(
                 onDispose {
                     val entry = latestEntry
                     val currentText = latestText
+                    val currentFmt = RichTextCodec.encodeSpans(latestSpans)
                     when (entry) {
-                        is TabEntry.DbNote -> if (currentText != entry.note.content) {
-                            onFlushInlineNoteContent(entry.note.id, currentText)
+                        is TabEntry.DbNote -> {
+                            if (currentText != entry.note.content || currentFmt != entry.note.formattingJson) {
+                                if (currentFmt != entry.note.formattingJson) {
+                                    onFlushInlineNoteContentAndFormatting(entry.note.id, currentText, currentFmt)
+                                } else {
+                                    onFlushInlineNoteContent(entry.note.id, currentText)
+                                }
+                            }
                         }
                         is TabEntry.ExtFile -> if (currentText != entry.file.content) {
                             onFlushInlineExternalContent(entry.file.uriString, currentText)
@@ -441,11 +492,127 @@ fun VerticalTabsWorkspace(
                 }
             }
 
-            val richSpans = remember(activeEntry) {
-                if (activeEntry is TabEntry.DbNote && activeEntry.note.type == NoteType.SIMPLE) {
-                    RichTextCodec.decodeSpans(activeEntry.note.formattingJson)
+            fun pushUndoSnapshot() {
+                val snap = TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans))
+                if (undoStack.lastOrNull() != snap) {
+                    undoStack.add(snap)
+                    if (undoStack.size > 35) undoStack.removeAt(0)
+                }
+                redoStack.clear()
+            }
+
+            fun persistChange(newText: String, newSpans: List<RichSpan>) {
+                val encoded = RichTextCodec.encodeSpans(newSpans)
+                when (activeEntry) {
+                    is TabEntry.DbNote -> {
+                        if (encoded != activeEntry.note.formattingJson) {
+                            onInlineNoteContentAndFormattingChange(activeEntry.note.id, newText, encoded)
+                        } else {
+                            onInlineNoteContentChange(activeEntry.note.id, newText)
+                        }
+                    }
+                    is TabEntry.ExtFile -> {
+                        onInlineExternalContentChange(activeEntry.file.uriString, newText)
+                    }
+                }
+            }
+
+            fun applySimpleSpanMutation(
+                mutate: (List<RichSpan>, Int, Int) -> List<RichSpan>,
+                fallbackTypingToggle: (RichTextStyleState) -> RichTextStyleState
+            ) {
+                val selStart = fieldValue.selection.min
+                val selEnd = fieldValue.selection.max
+                if (selEnd > selStart) {
+                    pushUndoSnapshot()
+                    val updated = mutate(richSpans, selStart, selEnd)
+                    richSpans = updated
+                    if (activeEntry is TabEntry.DbNote) {
+                        onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
+                    }
+                    activeSimpleStyle = RichSpanEngine.styleAt(updated, selStart, selEnd)
                 } else {
-                    emptyList()
+                    activeSimpleStyle = fallbackTypingToggle(activeSimpleStyle)
+                }
+            }
+
+            fun applySmartPasteResult(
+                replaceStart: Int,
+                replaceEnd: Int,
+                result: SmartPasteResult
+            ) {
+                pushUndoSnapshot()
+                val oldText = fieldValue.text
+                val s = replaceStart.coerceIn(0, oldText.length)
+                val e = replaceEnd.coerceIn(s, oldText.length)
+                when (result) {
+                    is SmartPasteResult.MarkdownPaste -> {
+                        val pasted = result.markdownText
+                        val finalText = oldText.substring(0, s) + pasted + oldText.substring(e)
+                        fieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
+                        persistChange(finalText, richSpans)
+                    }
+                    is SmartPasteResult.SimpleRichPaste -> {
+                        val pasted = result.plainText
+                        val finalText = oldText.substring(0, s) + pasted + oldText.substring(e)
+                        val updatedSpans = RichSpanEngine.replaceRangeWithFormatted(
+                            existingSpans = richSpans,
+                            oldLength = oldText.length,
+                            replaceStart = s,
+                            replaceEnd = e,
+                            insertedLength = pasted.length,
+                            insertedSpans = result.spans
+                        )
+                        richSpans = updatedSpans
+                        fieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
+                        persistChange(finalText, if (activeEntry.noteType == NoteType.SIMPLE) updatedSpans else richSpans)
+                    }
+                }
+            }
+
+            fun handleBodyValueChange(updated: TextFieldValue, checkNativePaste: Boolean) {
+                val oldText = fieldValue.text
+                val newText = updated.text
+                if (checkNativePaste && uiPrefs.smartPasteEnabled && oldText != newText) {
+                    val minLen = minOf(oldText.length, newText.length)
+                    var prefix = 0
+                    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+                        prefix++
+                    }
+                    var suffix = 0
+                    while (
+                        suffix < (minLen - prefix) &&
+                        oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+                    ) {
+                        suffix++
+                    }
+                    val editStart = prefix
+                    val oldEditEnd = oldText.length - suffix
+                    val insertedPlain = newText.substring(editStart, newText.length - suffix)
+                    if (insertedPlain.length >= 2) {
+                        val smartResult = SmartPasteHelper.tryMatchNativePaste(context, insertedPlain, activeEntry.noteType)
+                        if (smartResult != null) {
+                            applySmartPasteResult(editStart, oldEditEnd, smartResult)
+                            onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
+                            return
+                        }
+                    }
+                }
+                if (oldText != newText) {
+                    pushUndoSnapshot()
+                }
+                fieldValue = updated
+                if (activeEntry.noteType == NoteType.SIMPLE && oldText != newText) {
+                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                        spans = richSpans,
+                        oldText = oldText,
+                        newText = newText,
+                        activeStyle = activeSimpleStyle
+                    )
+                    richSpans = adjusted
+                    persistChange(newText, adjusted)
+                } else if (oldText != newText) {
+                    persistChange(newText, richSpans)
                 }
             }
 
@@ -480,21 +647,25 @@ fun VerticalTabsWorkspace(
                 }
             }
 
-            Box(
+            val showPreview = isPreviewMode || isReadOnly
+
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(contentBg)
                     .imePadding()
+                    .navigationBarsPadding()
                     .testTag("tab_fullscreen_pane")
             ) {
-                if (isReadOnly) {
+                if (showPreview) {
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
                             .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomContentPadding + 24.dp)
                     ) {
-                        if (sourceContent.isBlank()) {
+                        if (fieldValue.text.isBlank()) {
                             Text(
                                 text = strings.simpleBodyPlaceholder,
                                 style = bodyTextStyle.copy(
@@ -503,11 +674,30 @@ fun VerticalTabsWorkspace(
                             )
                         } else {
                             MarkdownRenderer(
-                                markdown = sourceContent,
-                                onToggleCheckbox = {
-                                    when (activeEntry) {
-                                        is TabEntry.DbNote -> onOpenDbNote(activeEntry.note.id)
-                                        is TabEntry.ExtFile -> onOpenExternalFile(activeEntry.file.uriString)
+                                markdown = fieldValue.text,
+                                onToggleCheckbox = { lineIndex ->
+                                    if (!isReadOnly) {
+                                        val lines = fieldValue.text.lines().toMutableList()
+                                        if (lineIndex in lines.indices) {
+                                            val line = lines[lineIndex]
+                                            lines[lineIndex] = when {
+                                                line.trimStart().startsWith("- [ ] ") -> line.replaceFirst("- [ ] ", "- [x] ")
+                                                line.trimStart().startsWith("- [x] ", ignoreCase = true) ->
+                                                    line.replaceFirst("- [x] ", "- [ ] ", ignoreCase = true)
+                                                line.trimStart().startsWith("☐ ") -> line.replaceFirst("☐ ", "☑ ")
+                                                line.trimStart().startsWith("☑ ") -> line.replaceFirst("☑ ", "☐ ")
+                                                else -> line
+                                            }
+                                            val nextText = lines.joinToString("\n")
+                                            pushUndoSnapshot()
+                                            fieldValue = fieldValue.copy(text = nextText)
+                                            persistChange(nextText, richSpans)
+                                        }
+                                    } else {
+                                        when (activeEntry) {
+                                            is TabEntry.DbNote -> onOpenDbNote(activeEntry.note.id)
+                                            is TabEntry.ExtFile -> onOpenExternalFile(activeEntry.file.uriString)
+                                        }
                                     }
                                 },
                                 richSpans = richSpans,
@@ -520,24 +710,16 @@ fun VerticalTabsWorkspace(
                 } else {
                     BasicTextField(
                         value = fieldValue,
-                        onValueChange = { updated ->
-                            val textChanged = updated.text != fieldValue.text
-                            fieldValue = updated
-                            if (textChanged) {
-                                when (activeEntry) {
-                                    is TabEntry.DbNote -> onInlineNoteContentChange(activeEntry.note.id, updated.text)
-                                    is TabEntry.ExtFile -> onInlineExternalContentChange(activeEntry.file.uriString, updated.text)
-                                }
-                            }
-                        },
+                        onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
                         textStyle = bodyTextStyle,
                         visualTransformation = visualTransformation,
                         cursorBrush = SolidColor(accentColor),
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomContentPadding + 24.dp)
-                            .defaultMinSize(minHeight = 360.dp)
+                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 18.dp)
+                            .defaultMinSize(minHeight = 200.dp)
                             .testTag("tab_fullscreen_editor_input"),
                         decorationBox = { inner ->
                             if (fieldValue.text.isEmpty()) {
@@ -553,6 +735,138 @@ fun VerticalTabsWorkspace(
                                 )
                             }
                             inner()
+                        }
+                    )
+
+                    MarkdownToolbar(
+                        noteType = activeEntry.noteType,
+                        value = fieldValue,
+                        onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = false) },
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        onUndo = {
+                            val prev = undoStack.removeLastOrNull()
+                            if (prev != null) {
+                                redoStack.add(TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans)))
+                                val decoded = RichTextCodec.decodeSpans(prev.formattingJson)
+                                richSpans = decoded
+                                fieldValue = TextFieldValue(prev.content, TextRange(prev.content.length))
+                                persistChange(prev.content, decoded)
+                            }
+                        },
+                        onRedo = {
+                            val next = redoStack.removeLastOrNull()
+                            if (next != null) {
+                                undoStack.add(TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans)))
+                                val decoded = RichTextCodec.decodeSpans(next.formattingJson)
+                                richSpans = decoded
+                                fieldValue = TextFieldValue(next.content, TextRange(next.content.length))
+                                persistChange(next.content, decoded)
+                            }
+                        },
+                        activeSimpleStyle = activeSimpleStyle,
+                        onToggleSimpleBold = {
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.bold }) { sp, v -> sp.copy(bold = v) }
+                                },
+                                fallbackTypingToggle = { it.copy(bold = !it.bold) }
+                            )
+                        },
+                        onToggleSimpleItalic = {
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.italic }) { sp, v -> sp.copy(italic = v) }
+                                },
+                                fallbackTypingToggle = { it.copy(italic = !it.italic) }
+                            )
+                        },
+                        onToggleSimpleUnderline = {
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.underline }) { sp, v -> sp.copy(underline = v) }
+                                },
+                                fallbackTypingToggle = { it.copy(underline = !it.underline) }
+                            )
+                        },
+                        onToggleSimpleStrike = {
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.strikethrough }) { sp, v -> sp.copy(strikethrough = v) }
+                                },
+                                fallbackTypingToggle = { it.copy(strikethrough = !it.strikethrough) }
+                            )
+                        },
+                        onSetSimpleTextColor = { hex ->
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.applyStyleValue(list, s, e) { sp -> sp.copy(textColorHex = hex) }
+                                },
+                                fallbackTypingToggle = { it.copy(textColorHex = hex) }
+                            )
+                        },
+                        onSetSimpleHighlight = { hex ->
+                            applySimpleSpanMutation(
+                                mutate = { list, s, e ->
+                                    RichSpanEngine.applyStyleValue(list, s, e) { sp -> sp.copy(highlightHex = hex) }
+                                },
+                                fallbackTypingToggle = { it.copy(highlightHex = hex) }
+                            )
+                        },
+                        onSetSimpleFontScale = { scale ->
+                            val selStart = fieldValue.selection.min
+                            val selEnd = fieldValue.selection.max
+                            if (selEnd > selStart) {
+                                pushUndoSnapshot()
+                                val updated = RichSpanEngine.applyStyleValue(richSpans, selStart, selEnd) { sp ->
+                                    sp.copy(fontScale = scale)
+                                }
+                                richSpans = updated
+                                if (activeEntry is TabEntry.DbNote) {
+                                    onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
+                                }
+                                activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
+                            } else {
+                                val text = fieldValue.text
+                                val cursor = selStart.coerceIn(0, text.length)
+                                val lineStart = text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
+                                val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
+                                if (lineEnd > lineStart) {
+                                    pushUndoSnapshot()
+                                    val updated = RichSpanEngine.applyStyleValue(richSpans, lineStart, lineEnd) { sp ->
+                                        sp.copy(fontScale = scale)
+                                    }
+                                    richSpans = updated
+                                    if (activeEntry is TabEntry.DbNote) {
+                                        onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
+                                    }
+                                }
+                                activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
+                            }
+                        },
+                        onClearSimpleFormatting = {
+                            val selStart = fieldValue.selection.min
+                            val selEnd = fieldValue.selection.max
+                            if (selEnd > selStart) {
+                                pushUndoSnapshot()
+                                val updated = RichSpanEngine.clearAllFormatting(richSpans, selStart, selEnd)
+                                richSpans = updated
+                                if (activeEntry is TabEntry.DbNote) {
+                                    onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
+                                }
+                            }
+                            activeSimpleStyle = RichTextStyleState()
+                        },
+                        onSmartPaste = {
+                            val result = SmartPasteHelper.readSmartClipboard(context, activeEntry.noteType)
+                            if (result != null) {
+                                applySmartPasteResult(
+                                    replaceStart = fieldValue.selection.min,
+                                    replaceEnd = fieldValue.selection.max,
+                                    result = result
+                                )
+                                onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
+                            }
                         }
                     )
                 }

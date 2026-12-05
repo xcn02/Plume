@@ -17,6 +17,7 @@ import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
+import com.example.data.sync.NoteExportFormat
 import com.example.widget.PlumeWidgetUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -365,6 +366,8 @@ class EditorViewModel(
         }
     }
 
+    suspend fun prepareShareNoteIntent(): Intent? = prepareShareExportIntent(NoteExportFormat.MARKDOWN)
+
     suspend fun prepareShareIntent(): Intent? {
         val current = _uiState.value as? EditorUiState.Ready ?: return null
         saveImmediately()
@@ -375,6 +378,29 @@ class EditorViewModel(
         val current = _uiState.value as? EditorUiState.Ready ?: return null
         saveImmediately()
         return backupManager.createSharePdfIntent(current.note)
+    }
+
+    suspend fun prepareShareExportIntent(format: NoteExportFormat): Intent? {
+        val current = _uiState.value as? EditorUiState.Ready ?: return null
+        saveImmediately()
+        return backupManager.createShareExportIntent(current.note, format)
+    }
+
+    fun exportNoteToUri(
+        destUri: Uri,
+        format: NoteExportFormat,
+        successMsg: String,
+        errorMsg: String
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        viewModelScope.launch {
+            saveImmediately()
+            val res = backupManager.exportNoteToUri(current.note, destUri, format)
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            _uiState.value = latest.copy(
+                statusMessage = if (res.isSuccess) successMsg else errorMsg
+            )
+        }
     }
 
     fun clearStatusMessage() {

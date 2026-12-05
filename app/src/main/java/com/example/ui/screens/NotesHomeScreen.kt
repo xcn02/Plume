@@ -61,8 +61,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewHeadline
 import androidx.compose.material.icons.filled.ViewSidebar
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PushPin
@@ -97,6 +100,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -111,14 +115,20 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.model.EditorFontSize
+import com.example.data.model.EditorFontStyle
 import com.example.data.model.HomeViewMode
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteType
+import com.example.data.sync.NoteExportFormat
+import com.example.data.sync.NoteExportFormatter
 import com.example.data.sync.SyncState
 import com.example.ui.components.CompactNoteRow
 import com.example.ui.components.ExternalFileRowCard
 import com.example.ui.components.NoteCard
+import com.example.ui.components.NoteExportDialog
+import com.example.ui.components.NotePropertiesSheet
 import com.example.ui.components.TabEntry
 import com.example.ui.components.VerticalTabsWorkspace
 import com.example.ui.theme.FrauncesFontFamily
@@ -126,6 +136,7 @@ import com.example.ui.theme.LocalPlumeStrings
 import com.example.ui.viewmodel.NoteFilterType
 import com.example.ui.viewmodel.NotesHomeUiState
 import com.example.ui.viewmodel.NotesViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -149,8 +160,20 @@ fun NotesHomeScreen(
     onUnpinExternalFile: (String) -> Unit = {},
     onRefreshExternalWorkspace: () -> Unit = {},
     onInlineNoteContentChange: (String, String) -> Unit = { _, _ -> },
+    onInlineNoteContentAndFormattingChange: (String, String, String) -> Unit = { _, _, _ -> },
+    onInlineNoteFormattingChange: (String, String) -> Unit = { _, _ -> },
     onFlushInlineNoteContent: (String, String) -> Unit = { _, _ -> },
+    onFlushInlineNoteContentAndFormatting: (String, String, String) -> Unit = { _, _, _ -> },
     onRenameInlineNote: (String, String) -> Unit = { _, _ -> },
+    onSetInlineNoteType: (String, NoteType) -> Unit = { _, _ -> },
+    onSetInlineNoteColor: (String, NoteColor) -> Unit = { _, _ -> },
+    onSetInlineNoteFontStyle: (String, EditorFontStyle?) -> Unit = { _, _ -> },
+    onSetInlineNoteFontSize: (String, EditorFontSize?) -> Unit = { _, _ -> },
+    onToggleInlineNoteReadOnly: (String) -> Unit = {},
+    onAddInlineNoteTag: (String, String) -> Unit = { _, _ -> },
+    onRemoveInlineNoteTag: (String, String) -> Unit = { _, _ -> },
+    onShareExportNote: suspend (Note, NoteExportFormat) -> Intent? = { _, _ -> null },
+    onExportNoteToUri: suspend (Note, Uri, NoteExportFormat) -> Result<Unit> = { _, _, _ -> Result.failure(IllegalStateException()) },
     onInlineExternalContentChange: (String, String) -> Unit = { _, _ -> },
     onFlushInlineExternalContent: (String, String) -> Unit = { _, _ -> },
     onUndoDelete: () -> Unit,
@@ -160,12 +183,18 @@ fun NotesHomeScreen(
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var fabMenuExpanded by remember { mutableStateOf(false) }
     var viewModeMenuExpanded by remember { mutableStateOf(false) }
     var filesMenuExpanded by remember { mutableStateOf(false) }
     var topAddMenuExpanded by remember { mutableStateOf(false) }
     var topOverflowExpanded by remember { mutableStateOf(false) }
     var tabsSearchExpanded by remember { mutableStateOf(false) }
+    var tabsPreviewMode by remember { mutableStateOf(false) }
+    var showTabPropertiesSheet by remember { mutableStateOf(false) }
+    var showTabExportDialog by remember { mutableStateOf(false) }
+    var showTabAddTagDialog by remember { mutableStateOf(false) }
+    var tabNewTagInput by remember { mutableStateOf("") }
     var selectedTabKey by remember { mutableStateOf<String?>(null) }
     var activeTabEntry by remember { mutableStateOf<TabEntry?>(null) }
     var renameDialogNote by remember { mutableStateOf<Note?>(null) }
@@ -173,6 +202,37 @@ fun NotesHomeScreen(
     var showNewWorkspaceFileDialog by remember { mutableStateOf(false) }
     var newWorkspaceFilename by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var pendingTabExportNote by remember { mutableStateOf<Note?>(null) }
+    var pendingTabExportFormat by remember { mutableStateOf(NoteExportFormat.MARKDOWN) }
+    val handleTabExportUri: (Uri?) -> Unit = { uri ->
+        val noteToSave = pendingTabExportNote
+        val fmt = pendingTabExportFormat
+        if (uri != null && noteToSave != null) {
+            scope.launch {
+                val res = onExportNoteToUri(noteToSave, uri, fmt)
+                snackbarHostState.showSnackbar(
+                    if (res.isSuccess) strings.exportSavedToast else strings.exportErrorToast
+                )
+            }
+        }
+    }
+    val tabExportMdLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/markdown"),
+        onResult = handleTabExportUri
+    )
+    val tabExportHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html"),
+        onResult = handleTabExportUri
+    )
+    val tabExportPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+        onResult = handleTabExportUri
+    )
+    val tabExportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+        onResult = handleTabExportUri
+    )
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -408,6 +468,20 @@ fun NotesHomeScreen(
                         }
                     }
 
+                    // Quick properties button when an active DB note is selected
+                    val currentEntryForBar = activeTabEntry
+                    if (currentEntryForBar is TabEntry.DbNote) {
+                        IconButton(
+                            onClick = { showTabPropertiesSheet = true },
+                            modifier = Modifier.testTag("tabs_properties_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = strings.propertiesTitle
+                            )
+                        }
+                    }
+
                     // More menu: View modes + active note actions + sync / vault / settings
                     Box {
                         IconButton(
@@ -454,7 +528,28 @@ fun NotesHomeScreen(
                             val currentEntry = activeTabEntry
                             if (currentEntry != null) {
                                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
+                                    text = { Text(if (tabsPreviewMode) strings.editMode else strings.previewMode) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (tabsPreviewMode) Icons.Default.Edit else Icons.Default.Visibility,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        topOverflowExpanded = false
+                                        tabsPreviewMode = !tabsPreviewMode
+                                    }
+                                )
                                 if (currentEntry is TabEntry.DbNote) {
+                                    DropdownMenuItem(
+                                        text = { Text(strings.propertiesTitle) },
+                                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                        onClick = {
+                                            topOverflowExpanded = false
+                                            showTabPropertiesSheet = true
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(strings.renameTabAction) },
                                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
@@ -475,6 +570,14 @@ fun NotesHomeScreen(
                                         onClick = {
                                             topOverflowExpanded = false
                                             onTogglePin(currentEntry.note.id)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.exportShare) },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = {
+                                            topOverflowExpanded = false
+                                            showTabExportDialog = true
                                         }
                                     )
                                 }
@@ -857,10 +960,14 @@ fun NotesHomeScreen(
                             externalOpenFiles = uiState.externalOpenFiles,
                             uiPrefs = uiState.uiPreferences,
                             selectedTabKey = selectedTabKey,
+                            isPreviewMode = tabsPreviewMode,
                             onSelectTabKey = { selectedTabKey = it },
                             onActiveEntryChanged = { activeTabEntry = it },
                             onInlineNoteContentChange = onInlineNoteContentChange,
+                            onInlineNoteContentAndFormattingChange = onInlineNoteContentAndFormattingChange,
+                            onInlineNoteFormattingChange = onInlineNoteFormattingChange,
                             onFlushInlineNoteContent = onFlushInlineNoteContent,
+                            onFlushInlineNoteContentAndFormatting = onFlushInlineNoteContentAndFormatting,
                             onInlineExternalContentChange = onInlineExternalContentChange,
                             onFlushInlineExternalContent = onFlushInlineExternalContent,
                             onLongPressDbTab = { note ->
@@ -869,6 +976,9 @@ fun NotesHomeScreen(
                             },
                             onOpenDbNote = onOpenNote,
                             onOpenExternalFile = onOpenExternalFile,
+                            onSmartPasteMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
                             bottomContentPadding = navBottomInset
                         )
                     }
@@ -1155,6 +1265,81 @@ fun NotesHomeScreen(
             dismissButton = {
                 TextButton(onClick = { showNewWorkspaceFileDialog = false }) { Text(strings.cancel) }
             }
+        )
+    }
+
+    val activeDbTabNote = (activeTabEntry as? TabEntry.DbNote)?.note
+    if (showTabPropertiesSheet && activeDbTabNote != null) {
+        NotePropertiesSheet(
+            note = activeDbTabNote,
+            language = uiState.uiPreferences.language,
+            onSetType = { type -> onSetInlineNoteType(activeDbTabNote.id, type) },
+            onSelectColor = { color -> onSetInlineNoteColor(activeDbTabNote.id, color) },
+            onSetFontStyle = { style -> onSetInlineNoteFontStyle(activeDbTabNote.id, style) },
+            onSetFontSize = { size -> onSetInlineNoteFontSize(activeDbTabNote.id, size) },
+            onToggleReadOnly = { onToggleInlineNoteReadOnly(activeDbTabNote.id) },
+            onTogglePin = { onTogglePin(activeDbTabNote.id) },
+            onToggleVault = {
+                showTabPropertiesSheet = false
+                onOpenPrivateNotes()
+            },
+            onOpenAddTag = { showTabAddTagDialog = true },
+            onRemoveTag = { tag -> onRemoveInlineNoteTag(activeDbTabNote.id, tag) },
+            onDismiss = { showTabPropertiesSheet = false }
+        )
+    }
+
+    if (showTabAddTagDialog && activeDbTabNote != null) {
+        AlertDialog(
+            onDismissRequest = { showTabAddTagDialog = false },
+            title = { Text(strings.tagsLabel) },
+            text = {
+                OutlinedTextField(
+                    value = tabNewTagInput,
+                    onValueChange = { tabNewTagInput = it },
+                    placeholder = { Text(strings.addTagHint) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onAddInlineNoteTag(activeDbTabNote.id, tabNewTagInput)
+                        tabNewTagInput = ""
+                        showTabAddTagDialog = false
+                    }
+                ) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTabAddTagDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showTabExportDialog && activeDbTabNote != null) {
+        NoteExportDialog(
+            noteTitle = activeDbTabNote.title.ifBlank { strings.untitledNote },
+            onSaveToFile = { format ->
+                pendingTabExportNote = activeDbTabNote
+                pendingTabExportFormat = format
+                val suggestedName = NoteExportFormatter.buildExportFilename(activeDbTabNote, format)
+                when (format) {
+                    NoteExportFormat.MARKDOWN -> tabExportMdLauncher.launch(suggestedName)
+                    NoteExportFormat.HTML -> tabExportHtmlLauncher.launch(suggestedName)
+                    NoteExportFormat.PDF -> tabExportPdfLauncher.launch(suggestedName)
+                    NoteExportFormat.TEXT -> tabExportTxtLauncher.launch(suggestedName)
+                }
+            },
+            onShare = { format ->
+                scope.launch {
+                    val intent = onShareExportNote(activeDbTabNote, format)
+                    if (intent != null) {
+                        context.startActivity(Intent.createChooser(intent, strings.exportShare))
+                    }
+                }
+            },
+            onDismiss = { showTabExportDialog = false }
         )
     }
 }

@@ -1,12 +1,15 @@
 package com.example.ui.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppUiPreferences
 import com.example.data.local.PreferencesRepository
+import com.example.data.model.EditorFontSize
+import com.example.data.model.EditorFontStyle
 import com.example.data.model.HomeViewMode
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
@@ -16,6 +19,7 @@ import com.example.data.model.SyncSettings
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.ExternalWorkspaceFile
+import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.SyncOrchestrator
 import com.example.data.sync.SyncState
 import com.example.widget.PlumeWidgetUpdater
@@ -283,6 +287,51 @@ class NotesViewModel(
         }
     }
 
+    fun updateInlineNoteContentAndFormatting(
+        noteId: String,
+        newContent: String,
+        newFormattingJson: String
+    ) {
+        inlineDbSaveJob?.cancel()
+        inlineDbSaveJob = viewModelScope.launch {
+            delay(350L)
+            val current = notesRepository.getNoteById(noteId) ?: return@launch
+            if (current.content != newContent || current.formattingJson != newFormattingJson) {
+                notesRepository.saveNote(
+                    current.copy(content = newContent, formattingJson = newFormattingJson)
+                )
+                PlumeWidgetUpdater.refreshAll(appContext)
+            }
+        }
+    }
+
+    fun flushInlineNoteContentAndFormatting(
+        noteId: String,
+        newContent: String,
+        newFormattingJson: String
+    ) {
+        inlineDbSaveJob?.cancel()
+        viewModelScope.launch {
+            val current = notesRepository.getNoteById(noteId) ?: return@launch
+            if (current.content != newContent || current.formattingJson != newFormattingJson) {
+                notesRepository.saveNote(
+                    current.copy(content = newContent, formattingJson = newFormattingJson)
+                )
+                PlumeWidgetUpdater.refreshAll(appContext)
+            }
+        }
+    }
+
+    fun updateInlineNoteFormatting(noteId: String, newFormattingJson: String) {
+        viewModelScope.launch {
+            val current = notesRepository.getNoteById(noteId) ?: return@launch
+            if (current.formattingJson != newFormattingJson) {
+                notesRepository.saveNote(current.copy(formattingJson = newFormattingJson))
+                PlumeWidgetUpdater.refreshAll(appContext)
+            }
+        }
+    }
+
     fun flushInlineNoteContent(noteId: String, newContent: String) {
         inlineDbSaveJob?.cancel()
         viewModelScope.launch {
@@ -302,6 +351,58 @@ class NotesViewModel(
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
+    }
+
+    fun setInlineNoteType(noteId: String, type: NoteType) {
+        updateInlineNoteProperty(noteId) { it.copy(type = type) }
+    }
+
+    fun setInlineNoteColor(noteId: String, color: NoteColor) {
+        updateInlineNoteProperty(noteId) { it.copy(color = color) }
+    }
+
+    fun setInlineNoteFontStyle(noteId: String, style: EditorFontStyle?) {
+        updateInlineNoteProperty(noteId) { it.copy(fontStyleOverride = style) }
+    }
+
+    fun setInlineNoteFontSize(noteId: String, size: EditorFontSize?) {
+        updateInlineNoteProperty(noteId) { it.copy(fontSizeOverride = size) }
+    }
+
+    fun toggleInlineNoteReadOnly(noteId: String) {
+        updateInlineNoteProperty(noteId) { it.copy(isReadOnly = !it.isReadOnly) }
+    }
+
+    fun addInlineNoteTag(noteId: String, rawTag: String) {
+        val cleaned = rawTag.trim().removePrefix("#").replace(",", "")
+        if (cleaned.isEmpty()) return
+        updateInlineNoteProperty(noteId) { note ->
+            if (note.tags.contains(cleaned)) note else note.copy(tags = note.tags + cleaned)
+        }
+    }
+
+    fun removeInlineNoteTag(noteId: String, tag: String) {
+        updateInlineNoteProperty(noteId) { note ->
+            note.copy(tags = note.tags.filterNot { it == tag })
+        }
+    }
+
+    private fun updateInlineNoteProperty(noteId: String, transform: (Note) -> Note) {
+        viewModelScope.launch {
+            val current = notesRepository.getNoteById(noteId) ?: return@launch
+            notesRepository.saveNote(transform(current))
+            PlumeWidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    suspend fun prepareShareExportIntent(note: Note, format: NoteExportFormat): Intent {
+        val latest = notesRepository.getNoteById(note.id) ?: note
+        return backupManager.createShareExportIntent(latest, format)
+    }
+
+    suspend fun exportNoteToUri(note: Note, destUri: Uri, format: NoteExportFormat): Result<Unit> {
+        val latest = notesRepository.getNoteById(note.id) ?: note
+        return backupManager.exportNoteToUri(latest, destUri, format)
     }
 
     fun updateInlineExternalContent(uriString: String, newContent: String) {

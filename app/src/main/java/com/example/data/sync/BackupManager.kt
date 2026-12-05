@@ -13,9 +13,11 @@ import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
+import com.example.ui.components.RichTextCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -131,45 +133,73 @@ class BackupManager(
         }
     }
 
-    suspend fun createShareNoteIntent(note: Note): Intent = withContext(Dispatchers.IO) {
+    suspend fun createShareNoteIntent(note: Note): Intent =
+        createShareExportIntent(note, NoteExportFormat.MARKDOWN)
+
+    suspend fun createSharePdfIntent(note: Note): Intent =
+        createShareExportIntent(note, NoteExportFormat.PDF)
+
+    suspend fun createShareExportIntent(note: Note, format: NoteExportFormat): Intent = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val safeName = note.remoteFilename.ifBlank { "note.${note.type.extension}" }
-            .replace(".plume.enc", ".txt")
-        val file = File(exportDir, safeName)
-        val content = NoteFileCodec.serializePublicNoteContent(
-            NoteEntity(
-                id = note.id,
-                title = note.title,
-                content = note.content,
-                type = note.type,
-                color = note.color,
-                tagsCsv = note.tags.joinToString(","),
-                isPinned = note.isPinned,
-                isVaulted = false,
-                isDeleted = false,
-                createdAt = note.createdAt,
-                updatedAt = note.updatedAt,
-                remoteFilename = safeName
-            )
-        )
-        file.writeText(content, Charsets.UTF_8)
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val filename = NoteExportFormatter.buildExportFilename(note, format)
+        val outFile = File(exportDir, filename)
+
+        when (format) {
+            NoteExportFormat.PDF -> {
+                outFile.outputStream().use { out ->
+                    writeNotePdfToStream(note, out)
+                }
+            }
+            NoteExportFormat.HTML -> {
+                outFile.writeText(NoteExportFormatter.toFormattedHtml(note), Charsets.UTF_8)
+            }
+            NoteExportFormat.MARKDOWN -> {
+                outFile.writeText(NoteExportFormatter.toFormattedMarkdown(note), Charsets.UTF_8)
+            }
+            NoteExportFormat.TEXT -> {
+                outFile.writeText(NoteExportFormatter.toPlainText(note), Charsets.UTF_8)
+            }
+        }
+
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         Intent(Intent.ACTION_SEND).apply {
-            type = if (note.type.extension == "md") "text/markdown" else "text/plain"
+            type = format.mimeType
             putExtra(Intent.EXTRA_SUBJECT, note.title.ifBlank { "Plume Note" })
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, content)
+            if (format == NoteExportFormat.MARKDOWN || format == NoteExportFormat.TEXT) {
+                val textPayload = if (format == NoteExportFormat.MARKDOWN) {
+                    NoteExportFormatter.toFormattedMarkdown(note)
+                } else {
+                    NoteExportFormatter.toPlainText(note)
+                }
+                putExtra(Intent.EXTRA_TEXT, textPayload)
+            }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
-    suspend fun createSharePdfIntent(note: Note): Intent = withContext(Dispatchers.IO) {
-        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val baseName = note.remoteFilename.ifBlank { note.id }
-            .substringBeforeLast('.')
-            .ifBlank { "note" }
-        val pdfFile = File(exportDir, "$baseName.pdf")
+    suspend fun exportNoteToUri(
+        note: Note,
+        destUri: Uri,
+        format: NoteExportFormat
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stream = runCatching { context.contentResolver.openOutputStream(destUri, "wt") }.getOrNull()
+                ?: context.contentResolver.openOutputStream(destUri)
+                ?: throw IllegalStateException("Impossible d'écrire le fichier exporté")
+            stream.use { out ->
+                when (format) {
+                    NoteExportFormat.PDF -> writeNotePdfToStream(note, out)
+                    NoteExportFormat.HTML -> out.write(NoteExportFormatter.toFormattedHtml(note).toByteArray(Charsets.UTF_8))
+                    NoteExportFormat.MARKDOWN -> out.write(NoteExportFormatter.toFormattedMarkdown(note).toByteArray(Charsets.UTF_8))
+                    NoteExportFormat.TEXT -> out.write(NoteExportFormatter.toPlainText(note).toByteArray(Charsets.UTF_8))
+                }
+                out.flush()
+            }
+        }
+    }
 
+    private fun writeNotePdfToStream(note: Note, outputStream: OutputStream) {
         val pageWidth = 595
         val pageHeight = 842
         val margin = 44f
@@ -246,48 +276,121 @@ class BackupManager(
         canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
         y += 16f
 
-        for (rawLine in note.content.lines()) {
-            val trimmed = rawLine.trimStart()
-            when {
-                trimmed.startsWith("# ") -> {
-                    y += 4f
-                    drawWrapped(trimmed.removePrefix("# "), headingPaint.apply { textSize = 16f }, 22f)
+        val richSpans = if (note.type == NoteType.SIMPLE) {
+            RichTextCodec.decodeSpans(note.formattingJson)
+        } else {
+            emptyList()
+        }
+
+        if (note.type == NoteType.SIMPLE && richSpans.isNotEmpty()) {
+            val hlPaint = android.graphics.Paint()
+            var charOffset = 0
+            for (rawLine in note.content.split('\n')) {
+                val lineStart = charOffset
+                val lineEnd = lineStart + rawLine.length
+                val lineSpans = richSpans.filter { it.start < lineEnd && it.end > lineStart }
+                val lineScale = (lineSpans.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f).coerceIn(0.8f, 1.8f)
+                val lineStep = 17f * lineScale
+                if (rawLine.isEmpty()) {
+                    y += lineStep * 0.6f
+                } else {
+                    ensureSpace(lineStep)
+                    var x = margin
+                    val cuts = sortedSetOf(lineStart, lineEnd)
+                    for (sp in lineSpans) {
+                        cuts.add(sp.start.coerceIn(lineStart, lineEnd))
+                        cuts.add(sp.end.coerceIn(lineStart, lineEnd))
+                    }
+                    val pts = cuts.toList()
+                    for (i in 0 until pts.size - 1) {
+                        val s = pts[i]
+                        val e = pts[i + 1]
+                        if (e <= s) continue
+                        val chunk = note.content.substring(s, e)
+                        val active = lineSpans.filter { it.start <= s && it.end >= e }
+                        val segPaint = android.graphics.Paint(bodyPaint).apply {
+                            isFakeBoldText = active.any { it.bold }
+                            textSkewX = if (active.any { it.italic }) -0.22f else 0f
+                            isUnderlineText = active.any { it.underline }
+                            isStrikeThruText = active.any { it.strikethrough }
+                            val scale = active.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f
+                            textSize = 12f * scale.coerceIn(0.8f, 1.8f)
+                            val hex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
+                            if (!hex.isNullOrBlank()) {
+                                runCatching { color = android.graphics.Color.parseColor(hex) }
+                            }
+                        }
+                        val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
+                        var idx = 0
+                        while (idx < chunk.length) {
+                            val avail = (pageWidth - margin - x).coerceAtLeast(30f)
+                            var count = segPaint.breakText(chunk, idx, chunk.length, true, avail, null)
+                            if (count <= 0 && x > margin) {
+                                x = margin
+                                y += lineStep
+                                ensureSpace(lineStep)
+                                count = segPaint.breakText(chunk, idx, chunk.length, true, maxWidth, null)
+                            }
+                            count = count.coerceAtLeast(1)
+                            val part = chunk.substring(idx, idx + count)
+                            val w = segPaint.measureText(part)
+                            if (!hlHex.isNullOrBlank()) {
+                                runCatching {
+                                    hlPaint.color = android.graphics.Color.parseColor(hlHex)
+                                    hlPaint.alpha = 135
+                                    canvas.drawRect(x, y - segPaint.textSize, x + w, y + 3f, hlPaint)
+                                }
+                            }
+                            canvas.drawText(part, x, y, segPaint)
+                            x += w
+                            idx += count
+                            if (idx < chunk.length) {
+                                x = margin
+                                y += lineStep
+                                ensureSpace(lineStep)
+                            }
+                        }
+                    }
+                    y += lineStep
                 }
-                trimmed.startsWith("## ") -> {
-                    y += 3f
-                    drawWrapped(trimmed.removePrefix("## "), headingPaint.apply { textSize = 14.5f }, 20f)
-                }
-                trimmed.startsWith("### ") -> {
-                    y += 2f
-                    drawWrapped(trimmed.removePrefix("### "), headingPaint.apply { textSize = 13f }, 18f)
-                }
-                trimmed == "---" || trimmed == "***" || trimmed == "──────────" -> {
-                    ensureSpace(14f)
-                    canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
-                    y += 14f
-                }
-                else -> {
-                    val cleaned = rawLine
-                        .replace(Regex("""</?(?:u|small|big|span[^>]*|mark[^>]*)>"""), "")
-                        .replace("**", "")
-                        .replace("~~", "")
-                        .replace("==", "")
-                    drawWrapped(cleaned, bodyPaint, 17f)
+                charOffset = lineEnd + 1
+            }
+        } else {
+            for (rawLine in note.content.lines()) {
+                val trimmed = rawLine.trimStart()
+                when {
+                    trimmed.startsWith("# ") -> {
+                        y += 4f
+                        drawWrapped(trimmed.removePrefix("# "), headingPaint.apply { textSize = 16f }, 22f)
+                    }
+                    trimmed.startsWith("## ") -> {
+                        y += 3f
+                        drawWrapped(trimmed.removePrefix("## "), headingPaint.apply { textSize = 14.5f }, 20f)
+                    }
+                    trimmed.startsWith("### ") -> {
+                        y += 2f
+                        drawWrapped(trimmed.removePrefix("### "), headingPaint.apply { textSize = 13f }, 18f)
+                    }
+                    trimmed == "---" || trimmed == "***" || trimmed == "──────────" -> {
+                        ensureSpace(14f)
+                        canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
+                        y += 14f
+                    }
+                    else -> {
+                        val cleaned = rawLine
+                            .replace(Regex("""</?(?:u|small|big|span[^>]*|mark[^>]*)>"""), "")
+                            .replace("**", "")
+                            .replace("~~", "")
+                            .replace("==", "")
+                        drawWrapped(cleaned, bodyPaint, 17f)
+                    }
                 }
             }
         }
 
         pdfDoc.finishPage(page)
-        pdfFile.outputStream().use { pdfDoc.writeTo(it) }
+        pdfDoc.writeTo(outputStream)
         pdfDoc.close()
-
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
-        Intent(Intent.ACTION_SEND).apply {
-            type = "application/pdf"
-            putExtra(Intent.EXTRA_SUBJECT, displayTitle)
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
     }
 
     suspend fun readExternalTextFile(uri: Uri): Result<ExternalFilePayload> = withContext(Dispatchers.IO) {

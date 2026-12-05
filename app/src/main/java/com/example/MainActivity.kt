@@ -277,8 +277,20 @@ private fun PlumeRootNavigation(
                                 onUnpinExternalFile = notesVm::unpinExternalFile,
                                 onRefreshExternalWorkspace = notesVm::refreshExternalWorkspace,
                                 onInlineNoteContentChange = notesVm::updateInlineNoteContent,
+                                onInlineNoteContentAndFormattingChange = notesVm::updateInlineNoteContentAndFormatting,
+                                onInlineNoteFormattingChange = notesVm::updateInlineNoteFormatting,
                                 onFlushInlineNoteContent = notesVm::flushInlineNoteContent,
+                                onFlushInlineNoteContentAndFormatting = notesVm::flushInlineNoteContentAndFormatting,
                                 onRenameInlineNote = notesVm::renameInlineNote,
+                                onSetInlineNoteType = notesVm::setInlineNoteType,
+                                onSetInlineNoteColor = notesVm::setInlineNoteColor,
+                                onSetInlineNoteFontStyle = notesVm::setInlineNoteFontStyle,
+                                onSetInlineNoteFontSize = notesVm::setInlineNoteFontSize,
+                                onToggleInlineNoteReadOnly = notesVm::toggleInlineNoteReadOnly,
+                                onAddInlineNoteTag = notesVm::addInlineNoteTag,
+                                onRemoveInlineNoteTag = notesVm::removeInlineNoteTag,
+                                onShareExportNote = notesVm::prepareShareExportIntent,
+                                onExportNoteToUri = notesVm::exportNoteToUri,
                                 onInlineExternalContentChange = notesVm::updateInlineExternalContent,
                                 onFlushInlineExternalContent = notesVm::flushInlineExternalContent,
                                 onUndoDelete = notesVm::undoDelete,
@@ -409,6 +421,15 @@ private fun PlumeRootNavigation(
                                     }
                                 },
                                 onShareNote = editorVm::prepareShareIntent,
+                                onShareExport = editorVm::prepareShareExportIntent,
+                                onExportToUri = { uri, format ->
+                                    editorVm.exportNoteToUri(
+                                        destUri = uri,
+                                        format = format,
+                                        successMsg = strings.exportSavedToast,
+                                        errorMsg = strings.exportErrorToast
+                                    )
+                                },
                                 onDeleteNote = {
                                     editorVm.deleteNote { navController.popBackStack() }
                                 },

@@ -221,7 +221,20 @@ data class PlumeStrings(
     val widgetConfigNoNotes: String,
     val renameTabAction: String,
     val openFullEditorAction: String,
-    val tabTitleLabel: String
+    val tabTitleLabel: String,
+    val exportFormatTitle: String,
+    val exportFormatMd: String,
+    val exportFormatMdDesc: String,
+    val exportFormatHtml: String,
+    val exportFormatHtmlDesc: String,
+    val exportFormatPdf: String,
+    val exportFormatPdfDesc: String,
+    val exportFormatTxt: String,
+    val exportFormatTxtDesc: String,
+    val saveFileAction: String,
+    val shareAction: String,
+    val exportSavedToast: String,
+    val exportErrorToast: String
 )
 
 val FrenchStrings = PlumeStrings(
@@ -434,7 +447,20 @@ val FrenchStrings = PlumeStrings(
     widgetConfigNoNotes = "Aucune note disponible. Créez d'abord une note dans Plume.",
     renameTabAction = "Renommer l'onglet",
     openFullEditorAction = "Ouvrir l'éditeur complet",
-    tabTitleLabel = "Titre de la note"
+    tabTitleLabel = "Titre de la note",
+    exportFormatTitle = "Exporter la note",
+    exportFormatMd = "Markdown (.md)",
+    exportFormatMdDesc = "Conserve titres, gras, italique, surlignage et listes",
+    exportFormatHtml = "Page Web HTML (.html)",
+    exportFormatHtmlDesc = "Conserve toute la mise en page, couleurs et polices",
+    exportFormatPdf = "Document PDF (.pdf)",
+    exportFormatPdfDesc = "Mise en page figée prête à imprimer ou partager",
+    exportFormatTxt = "Texte brut (.txt)",
+    exportFormatTxtDesc = "Texte simple sans mise en forme",
+    saveFileAction = "Enregistrer",
+    shareAction = "Partager",
+    exportSavedToast = "Note exportée",
+    exportErrorToast = "Impossible d'exporter le fichier"
 )
 
 val EnglishStrings = PlumeStrings(
@@ -647,7 +673,20 @@ val EnglishStrings = PlumeStrings(
     widgetConfigNoNotes = "No notes available yet. Create a note in Plume first.",
     renameTabAction = "Rename tab",
     openFullEditorAction = "Open full editor",
-    tabTitleLabel = "Note title"
+    tabTitleLabel = "Note title",
+    exportFormatTitle = "Export note",
+    exportFormatMd = "Markdown (.md)",
+    exportFormatMdDesc = "Preserves headings, bold, italic, highlights & lists",
+    exportFormatHtml = "HTML Web Page (.html)",
+    exportFormatHtmlDesc = "Preserves full layout, colors, and fonts",
+    exportFormatPdf = "PDF Document (.pdf)",
+    exportFormatPdfDesc = "Print-ready formatted document",
+    exportFormatTxt = "Plain Text (.txt)",
+    exportFormatTxtDesc = "Plain text without formatting",
+    saveFileAction = "Save file",
+    shareAction = "Share",
+    exportSavedToast = "Note exported",
+    exportErrorToast = "Failed to export file"
 )
 
 val LocalPlumeStrings = staticCompositionLocalOf { FrenchStrings }
