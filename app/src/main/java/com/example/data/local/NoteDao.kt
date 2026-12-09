@@ -63,11 +63,19 @@ interface NoteDao {
     @Query("UPDATE notes SET isDeleted = 1, syncStatus = 'PENDING', updatedAt = :timestamp WHERE id = :id")
     suspend fun softDeleteNote(id: String, timestamp: Long = System.currentTimeMillis())
 
-    @Query("DELETE FROM notes WHERE isDeleted = 1")
-    suspend fun emptyTrash()
+    @Query("""
+        DELETE FROM notes WHERE isDeleted = 1 AND NOT EXISTS (
+            SELECT 1 FROM saf_sync_records WHERE noteId = notes.id AND folderUri = :folderUri AND deleted = 0
+        )
+    """)
+    suspend fun emptyTrash(folderUri: String = ""): Int
 
-    @Query("DELETE FROM notes WHERE id = :id")
-    suspend fun hardDeleteNote(id: String)
+    @Query("""
+        DELETE FROM notes WHERE id = :id AND isDeleted = 1 AND NOT EXISTS (
+            SELECT 1 FROM saf_sync_records WHERE noteId = notes.id AND folderUri = :folderUri AND deleted = 0
+        )
+    """)
+    suspend fun hardDeleteNote(id: String, folderUri: String = ""): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRevision(revision: com.example.data.model.NoteRevisionEntity)

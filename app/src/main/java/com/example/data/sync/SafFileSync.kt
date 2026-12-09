@@ -15,7 +15,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
             .filter { it.conflict && !it.deleted }
             .mapNotNull { record ->
                 val note = dao.getNoteById(record.noteId)
-                note?.takeUnless { it.isVaulted || it.isDeleted }?.let {
+                note?.takeUnless { it.isVaulted }?.let {
                     SafConflictLabel(note.id, note.title.ifBlank { record.filename })
                 }
             }
@@ -26,9 +26,15 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
         val record = dao.getSafSyncRecords(settings.saf.folderUri).singleOrNull {
             it.noteId == id && it.conflict && !it.deleted
         } ?: error("Ce conflit a déjà été résolu ou le dossier a changé.")
-        val note = dao.getNoteById(id)?.takeUnless { it.isVaulted || it.isDeleted }
+        val note = dao.getNoteById(id)?.takeUnless { it.isVaulted }
             ?: error("Cette note ne peut pas être ouverte dans les paramètres.")
         val listing = files.listFiles(settings.saf.folderUri).getOrThrow()
+        if (record.remoteMissing) {
+            check(listing.none { it.uri.toString() == record.documentUri || it.name == record.filename }) {
+                "Le fichier SAF est de nouveau accessible. Relancez une synchronisation."
+            }
+            return SafConflictPreview(record, note, "", "")
+        }
         val file = listing.singleOrNull { it.uri.toString() == record.documentUri && it.name == record.filename }
             ?: error("Le fichier distant a été déplacé. Relancez une synchronisation.")
         check(!file.name.endsWith(".plume.enc", ignoreCase = true)) { "Ce fichier est chiffré." }
@@ -37,7 +43,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
             NoteFileCodec.decodeIndexStrict(files.readText(it.uri).getOrThrow())
         }.orEmpty()
         return SafConflictPreview(
-            record, note, contentHash(raw), publicBody(note, raw, (index[file.name] ?: index.values.singleOrNull { it.id == id })?.title)
+            record, note, contentHash(raw), publicBody(note, raw, (index[file.name] ?: index.values.singleOrNull { it.id == id })?.title, file.name)
         )
     }
 
@@ -60,6 +66,11 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
         val unlinked = mutableSetOf<String>()
 
         for (file in listing.filter { isNoteFile(it.name) }) {
+            val migration = records[file.name.removeSuffix(".md")]
+            if (migration != null && migration.migrationHash.isNotEmpty() &&
+                file.name == "${migration.noteId}.md" &&
+                listing.any { it.uri.toString() == migration.documentUri }
+            ) continue
             val embeddedId = file.name.substringBefore('.').let {
                 runCatching { UUID.fromString(it) }.getOrNull()?.toString()?.takeIf { id -> id == it }
             }
@@ -99,55 +110,134 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
             val previous = records[id]
             val encrypted = file?.name?.endsWith(".plume.enc", ignoreCase = true) == true
             if (review != null) {
-                check(note == review.local && previous == review.record &&
+                val sameFile = if (review.remoteMissing) file == null else
                     file != null && file.uri.toString() == review.record.documentUri && file.name == review.record.filename
-                ) { "Les versions ont changé. Ouvrez à nouveau le conflit." }
+                check(note == review.local && previous == review.record && sameFile) { "Les versions ont changé. Ouvrez à nouveau le conflit." }
             }
             if ((note?.isVaulted == true || encrypted) && !settings.syncVaultEncryptedFiles) continue
 
-            if (note?.isDeleted == true || (note == null && previous != null)) {
+            if (review?.remoteMissing == true) {
+                check(resolution?.choice == SafConflictChoice.REMOTE)
+                val missing = checkNotNull(previous)
+                val current = checkNotNull(note)
+                dao.commitSafSync(
+                    current, current.copy(isDeleted = true, updatedAt = System.currentTimeMillis()),
+                    missing.copy(deleted = true, conflict = false, remoteMissing = false)
+                )
+                index.entries.removeAll { it.value.id == id }
+                resolved = true
+                continue
+            }
+
+            val restoreRemote = review?.localTrashed == true && resolution?.choice == SafConflictChoice.REMOTE
+            if ((note?.isDeleted == true && !restoreRemote) || (note == null && previous != null)) {
                 if (file != null) {
                     val raw = files.readText(file.uri).getOrThrow()
-                    if (previous == null || previous.deleted || contentHash(raw) != previous.remoteHash) {
+                    val hash = contentHash(raw)
+                    val reviewedDelete = review?.localTrashed == true &&
+                        resolution?.choice == SafConflictChoice.LOCAL && review.remoteHash == hash
+                    check(review == null || reviewedDelete) { "Le fichier SAF a changé. Rouvre le conflit." }
+                    if (previous == null || (previous.deleted && !reviewedDelete) ||
+                        (!reviewedDelete && hash != previous.remoteHash)
+                    ) {
+                        val record = previous ?: SafSyncRecord(folder, id, file.name, file.uri.toString(), "", "", 0L)
+                        dao.putSafSyncRecord(record.copy(
+                            conflict = true, remoteMissing = false, filename = file.name, documentUri = file.uri.toString()
+                        ))
                         conflicts++
                         continue
                     }
-                    files.deleteFile(file.uri).getOrThrow()
+                    check(dao.getNoteById(id) == note) { "La note a été restaurée pendant la synchronisation" }
+                    dao.putSafSyncRecord(previous.copy(deletionStarted = true))
+                    files.deleteFile(file.uri, raw).getOrThrow()
                     index.remove(file.name)
                     deleted++
                 }
                 if (previous != null && !previous.deleted) {
+                    if (file == null && !previous.deletionStarted) {
+                        val missing = previous.copy(conflict = true, remoteMissing = true)
+                        if (missing != previous) dao.putSafSyncRecord(missing)
+                        conflicts++
+                        continue
+                    }
                     if (index[previous.filename]?.id == id) index.remove(previous.filename)
-                    dao.putSafSyncRecord(previous.copy(deleted = true, conflict = false))
+                    dao.putSafSyncRecord(previous.copy(deleted = true, conflict = false, deletionStarted = false, remoteMissing = false))
                 }
+                resolved = review != null
                 continue
             }
 
             if (file == null && note != null) {
-                if (previous != null && !previous.deleted) {
-                    // A missing SAF entry may be a provider cache issue or an unrecognised rename.
+                if (previous != null && !previous.deleted && !previous.deletionStarted) {
+                    val missing = previous.copy(conflict = true, remoteMissing = true)
+                    if (missing != previous) dao.putSafSyncRecord(missing)
                     conflicts++
                     continue
                 }
                 if (previous == null && note.syncStatus == SyncStatus.SYNCED && safOnly) continue
-                val name = "$id.${if (note.isVaulted) "plume.enc" else note.type.extension}"
-                val payload = payload(note)
+                val extension = when {
+                    note.isVaulted -> "plume.enc"
+                    SafMarkdown.isFormattedSimple(note) -> "md"
+                    else -> note.type.extension
+                }
+                val name = "$id.$extension"
+                val payload = payload(note, name)
                 check(dao.getNoteById(id) == note) { "Une note a changé pendant la synchronisation SAF" }
                 val uri = files.writeText(folder, name, payload, null).getOrThrow()
                 val saved = if (safOnly) note.copy(remoteFilename = name, syncStatus = SyncStatus.SYNCED) else note
                 dao.commitSafSync(note, saved, record(folder, saved, name, uri.toString(), payload))
-                updateIndex(index, saved.copy(remoteFilename = name))
+                updateIndex(index, saved.copy(remoteFilename = name), payload)
                 pushed++
                 continue
             }
 
             if (file == null) continue
             val raw = files.readText(file.uri).getOrThrow()
+            if (review == null && note != null && !encrypted && !note.isVaulted &&
+                (previous?.migrationHash?.isNotEmpty() == true || (
+                    file.name.endsWith(".txt", ignoreCase = true) && SafMarkdown.isFormattedSimple(note) &&
+                        ((previous != null && !previous.conflict && previous.remoteHash == contentHash(raw)) ||
+                            (previous == null && NoteFileCodec.serializePublicNoteContent(note) == raw))
+                ))
+            ) {
+                val name = "$id.md"
+                val markdown = SafMarkdown.render(note)
+                val hash = contentHash(markdown)
+                val original = previous ?: record(folder, note, file.name, file.uri.toString(), raw)
+                check(original.migrationHash.isEmpty() || original.migrationHash == hash) {
+                    "La note a changé pendant sa migration Markdown. Les fichiers SAF ont été conservés."
+                }
+                val target = listing.singleOrNull { it.name == name }
+                check(target == null || files.readText(target.uri).getOrThrow() == markdown) {
+                    "La destination Markdown existe avec un autre contenu."
+                }
+                val oldFile = file.takeUnless { it.name == name }
+                check(oldFile == null || (original.documentUri == oldFile.uri.toString() &&
+                    original.remoteHash == contentHash(raw))) {
+                    "Le TXT a changé pendant la migration Markdown."
+                }
+                check(dao.getNoteById(id) == note) { "La note a changé pendant la migration Markdown." }
+                val pending = original.copy(migrationHash = hash)
+                if (pending != previous) dao.putSafSyncRecord(pending)
+                val uri = target?.uri ?: files.writeText(folder, name, markdown, null).getOrThrow()
+                if (oldFile != null) {
+                    check(files.listFiles(folder).getOrThrow().any { it.uri == uri && it.name == name } &&
+                        files.readText(uri).getOrThrow() == markdown
+                    ) { "Le fichier Markdown n’a pas pu être confirmé dans le dossier." }
+                    files.deleteFile(oldFile.uri, raw).getOrThrow()
+                }
+                val saved = if (safOnly) note.copy(remoteFilename = name, syncStatus = SyncStatus.SYNCED) else note
+                dao.commitSafSync(note, saved, record(folder, saved, name, uri.toString(), markdown))
+                index.entries.removeAll { it.value.id == id }
+                updateIndex(index, saved.copy(remoteFilename = name), markdown)
+                pushed++
+                continue
+            }
             val oldEntry = index[file.name] ?: index.values.singleOrNull { it.id == id }
             val remoteHash = contentHash(raw)
             check(review == null || (
                 review.remoteHash == remoteHash &&
-                    review.remoteContent == publicBody(review.local, raw, oldEntry?.title)
+                    review.remoteContent == publicBody(review.local, raw, oldEntry?.title, file.name)
             )) { "Le fichier distant a changé. Ouvrez à nouveau le conflit." }
             if (note != null && note.isVaulted != encrypted) {
                 conflicts++
@@ -160,13 +250,13 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
                     fingerprint(note), remoteHash,
                     previous?.localHash?.takeIf(String::isNotEmpty),
                     previous?.remoteHash?.takeIf(String::isNotEmpty),
-                    payload(note) == raw,
+                    payload(note, file.name) == raw,
                     legacySynced = previous == null && safOnly && note.syncStatus == SyncStatus.SYNCED
                 )
             }
             if (action == FileAction.CONFLICT) {
                 val conflict = previous ?: SafSyncRecord(folder, id, file.name, file.uri.toString(), "", "", 0L)
-                val updated = conflict.copy(conflict = true, filename = file.name, documentUri = file.uri.toString())
+                val updated = conflict.copy(conflict = true, remoteMissing = false, filename = file.name, documentUri = file.uri.toString())
                 if (updated != previous) dao.putSafSyncRecord(updated)
                 conflicts++
                 continue
@@ -184,11 +274,17 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
                         incoming.copy(id = id)
                     } else {
                         val base = note ?: incoming.copy(id = id)
-                        val body = publicBody(base, raw, oldEntry?.title ?: note?.title ?: "")
+                        val body = publicBody(base, raw, oldEntry?.title ?: note?.title ?: "", file.name)
+                        val (content, formatting) = if (isVisualMarkdown(base, file.name)) {
+                            if (oldEntry?.formattedMarkdownHash == remoteHash && oldEntry.formattedMarkdownPlainText != null) {
+                                oldEntry.formattedMarkdownPlainText to oldEntry.formattingJson
+                            } else SafMarkdown.parse(body)
+                        } else body to if (body == base.content) base.formattingJson else ""
                         base.copy(
-                            content = body,
+                            content = content,
                             updatedAt = System.currentTimeMillis(),
-                            formattingJson = if (body == base.content) base.formattingJson else ""
+                            formattingJson = formatting,
+                            isDeleted = false
                         )
                     }
                 }
@@ -202,7 +298,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
                             updatedAt = System.currentTimeMillis()
                         )
                     } else current
-                    remoteContent = payload(chosen)
+                    remoteContent = payload(chosen, file.name)
                     if (remoteContent != raw) {
                         files.writeText(folder, file.name, remoteContent, file.uri, raw).getOrThrow()
                         pushed++
@@ -234,7 +330,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
             }
             index.entries.removeAll { (name, entry) -> entry.id == id && name != file.name }
             resolved = review != null
-            updateIndex(index, saved.copy(remoteFilename = file.name))
+            updateIndex(index, saved.copy(remoteFilename = file.name), remoteContent)
         }
 
         check(review == null || resolved) { "Ce conflit n’est plus disponible." }
@@ -247,19 +343,22 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
         return "$pushed↑ $pulled↓ $deleted×"
     }
 
-    private fun publicBody(note: NoteEntity, raw: String, indexedTitle: String?): String {
+    private fun publicBody(note: NoteEntity, raw: String, indexedTitle: String?, filename: String): String {
         val title = (indexedTitle ?: note.title).trim()
         if (title.isEmpty()) return raw
-        val prefix = if (note.type == NoteType.MARKDOWN) "# $title" else title
+        val prefix = if (note.type == NoteType.MARKDOWN || isVisualMarkdown(note, filename)) "# $title" else title
         return if (raw.startsWith("$prefix\r\n\r\n")) raw.removePrefix("$prefix\r\n\r\n")
         else raw.removePrefix("$prefix\n\n")
     }
 
-    private fun updateIndex(index: MutableMap<String, PlumeIndexEntry>, note: NoteEntity) {
+    private fun updateIndex(index: MutableMap<String, PlumeIndexEntry>, note: NoteEntity, raw: String) {
         if (note.isVaulted) {
             index.remove(note.remoteFilename)
         } else {
-            index[note.remoteFilename] = NoteFileCodec.indexEntry(note)
+            val entry = NoteFileCodec.indexEntry(note)
+            index[note.remoteFilename] = if (isVisualMarkdown(note, note.remoteFilename)) {
+                entry.copy(formattedMarkdownHash = contentHash(raw), formattedMarkdownPlainText = note.content)
+            } else entry
         }
     }
 
@@ -271,10 +370,13 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafDocum
         return contentHash(payload(note) + "\u0000" + NoteFileCodec.encodeIndexEntries(listOf(metadata)))
     }
 
-    private fun payload(note: NoteEntity): String = if (note.isVaulted) {
-        NoteFileCodec.serializeVaultNote(note)
-    } else {
-        NoteFileCodec.serializePublicNoteContent(note)
+    private fun isVisualMarkdown(note: NoteEntity, name: String): Boolean =
+        !note.isVaulted && note.type == NoteType.SIMPLE && name.endsWith(".md", ignoreCase = true)
+
+    private fun payload(note: NoteEntity, name: String = ""): String = when {
+        note.isVaulted -> NoteFileCodec.serializeVaultNote(note)
+        isVisualMarkdown(note, name) -> SafMarkdown.render(note)
+        else -> NoteFileCodec.serializePublicNoteContent(note)
     }
 
     private fun isNoteFile(name: String): Boolean =

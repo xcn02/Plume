@@ -7,6 +7,8 @@ import com.example.data.local.PlumeDatabase
 import com.example.data.model.NoteEntity
 import com.example.data.model.SafConfig
 import com.example.data.model.SyncSettings
+import com.example.ui.components.RichSpan
+import com.example.ui.components.RichTextCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -106,10 +108,54 @@ class SafFileSyncTest {
         }
     }
 
+    @Test
+    fun migrationResumesAfterMarkdownWriteAndRestorationReusesUuid() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), PlumeDatabase::class.java
+        ).build()
+        try {
+            val dao = database.noteDao()
+            val provider = FakeDocuments()
+            val settings = SyncSettings(saf = SafConfig(enabled = true, folderUri = "content://test/tree"))
+            val engine = SafFileSync(dao, provider)
+            val note = NoteEntity(id = UUID.randomUUID().toString(), title = "Test", content = "Original")
+            dao.upsertNote(note)
+            engine.sync(settings)
+            val plainFile = provider.contents.entries.single { it.value.first.endsWith(".txt") }.key
+            dao.upsertNote(dao.getNoteById(note.id)!!.copy(
+                formattingJson = RichTextCodec.encodeSpans(listOf(RichSpan(0, 8, bold = true)))
+            ))
+            provider.failDeletes = true
+            assertTrue(runCatching { engine.sync(settings) }.isFailure)
+            assertTrue(provider.contents.containsKey(plainFile))
+            assertEquals(1, provider.contents.values.count { it.first == "${note.id}.md" })
+            provider.failDeletes = false
+            engine.sync(settings)
+            assertTrue(!provider.contents.containsKey(plainFile))
+            val markdown = provider.contents.entries.single { it.value.first == "${note.id}.md" }
+            assertTrue(markdown.value.second.contains("**Original**"))
+
+            provider.contents.remove(markdown.key)
+            assertTrue(runCatching { engine.sync(settings) }.isFailure)
+            assertTrue(!dao.getNoteById(note.id)!!.isDeleted)
+            val missing = engine.preview(settings, note.id)
+            assertTrue(missing.remoteMissing)
+            engine.sync(settings, SafConflictResolution(missing, SafConflictChoice.REMOTE, ""))
+            assertTrue(dao.getNoteById(note.id)!!.isDeleted)
+            dao.restoreFromTrash(note.id)
+            engine.sync(settings)
+            assertEquals(note.id, dao.getAllNotesIncludingDeleted().single().id)
+            assertEquals(1, provider.contents.values.count { it.first == "${note.id}.md" })
+        } finally {
+            database.close()
+        }
+    }
+
     private class FakeDocuments : SafDocumentStore {
         val contents = linkedMapOf<Uri, Pair<String, String>>()
         var writes = 0
         var offline = false
+        var failDeletes = false
 
         override suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>> = runCatching {
             check(!offline)
@@ -135,8 +181,10 @@ class SafFileSyncTest {
             uri
         }
 
-        override suspend fun deleteFile(uri: Uri): Result<Unit> = runCatching {
-            check(contents.remove(uri) != null)
+        override suspend fun deleteFile(uri: Uri, expectedContent: String): Result<Unit> = runCatching {
+            check(!failDeletes && contents.getValue(uri).second == expectedContent)
+            contents.remove(uri)
+            Unit
         }
     }
 }

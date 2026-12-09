@@ -376,11 +376,20 @@ class SyncSettingsViewModel(
     }
 
     fun deleteForever(noteId: String) {
-        viewModelScope.launch { notesRepository.hardDeleteNote(noteId) }
+        viewModelScope.launch {
+            if (notesRepository.hardDeleteNote(noteId) == 0) {
+                feedbackMessage.value = "La suppression SAF doit être confirmée par une synchronisation."
+            }
+        }
     }
 
     fun emptyTrash() {
-        viewModelScope.launch { notesRepository.emptyTrash() }
+        viewModelScope.launch {
+            notesRepository.emptyTrash()
+            if (notesRepository.observeTrashNotes().first().isNotEmpty()) {
+                feedbackMessage.value = "Les notes en attente de suppression SAF sont restées dans la corbeille."
+            }
+        }
     }
 
     fun clearFeedback() {

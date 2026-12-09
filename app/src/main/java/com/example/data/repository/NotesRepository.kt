@@ -11,6 +11,7 @@ import com.example.data.model.NoteRevisionEntity
 import com.example.data.model.NoteType
 import com.example.data.model.SyncStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -257,13 +258,11 @@ class NotesRepository(
         noteDao.restoreFromTrash(id)
     }
 
-    suspend fun hardDeleteNote(id: String) {
-        noteDao.hardDeleteNote(id)
-    }
+    suspend fun hardDeleteNote(id: String): Int =
+        noteDao.hardDeleteNote(id, prefsRepo.syncSettings.first().saf.folderUri)
 
-    suspend fun emptyTrash() {
-        noteDao.emptyTrash()
-    }
+    suspend fun emptyTrash(): Int =
+        noteDao.emptyTrash(prefsRepo.syncSettings.first().saf.folderUri)
 
     suspend fun hasVaultPassword(): Boolean {
         return !prefsRepo.getVaultVerificationToken().isNullOrBlank()

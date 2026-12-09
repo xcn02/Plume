@@ -23,7 +23,7 @@ internal interface SafDocumentStore {
         expectedUri: Uri?,
         expectedContent: String? = null
     ): Result<Uri>
-    suspend fun deleteFile(uri: Uri): Result<Unit>
+    suspend fun deleteFile(uri: Uri, expectedContent: String): Result<Unit>
 }
 
 internal class SafSyncManager(private val context: Context) : SafDocumentStore {
@@ -63,7 +63,9 @@ internal class SafSyncManager(private val context: Context) : SafDocumentStore {
                 val root = DocumentsContract.buildDocumentUriUsingTree(
                     treeUri, DocumentsContract.getTreeDocumentId(treeUri)
                 )
-                DocumentsContract.createDocument(resolver, root, "text/plain", filename)
+                DocumentsContract.createDocument(
+                    resolver, root, if (filename.endsWith(".md", ignoreCase = true)) "text/markdown" else "text/plain", filename
+                )
                     ?: error("Impossible de créer le fichier SAF")
             }
             resolver.openOutputStream(target, "wt")?.bufferedWriter()?.use { it.write(content) }
@@ -73,8 +75,11 @@ internal class SafSyncManager(private val context: Context) : SafDocumentStore {
         }
     }
 
-    override suspend fun deleteFile(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun deleteFile(uri: Uri, expectedContent: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            check(readText(uri).getOrThrow() == expectedContent) {
+                "Le contenu SAF a changé avant la suppression"
+            }
             check(DocumentsContract.deleteDocument(resolver, uri)) {
                 "La suppression du fichier SAF a échoué"
             }

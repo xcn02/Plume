@@ -14,6 +14,8 @@ class SafConflictPreview internal constructor(
     val title: String get() = local.title
     val localContent: String get() = local.content
     val filename: String get() = record.filename
+    val localTrashed: Boolean get() = local.isDeleted
+    val remoteMissing: Boolean get() = record.remoteMissing
 }
 
 enum class SafConflictChoice {

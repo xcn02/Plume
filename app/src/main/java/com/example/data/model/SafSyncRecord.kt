@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 
 @Entity(tableName = "saf_sync_records", primaryKeys = ["folderUri", "noteId"])
 data class SafSyncRecord(
@@ -12,5 +13,8 @@ data class SafSyncRecord(
     val remoteHash: String,
     val syncedAt: Long,
     val conflict: Boolean = false,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val deletionStarted: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val remoteMissing: Boolean = false,
+    @ColumnInfo(defaultValue = "''") val migrationHash: String = ""
 )

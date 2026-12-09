@@ -45,6 +45,16 @@ Vérifier que les notes, la corbeille et l’historique sont encore accessibles.
    fournisseur conserve l’identifiant du document. Si l’identité ne peut être établie,
    rétablir le nom d’origine avant de reprendre l’essai.
 
+7. Supprimer une note dans Plume après avoir modifié son fichier dans kDrive. Vérifier
+   que Plume conserve le fichier et propose de restaurer la version distante ou de
+   confirmer la suppression de la version affichée.
+8. Supprimer un fichier dans kDrive, puis confirmer son absence dans « Conflits SAF ».
+   Restaurer la note depuis la corbeille et vérifier qu’un seul fichier apparaît.
+9. Ajouter du gras à une note simple déjà synchronisée en TXT. Après synchronisation,
+   vérifier que le fichier Markdown contient le texte formaté et que Plume garde
+   l’éditeur visuel. Si les deux extensions sont présentes après une interruption,
+   relancer la synchronisation pour terminer la migration.
+
 Pour Nextcloud, utiliser l’URL WebDAV indiquée dans les paramètres de fichiers du compte
 et un mot de passe d’application. Tester sur une collection dédiée. Vérifier qu’une
 modification concurrente renvoie une erreur de précondition et préserve le fichier distant.

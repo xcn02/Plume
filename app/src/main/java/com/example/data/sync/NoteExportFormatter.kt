@@ -184,7 +184,7 @@ object NoteExportFormatter {
 """.trimIndent()
     }
 
-    private fun simpleRichTextToMarkdown(text: String, spans: List<RichSpan>): String {
+    internal fun simpleRichTextToMarkdown(text: String, spans: List<RichSpan>, includeHtml: Boolean = true): String {
         if (text.isEmpty()) return ""
         val sb = StringBuilder()
         var index = 0
@@ -223,11 +223,11 @@ object NoteExportFormatter {
                         if (isBold) seg = "**$seg**"
                         if (isItalic) seg = "*$seg*"
                         if (isStrike) seg = "~~$seg~~"
-                        if (isUnderline) seg = "<u>$seg</u>"
-                        if (!hlHex.isNullOrBlank()) {
+                        if (includeHtml && isUnderline) seg = "<u>$seg</u>"
+                        if (includeHtml && !hlHex.isNullOrBlank()) {
                             seg = "<mark style=\"background-color:$hlHex;\">$seg</mark>"
                         }
-                        if (!colorHex.isNullOrBlank()) {
+                        if (includeHtml && !colorHex.isNullOrBlank()) {
                             seg = "<span style=\"color:$colorHex;\">$seg</span>"
                         }
                     }

@@ -56,9 +56,32 @@ internal fun SafConflictDialog(
     onResolve: (SafConflictChoice, String) -> Unit
 ) {
     val french = language == AppLanguage.FR
+    if (preview.remoteMissing) {
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text(if (french) "Fichier SAF introuvable" else "SAF file missing") },
+            text = {
+                Text(if (french)
+                    "Le fichier « ${preview.filename} » n’apparaît plus dans le dossier. Vérifie sa suppression avant de placer la note dans la corbeille."
+                else "The file “${preview.filename}” is missing from the folder. Confirm it was deleted before moving the note to trash.")
+            },
+            confirmButton = {
+                TextButton(onClick = { onResolve(SafConflictChoice.REMOTE, "") }, enabled = !busy) {
+                    Text(if (french) "Placer dans la corbeille" else "Move to trash")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onClose, enabled = !busy) { Text(if (french) "Annuler" else "Cancel") }
+            }
+        )
+        return
+    }
     var choice by remember(preview) { mutableStateOf<SafConflictChoice?>(null) }
     var merged by remember(preview) { mutableStateOf(preview.localContent) }
-    val choices = if (french) listOf("Garder la version locale", "Garder la version distante",
+    val choices = if (preview.localTrashed) {
+        if (french) listOf("Supprimer cette version distante", "Restaurer la version distante")
+        else listOf("Delete this remote version", "Restore the remote version")
+    } else if (french) listOf("Garder la version locale", "Garder la version distante",
         "Fusionner manuellement", "Garder les deux versions")
     else listOf("Keep local version", "Keep remote version", "Merge manually", "Keep both versions")
 
@@ -74,7 +97,7 @@ internal fun SafConflictDialog(
                 Text(preview.localContent)
                 Text(if (french) "Version distante" else "Remote version", style = MaterialTheme.typography.titleSmall)
                 Text(preview.remoteContent)
-                SafConflictChoice.entries.forEachIndexed { index, option ->
+                SafConflictChoice.entries.take(choices.size).forEachIndexed { index, option ->
                     FilterChip(
                         selected = choice == option,
                         onClick = { choice = option },

@@ -26,7 +26,9 @@ data class PlumeIndexEntry(
     val formattingJson: String = "",
     val fontStyleOverride: String? = null,
     val fontSizeOverride: String? = null,
-    val isReadOnly: Boolean = false
+    val isReadOnly: Boolean = false,
+    val formattedMarkdownHash: String? = null,
+    val formattedMarkdownPlainText: String? = null
 )
 
 @Serializable
