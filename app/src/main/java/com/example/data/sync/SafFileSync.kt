@@ -18,7 +18,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
         val index = originalIndex.toMutableMap()
         val notes = dao.getAllNotesIncludingDeleted().associateBy { it.id }
         val records = dao.getSafSyncRecords(folder).associateBy { it.noteId }
-        val byDocument = records.values.filter { !it.deleted }.groupBy { it.documentUri }
+        val byDocument = records.values.groupBy { it.documentUri }
         val byName = notes.values.filter { it.remoteFilename.isNotBlank() }.groupBy { it.remoteFilename }
         val remote = mutableMapOf<String, SafFileEntry>()
         val unlinked = mutableSetOf<String>()
@@ -91,9 +91,9 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
                 val payload = payload(note)
                 check(dao.getNoteById(id) == note) { "Une note a changé pendant la synchronisation SAF" }
                 val uri = files.writeText(folder, name, payload, null).getOrThrow()
-                val saved = note.copy(remoteFilename = name, syncStatus = if (safOnly) SyncStatus.SYNCED else note.syncStatus)
+                val saved = if (safOnly) note.copy(remoteFilename = name, syncStatus = SyncStatus.SYNCED) else note
                 dao.commitSafSync(note, saved, record(folder, saved, name, uri.toString(), payload))
-                updateIndex(index, saved)
+                updateIndex(index, saved.copy(remoteFilename = name))
                 pushed++
                 continue
             }
@@ -107,7 +107,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
             }
             val action = if (note == null) FileAction.PULL else reconcileFile(
                 fingerprint(note), contentHash(raw), previous?.localHash?.takeIf(String::isNotEmpty), previous?.remoteHash?.takeIf(String::isNotEmpty),
-                payload(note) == raw && (previous == null || previous.localHash.isEmpty() || previous.localHash == fingerprint(note)),
+                payload(note) == raw,
                 legacySynced = previous == null && safOnly && note.syncStatus == SyncStatus.SYNCED
             )
             if (action == FileAction.CONFLICT) {
@@ -131,9 +131,11 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
                         val base = note ?: incoming.copy(id = id)
                         val title = (oldEntry?.title ?: note?.title).orEmpty().trim()
                         val prefix = if (base.type == NoteType.MARKDOWN) "# $title" else title
-                        val body = if (title.isNotEmpty()) {
-                            raw.removePrefix("$prefix\r\n\r\n").removePrefix("$prefix\n\n")
-                        } else raw
+                        val body = when {
+                            title.isEmpty() -> raw
+                            raw.startsWith("$prefix\r\n\r\n") -> raw.removePrefix("$prefix\r\n\r\n")
+                            else -> raw.removePrefix("$prefix\n\n")
+                        }
                         base.copy(
                             content = body,
                             updatedAt = System.currentTimeMillis(),
@@ -154,7 +156,10 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
                 FileAction.RECORD -> checkNotNull(note)
                 FileAction.CONFLICT -> error("Conflit SAF non résolu")
             }.let {
-                it.copy(remoteFilename = file.name, syncStatus = if (safOnly) SyncStatus.SYNCED else (note?.syncStatus ?: SyncStatus.PENDING))
+                it.copy(
+                    remoteFilename = if (safOnly || note == null) file.name else note.remoteFilename,
+                    syncStatus = if (safOnly) SyncStatus.SYNCED else (note?.syncStatus ?: SyncStatus.PENDING)
+                )
             }
             val current = record(folder, saved, file.name, file.uri.toString(), remoteContent)
             if (saved != note || previous?.copy(syncedAt = current.syncedAt) != current) {
@@ -163,7 +168,7 @@ internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncM
             if (previous != null && previous.filename != file.name && index[previous.filename]?.id == id) {
                 index.remove(previous.filename)
             }
-            updateIndex(index, saved)
+            updateIndex(index, saved.copy(remoteFilename = file.name))
         }
 
         val updatedIndex = NoteFileCodec.encodeIndexEntries(index.values)

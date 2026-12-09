@@ -287,19 +287,27 @@ class NotesRepository(
 
         // Re-encrypt all existing vaulted notes with the new key
         val vaultedEntities = noteDao.getAllNotesIncludingDeleted().filter { it.isVaulted }
-        val reEncrypted = vaultedEntities.map { entity ->
-            val plainTitle = runCatching { CryptoManager.decryptWithKey(entity.title, oldKey) }.getOrNull() ?: ""
-            val plainContent = runCatching { CryptoManager.decryptWithKey(entity.content, oldKey) }.getOrNull() ?: ""
-            val plainFormatting = decryptFormattingIfPresent(entity.formattingJson, oldKey)
-            entity.copy(
-                title = CryptoManager.encryptWithKey(plainTitle, newKey),
-                content = CryptoManager.encryptWithKey(plainContent, newKey),
-                formattingJson = if (plainFormatting.isNotBlank()) {
-                    CryptoManager.encryptWithKey(plainFormatting, newKey)
-                } else {
-                    ""
+        val reEncrypted = try {
+            vaultedEntities.map { entity ->
+                val title = CryptoManager.decryptWithKey(entity.title, oldKey)
+                val content = CryptoManager.decryptWithKey(entity.content, oldKey)
+                val formatting = if (entity.formattingJson.isBlank()) "" else {
+                    CryptoManager.decryptWithKey(entity.formattingJson, oldKey)
                 }
-            )
+                entity.copy(
+                    title = CryptoManager.encryptWithKey(title, newKey),
+                    content = CryptoManager.encryptWithKey(content, newKey),
+                    formattingJson = if (formatting.isBlank()) "" else {
+                        CryptoManager.encryptWithKey(formatting, newKey)
+                    },
+                    updatedAt = System.currentTimeMillis(),
+                    syncStatus = SyncStatus.PENDING
+                )
+            }
+        } catch (_: java.security.GeneralSecurityException) {
+            return false
+        } catch (_: IllegalArgumentException) {
+            return false
         }
         noteDao.upsertNotes(reEncrypted)
         prefsRepo.setVaultVerificationToken(newToken)

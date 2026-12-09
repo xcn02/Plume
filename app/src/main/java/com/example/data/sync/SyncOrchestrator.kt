@@ -158,6 +158,7 @@ class SyncOrchestrator(
             }
         }
 
+        val processed = mutableSetOf<String>()
         var uploaded = 0
         var downloaded = 0
         var deleted = 0
@@ -186,30 +187,27 @@ class SyncOrchestrator(
                 ) {
                     when (settings.conflictStrategy) {
                         com.example.data.model.ConflictStrategy.KEEP_BOTH -> {
-                            val remoteText = webDavClient.downloadFile(config, filename).getOrNull()
-                            if (remoteText != null) {
-                                saveConflictCopy(filename, remoteText, indexMap[filename], remote.lastModified)
-                            }
+                            val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
+                            saveConflictCopy(filename, remoteText, indexMap[filename], remote.lastModified)
                         }
                         com.example.data.model.ConflictStrategy.PREFER_REMOTE -> {
-                            val remoteText = webDavClient.downloadFile(config, filename).getOrNull()
-                            if (remoteText != null) {
-                                val parsed = NoteFileCodec.parseImportedNote(
-                                    filename = filename,
-                                    rawText = remoteText,
-                                    indexEntry = indexMap[filename],
-                                    lastModified = remote.lastModified
+                            val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
+                            val parsed = NoteFileCodec.parseImportedNote(
+                                filename = filename,
+                                rawText = remoteText,
+                                indexEntry = indexMap[filename],
+                                lastModified = remote.lastModified
+                            )
+                            noteDao.upsertNote(
+                                parsed.copy(
+                                    id = note.id,
+                                    remoteEtag = remote.etag?.trim('"'),
+                                    syncStatus = SyncStatus.SYNCED
                                 )
-                                noteDao.upsertNote(
-                                    parsed.copy(
-                                        id = note.id,
-                                        remoteEtag = remote.etag?.trim('"'),
-                                        syncStatus = SyncStatus.SYNCED
-                                    )
-                                )
-                                downloaded++
-                                continue
-                            }
+                            )
+                            processed.add(filename)
+                            downloaded++
+                            continue
                         }
                         com.example.data.model.ConflictStrategy.PREFER_LOCAL -> {
                             // Proceed to overwrite remote with local version
@@ -221,7 +219,14 @@ class SyncOrchestrator(
                 } else {
                     NoteFileCodec.serializePublicNoteContent(note)
                 }
-                val newEtag = webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
+                val newEtag = if (remote != null && note.remoteEtag == null) {
+                    check(webDavClient.downloadFile(config, filename).getOrThrow() == payload) {
+                        "WebDAV : versions différentes sans historique de synchronisation"
+                    }
+                    remote.etag
+                } else {
+                    webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
+                }
                 noteDao.upsertNote(
                     note.copy(
                         remoteFilename = filename,
@@ -229,17 +234,19 @@ class SyncOrchestrator(
                         syncStatus = SyncStatus.SYNCED
                     )
                 )
+                processed.add(filename)
                 uploaded++
             }
         }
 
         // 2. Pull remote files newer or unseen
         for (item in remoteItems) {
-            if (item.filename == NoteFileCodec.INDEX_FILENAME) continue
+            if (item.filename == NoteFileCodec.INDEX_FILENAME || item.filename in processed) continue
             if (!isSyncableFilename(item.filename)) continue
             if (item.filename.endsWith(".plume.enc") && !settings.syncVaultEncryptedFiles) continue
 
             val existing = localByFilename[item.filename] ?: noteDao.getNoteByFilename(item.filename)
+            if (existing?.isDeleted == true) continue
             val shouldDownload = existing == null ||
                 (existing.remoteEtag != null && item.etag != null && existing.remoteEtag.trim('"') != item.etag.trim('"')) ||
                 (existing.remoteEtag == null && item.lastModified > existing.updatedAt + 2000L)

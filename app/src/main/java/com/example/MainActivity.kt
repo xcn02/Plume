@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -77,15 +78,15 @@ class MainActivity : FragmentActivity() {
                 initialValue = AppUiPreferences()
             )
 
-            LaunchedEffect(Unit) {
-                val syncSettings = app.preferencesRepository.syncSettings.first()
-                if (syncSettings.syncOnLaunch) {
-                    app.syncOrchestrator.syncAll()
+            val lifecycleOwner = LocalLifecycleOwner.current
+            LaunchedEffect(lifecycleOwner) {
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    val syncSettings = app.preferencesRepository.syncSettings.first()
+                    if (syncSettings.syncOnLaunch) app.syncOrchestrator.syncAll()
                 }
             }
 
             // Respect configured VaultAutoLock delay when app goes into background
-            val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, uiPrefs.vaultAutoLock) {
                 var delayedLockJob: kotlinx.coroutines.Job? = null
                 val observer = LifecycleEventObserver { _, event ->

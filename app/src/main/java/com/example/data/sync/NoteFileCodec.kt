@@ -88,32 +88,32 @@ object NoteFileCodec {
         if (filename.endsWith(".plume.enc", ignoreCase = true)) {
             val payload = runCatching {
                 json.decodeFromString<EncryptedVaultNotePayload>(rawText)
-            }.getOrNull()
-            if (payload != null) {
-                return NoteEntity(
-                    id = payload.id,
-                    title = payload.encryptedTitle,
-                    content = payload.encryptedContent,
-                    type = runCatching { NoteType.valueOf(payload.type) }.getOrDefault(NoteType.SIMPLE),
-                    color = runCatching { NoteColor.valueOf(payload.color) }.getOrDefault(NoteColor.PAPER),
-                    tagsCsv = payload.tagsCsv,
-                    isPinned = payload.isPinned,
-                    isVaulted = true,
-                    isDeleted = false,
-                    createdAt = payload.createdAt,
-                    updatedAt = payload.updatedAt,
-                    remoteFilename = filename,
-                    syncStatus = SyncStatus.SYNCED,
-                    formattingJson = payload.encryptedFormattingJson,
-                    fontStyleOverride = payload.fontStyleOverride?.let {
-                        runCatching { EditorFontStyle.valueOf(it) }.getOrNull()
-                    },
-                    fontSizeOverride = payload.fontSizeOverride?.let {
-                        runCatching { EditorFontSize.valueOf(it) }.getOrNull()
-                    },
-                    isReadOnly = payload.isReadOnly
-                )
-            }
+            }.getOrElse { error("Le fichier chiffré est illisible") }
+            check(payload.id.isNotBlank() && payload.encryptedTitle.isNotBlank() &&
+                payload.encryptedContent.isNotBlank()) { "Le fichier chiffré est incomplet" }
+            return NoteEntity(
+                id = payload.id,
+                title = payload.encryptedTitle,
+                content = payload.encryptedContent,
+                type = runCatching { NoteType.valueOf(payload.type) }.getOrDefault(NoteType.SIMPLE),
+                color = runCatching { NoteColor.valueOf(payload.color) }.getOrDefault(NoteColor.PAPER),
+                tagsCsv = payload.tagsCsv,
+                isPinned = payload.isPinned,
+                isVaulted = true,
+                isDeleted = false,
+                createdAt = payload.createdAt,
+                updatedAt = payload.updatedAt,
+                remoteFilename = filename,
+                syncStatus = SyncStatus.SYNCED,
+                formattingJson = payload.encryptedFormattingJson,
+                fontStyleOverride = payload.fontStyleOverride?.let {
+                    runCatching { EditorFontStyle.valueOf(it) }.getOrNull()
+                },
+                fontSizeOverride = payload.fontSizeOverride?.let {
+                    runCatching { EditorFontSize.valueOf(it) }.getOrNull()
+                },
+                isReadOnly = payload.isReadOnly
+            )
         }
 
         val isMd = filename.endsWith(".md", ignoreCase = true) ||
