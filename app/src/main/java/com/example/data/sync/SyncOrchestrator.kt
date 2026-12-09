@@ -268,7 +268,14 @@ class SyncOrchestrator(
                 if (remote != null) safManager.deleteFile(uriStr, filename)
                 continue
             }
-            if (remote == null || note.updatedAt > remote.lastModified + 2000L || note.syncStatus == SyncStatus.PENDING) {
+            if (remote == null && note.syncStatus == SyncStatus.SYNCED) continue
+            if (remote != null && remote.lastModified > note.updatedAt + 2000L) {
+                if (note.syncStatus == SyncStatus.PENDING) {
+                    error("SAF conflict: $filename — local and remote changes require reconciliation")
+                }
+                continue
+            }
+            if (remote == null || note.syncStatus == SyncStatus.PENDING) {
                 val text = if (note.isVaulted) {
                     NoteFileCodec.serializeVaultNote(note)
                 } else {
@@ -285,6 +292,7 @@ class SyncOrchestrator(
             if (!isSyncableFilename(file.name)) continue
             if (file.name.endsWith(".plume.enc") && !settings.syncVaultEncryptedFiles) continue
             val existing = localByName[file.name] ?: noteDao.getNoteByFilename(file.name)
+            if (existing?.isDeleted == true || existing?.syncStatus == SyncStatus.PENDING) continue
             if (existing == null || file.lastModified > existing.updatedAt + 2000L) {
                 val raw = safManager.readText(file.documentFile).getOrThrow()
                 val parsed = NoteFileCodec.parseImportedNote(
@@ -302,7 +310,7 @@ class SyncOrchestrator(
         }
 
         val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
-        safManager.writeText(uriStr, NoteFileCodec.INDEX_FILENAME, NoteFileCodec.encodeIndex(latest))
+        safManager.writeText(uriStr, NoteFileCodec.INDEX_FILENAME, NoteFileCodec.encodeIndex(latest)).getOrThrow()
         "$pushed↑ $pulled↓"
     }
 
