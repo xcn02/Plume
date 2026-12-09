@@ -50,7 +50,6 @@ class WebDavSyncClient(
         runCatching {
             val baseUrl = buildFolderUrl(config)
             val auth = Credentials.basic(config.username, config.password)
-            ensureCollection(baseUrl, auth)
             val request = Request.Builder()
                 .url(baseUrl)
                 .method("PROPFIND", propfindBody.toRequestBody(propfindMediaType))
@@ -82,9 +81,8 @@ class WebDavSyncClient(
             .header("Authorization", auth)
             .build()
         client.newCall(request).execute().use { response ->
-            // 201 Created, 405 Already Exists, 301/200 OK
-            if (!response.isSuccessful && response.code != 405 && response.code != 409) {
-                // Keep going if server rejects MKCOL on root or existing collection
+            check(response.isSuccessful || response.code == 405) {
+                "WebDAV : création du dossier impossible (HTTP ${response.code})"
             }
         }
     }
@@ -104,6 +102,7 @@ class WebDavSyncClient(
                     throw IllegalStateException("PROPFIND HTTP ${response.code}")
                 }
                 val xml = response.body?.string().orEmpty()
+                check(response.code == 207 && xml.isNotBlank()) { "Réponse de liste WebDAV incomplète" }
                 parseMultiStatusXml(xml, folderUrl)
                     .filter { !it.isCollection && it.filename.isNotBlank() }
             }
@@ -128,7 +127,12 @@ class WebDavSyncClient(
         }
     }
 
-    suspend fun uploadFile(config: WebDavConfig, filename: String, content: String): Result<String?> =
+    suspend fun uploadFile(
+        config: WebDavConfig,
+        filename: String,
+        content: String,
+        existing: RemoteDavItem?
+    ): Result<String?> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val url = buildFileUrl(config, filename)
@@ -137,31 +141,50 @@ class WebDavSyncClient(
                     .url(url)
                     .put(content.toRequestBody(textMediaType))
                     .header("Authorization", auth)
+                    .apply {
+                        if (existing == null) header("If-None-Match", "*")
+                        else header("If-Match", strongEtag(existing))
+                    }
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful && response.code != 201 && response.code != 204) {
-                        throw IllegalStateException("PUT $filename HTTP ${response.code}")
+                        error(writeError(response.code))
                     }
                     response.header("ETag")
                 }
             }
         }
 
-    suspend fun deleteFile(config: WebDavConfig, filename: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteFile(config: WebDavConfig, existing: RemoteDavItem): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = buildFileUrl(config, filename)
+            val url = buildFileUrl(config, existing.filename)
             val auth = Credentials.basic(config.username, config.password)
             val request = Request.Builder()
                 .url(url)
                 .delete()
+                .header("If-Match", strongEtag(existing))
                 .header("Authorization", auth)
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful && response.code != 404) {
-                    throw IllegalStateException("DELETE $filename HTTP ${response.code}")
+                    error(writeError(response.code))
                 }
             }
         }
+    }
+
+    private fun strongEtag(item: RemoteDavItem): String {
+        val etag = item.etag
+        check(etag != null && etag.length >= 2 && etag.startsWith('"') && etag.endsWith('"')) {
+            "WebDAV : une version forte du fichier est nécessaire pour confirmer cette opération"
+        }
+        return etag
+    }
+
+    private fun writeError(status: Int): String = when (status) {
+        412 -> "WebDAV : le fichier a changé pendant la synchronisation (HTTP 412)"
+        423 -> "WebDAV : le fichier est verrouillé (HTTP 423)"
+        else -> "WebDAV : opération d’écriture refusée (HTTP $status)"
     }
 
     fun buildFolderUrl(config: WebDavConfig): String {
@@ -217,7 +240,7 @@ class WebDavSyncClient(
                         if (text.isNotEmpty()) {
                             when (currentTag) {
                                 "href" -> currentHref += text
-                                "getetag" -> currentEtag = text.trim('"')
+                                "getetag" -> currentEtag = text
                                 "getlastmodified" -> currentModified = parseHttpDate(text)
                             }
                         }

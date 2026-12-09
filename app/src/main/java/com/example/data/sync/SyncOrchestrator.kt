@@ -74,6 +74,7 @@ class SyncOrchestrator(
             }.onFailure { err ->
                 hasErrors = true
                 val msg = err.message ?: "Erreur WebDAV"
+                summaries.add("WebDAV : $msg")
                 prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "WebDAV", msg, isError = true))
             }
         }
@@ -143,10 +144,12 @@ class SyncOrchestrator(
         val remoteItems = webDavClient.listFiles(config).getOrThrow()
         val remoteByName = remoteItems.associateBy { it.filename }
 
-        val indexMap = remoteByName[NoteFileCodec.INDEX_FILENAME]?.let {
-            webDavClient.downloadFile(config, NoteFileCodec.INDEX_FILENAME).getOrNull()
-                ?.let { raw -> NoteFileCodec.decodeIndex(raw) }
-        } ?: emptyMap()
+        check(remoteByName.size == remoteItems.size) { "Plusieurs fichiers WebDAV portent le même nom" }
+        val indexItem = remoteByName[NoteFileCodec.INDEX_FILENAME]
+        val indexText = indexItem?.let {
+            webDavClient.downloadFile(config, NoteFileCodec.INDEX_FILENAME).getOrThrow()
+        }
+        val indexMap = indexText?.let(NoteFileCodec::decodeIndexStrict).orEmpty()
 
         val localNotes = noteDao.getAllNotesIncludingDeleted()
         val localByFilename = localNotes.associateBy {
@@ -168,16 +171,18 @@ class SyncOrchestrator(
             val remote = remoteByName[filename]
             if (note.isDeleted) {
                 if (remote != null) {
-                    webDavClient.deleteFile(config, filename)
+                    check(note.remoteEtag != null && remote.etag?.trim('"') == note.remoteEtag.trim('"')) {
+                        "WebDAV : suppression en conflit avec la version distante"
+                    }
+                    webDavClient.deleteFile(config, remote).getOrThrow()
                     deleted++
                 }
-                noteDao.hardDeleteNote(note.id)
                 continue
             }
 
             if (remote == null || note.syncStatus == SyncStatus.PENDING) {
                 if (remote != null && note.remoteEtag != null && remote.etag != null &&
-                    remote.etag != note.remoteEtag && remote.lastModified > note.updatedAt
+                    remote.etag.trim('"') != note.remoteEtag.trim('"')
                 ) {
                     when (settings.conflictStrategy) {
                         com.example.data.model.ConflictStrategy.KEEP_BOTH -> {
@@ -198,7 +203,7 @@ class SyncOrchestrator(
                                 noteDao.upsertNote(
                                     parsed.copy(
                                         id = note.id,
-                                        remoteEtag = remote.etag,
+                                        remoteEtag = remote.etag?.trim('"'),
                                         syncStatus = SyncStatus.SYNCED
                                     )
                                 )
@@ -216,7 +221,7 @@ class SyncOrchestrator(
                 } else {
                     NoteFileCodec.serializePublicNoteContent(note)
                 }
-                val newEtag = webDavClient.uploadFile(config, filename, payload).getOrThrow()
+                val newEtag = webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
                 noteDao.upsertNote(
                     note.copy(
                         remoteFilename = filename,
@@ -236,7 +241,7 @@ class SyncOrchestrator(
 
             val existing = localByFilename[item.filename] ?: noteDao.getNoteByFilename(item.filename)
             val shouldDownload = existing == null ||
-                (existing.remoteEtag != null && item.etag != null && existing.remoteEtag != item.etag && item.lastModified > existing.updatedAt) ||
+                (existing.remoteEtag != null && item.etag != null && existing.remoteEtag.trim('"') != item.etag.trim('"')) ||
                 (existing.remoteEtag == null && item.lastModified > existing.updatedAt + 2000L)
 
             if (shouldDownload) {
@@ -248,9 +253,9 @@ class SyncOrchestrator(
                     lastModified = item.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis()
                 )
                 val merged = if (existing != null) {
-                    parsed.copy(id = existing.id, remoteEtag = item.etag, syncStatus = SyncStatus.SYNCED)
+                    parsed.copy(id = existing.id, remoteEtag = item.etag?.trim('"'), syncStatus = SyncStatus.SYNCED)
                 } else {
-                    parsed.copy(remoteEtag = item.etag, syncStatus = SyncStatus.SYNCED)
+                    parsed.copy(remoteEtag = item.etag?.trim('"'), syncStatus = SyncStatus.SYNCED)
                 }
                 noteDao.upsertNote(merged)
                 downloaded++
@@ -259,7 +264,10 @@ class SyncOrchestrator(
 
         // 3. Update remote index
         val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
-        webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, NoteFileCodec.encodeIndex(latest))
+        val newIndex = NoteFileCodec.encodeIndex(latest)
+        if (newIndex != indexText) {
+            webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, newIndex, indexItem).getOrThrow()
+        }
 
         "$uploaded↑ $downloaded↓ $deleted×"
     }
