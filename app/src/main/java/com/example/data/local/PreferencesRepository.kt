@@ -169,7 +169,7 @@ class PreferencesRepository(private val context: Context) {
         SyncSettings(
             webDav = WebDavConfig(
                 enabled = prefs[Keys.WEBDAV_ENABLED] ?: false,
-                serverUrl = prefs[Keys.WEBDAV_URL] ?: "https://connect.drive.infomaniak.com/",
+                serverUrl = prefs[Keys.WEBDAV_URL] ?: "",
                 remoteFolder = prefs[Keys.WEBDAV_FOLDER] ?: "Notes",
                 username = prefs[Keys.WEBDAV_USER] ?: "",
                 password = CryptoManager.decryptSecretFromStorage(prefs[Keys.WEBDAV_PASS_ENC] ?: "")

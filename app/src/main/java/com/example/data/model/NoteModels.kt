@@ -182,32 +182,9 @@ data class SyncLogEntry(
     val isError: Boolean = false
 )
 
-enum class WebDavPreset(
-    val labelFr: String,
-    val labelEn: String,
-    val defaultUrl: String,
-    val helperFr: String,
-    val helperEn: String
-) {
-    INFOMANIAK_KDRIVE(
-        labelFr = "Infomaniak kDrive",
-        labelEn = "Infomaniak kDrive",
-        defaultUrl = "https://connect.drive.infomaniak.com/",
-        helperFr = "Utilisez l'URL WebDAV kDrive (connect.drive.infomaniak.com) avec votre e-mail Infomaniak et un mot de passe d'application.",
-        helperEn = "Use the kDrive WebDAV URL (connect.drive.infomaniak.com) with your Infomaniak email and an app password."
-    ),
-    NEXTCLOUD_GENERIC(
-        labelFr = "WebDAV / Nextcloud / OwnCloud",
-        labelEn = "WebDAV / Nextcloud / OwnCloud",
-        defaultUrl = "https://",
-        helperFr = "Compatible avec tout serveur WebDAV standard (Nextcloud, Synology, Apache, Caddy).",
-        helperEn = "Compatible with any standard WebDAV server (Nextcloud, Synology, Apache, Caddy)."
-    )
-}
-
 data class WebDavConfig(
     val enabled: Boolean = false,
-    val serverUrl: String = "https://connect.drive.infomaniak.com/",
+    val serverUrl: String = "",
     val remoteFolder: String = "Notes",
     val username: String = "",
     val password: String = ""

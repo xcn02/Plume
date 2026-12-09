@@ -89,7 +89,6 @@ import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteType
 import com.example.data.model.VaultAutoLock
 import com.example.data.model.WebDavConfig
-import com.example.data.model.WebDavPreset
 import com.example.data.sync.SyncState
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.LocalPlumeStrings
@@ -429,7 +428,7 @@ fun SyncSettingsScreen(
                     }
                 }
 
-                // 1. WebDAV (Infomaniak kDrive)
+                // WebDAV
                 WebDavConfigCard(
                     initial = uiState.syncSettings.webDav,
                     language = uiState.uiPreferences.language,
@@ -1054,7 +1053,6 @@ private fun WebDavConfigCard(
     var remoteFolder by remember(initial.remoteFolder) { mutableStateOf(initial.remoteFolder) }
     var username by remember(initial.username) { mutableStateOf(initial.username) }
     var password by remember(initial.password) { mutableStateOf(initial.password) }
-    var preset by remember { mutableStateOf(WebDavPreset.INFOMANIAK_KDRIVE) }
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -1076,31 +1074,6 @@ private fun WebDavConfigCard(
             Text(
                 text = strings.webDavSubtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WebDavPreset.entries.forEach { p ->
-                    FilterChip(
-                        selected = preset == p,
-                        onClick = {
-                            preset = p
-                            if (p == WebDavPreset.INFOMANIAK_KDRIVE) {
-                                serverUrl = p.defaultUrl
-                            }
-                        },
-                        label = {
-                            Text(
-                                text = if (language == AppLanguage.FR) p.labelFr else p.labelEn,
-                                maxLines = 1
-                            )
-                        }
-                    )
-                }
-            }
-            Text(
-                text = if (language == AppLanguage.FR) preset.helperFr else preset.helperEn,
-                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
