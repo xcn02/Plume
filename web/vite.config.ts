@@ -1,9 +1,15 @@
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+
+const androidStrings = readFileSync(resolve(import.meta.dirname, '../app/src/main/res/values/strings.xml'), 'utf8')
+const googleWebClientId = androidStrings.match(/<string name="google_web_client_id">([^<]+)<\/string>/)?.[1]?.trim()
+if (!googleWebClientId) throw new Error('Missing Google Web OAuth client ID in Android strings.xml')
 
 export default defineConfig({
   base: './',
+  define: { __PLUME_GOOGLE_CLIENT_ID__: JSON.stringify(googleWebClientId) },
   publicDir: 'public',
   resolve: {
     alias: { '@android-font': resolve(import.meta.dirname, '../app/src/main/res/font') },

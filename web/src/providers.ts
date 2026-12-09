@@ -105,66 +105,108 @@ export function webDavProvider(address: string, username: string, password: stri
   }
 }
 
-type TokenResponse = { access_token?: string; error?: string; expires_in?: number }
+declare const __PLUME_GOOGLE_CLIENT_ID__: string
+const driveScope = 'https://www.googleapis.com/auth/drive.file'
+const driveBase = 'https://www.googleapis.com/drive/v3'
+const googleWebClientId = import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID || __PLUME_GOOGLE_CLIENT_ID__
+
+type TokenResponse = { access_token?: string; scope?: string; error?: string }
 interface GoogleIdentity {
   accounts: { oauth2: { initTokenClient(options: {
-    client_id: string; scope: string; callback(response: TokenResponse): void; error_callback(): void
-  }): { requestAccessToken(): void } } }
+    client_id: string; scope: string; include_granted_scopes: boolean
+    callback(response: TokenResponse): void; error_callback(): void
+  }): { requestAccessToken(options: { prompt: 'select_account' }): void } } }
 }
 const googleWindow = window as Window & { google?: GoogleIdentity }
+let googleScript: Promise<void> | undefined
 
 export function loadGoogleIdentity(): Promise<void> {
-  if (googleWindow.google) return Promise.resolve()
-  return new Promise((resolve, reject) => {
+  if (googleWindow.google?.accounts?.oauth2) return Promise.resolve()
+  googleScript ??= new Promise<void>((resolve, reject) => {
     const script = document.createElement('script')
     script.src = 'https://accounts.google.com/gsi/client'
-    script.onload = () => resolve()
-    script.onerror = () => { script.remove(); reject(new Error('Google Identity n’est pas accessible.')) }
+    const failed = () => {
+      script.remove()
+      googleScript = undefined
+      reject(new Error('Google Identity n’est pas accessible.'))
+    }
+    script.onload = () => googleWindow.google?.accounts?.oauth2 ? resolve() : failed()
+    script.onerror = failed
     document.head.append(script)
+  })
+  return googleScript
+}
+
+export function googleToken(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const google = googleWindow.google
+    if (!google?.accounts?.oauth2) return reject(new Error('La connexion Google n’est pas chargée.'))
+    google.accounts.oauth2.initTokenClient({
+      client_id: googleWebClientId, scope: driveScope, include_granted_scopes: false,
+      callback: result => result.access_token && result.scope?.split(/\s+/).includes(driveScope)
+        ? resolve(result.access_token)
+        : reject(new Error(`Accès aux fichiers Drive non accordé${result.error ? ` (${result.error})` : ''}.`)),
+      error_callback: () => reject(new Error('Fenêtre Google fermée ou bloquée.')),
+    }).requestAccessToken({ prompt: 'select_account' })
   })
 }
 
-export function googleToken(clientId: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const google = googleWindow.google
-    if (!google) return reject(new Error('Prépare d’abord la connexion Google.'))
-    google.accounts.oauth2.initTokenClient({
-      client_id: clientId, scope: 'https://www.googleapis.com/auth/drive.file',
-      callback: result => result.access_token ? resolve(result.access_token) :
-        reject(new Error(`Autorisation Google Drive refusée${result.error ? ` (${result.error})` : ''}.`)),
-      error_callback: () => reject(new Error('Fenêtre Google fermée ou bloquée.')),
-    }).requestAccessToken()
-  })
+async function driveRequest(token: string, url: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers)
+  headers.set('Authorization', `Bearer ${token}`)
+  return ensureOk(await fetch(url, { ...init, cache: 'no-store', headers }), 'Google Drive')
+}
+
+async function driveFiles<T>(token: string, query: string, fields: string): Promise<T[]> {
+  const files: T[] = []
+  const seen = new Set<string>()
+  let next: string | undefined
+  do {
+    const params = new URLSearchParams({ q: query,
+      fields: `nextPageToken,incompleteSearch,files(${fields})`, pageSize: '100' })
+    if (next) params.set('pageToken', next)
+    const result = await (await driveRequest(token, `${driveBase}/files?${params}`)).json()
+    if (result.incompleteSearch || (result.nextPageToken && seen.has(result.nextPageToken))) throw new Error('Liste Google Drive incomplète.')
+    files.push(...(result.files ?? []))
+    next = result.nextPageToken
+    if (next) seen.add(next)
+  } while (next)
+  return files
+}
+
+export interface DriveFolder { id: string; name: string }
+
+export async function listDriveFolders(token: string): Promise<DriveFolder[]> {
+  return driveFiles(token, "mimeType='application/vnd.google-apps.folder' and trashed=false", 'id,name')
+}
+
+export function driveFolderId(input: string): string {
+  const text = input.trim()
+  if (/^[\w-]+$/.test(text)) return text
+  const link = URL.canParse(text) ? new URL(text) : null
+  const id = link?.protocol === 'https:' && link.hostname === 'drive.google.com'
+    ? link.pathname.match(/\/folders\/([\w-]+)\/?$/)?.[1] ??
+      (link.pathname === '/open' ? link.searchParams.get('id') : null)
+    : null
+  if (id && /^[\w-]+$/.test(id)) return id
+  throw new Error('Colle le lien du dossier Google Drive, ou son identifiant.')
 }
 
 export async function driveProvider(token: string, folderId: string): Promise<StorageProvider> {
   if (!/^[\w-]+$/.test(folderId)) throw new Error('Indique l’identifiant du dossier Google Drive existant.')
-  const base = 'https://www.googleapis.com/drive/v3'
-  const headers = { Authorization: `Bearer ${token}` }
-  const request = async (url: string, init?: RequestInit) =>
-    ensureOk(await fetch(url, { ...init, cache: 'no-store', headers: { ...headers, ...init?.headers } }), 'Google Drive')
-  const fileUrl = (id: string) => `${base}/files/${encodeURIComponent(id)}`
+  const request = (url: string, init?: RequestInit) => driveRequest(token, url, init)
+  const fileUrl = (id: string) => `${driveBase}/files/${encodeURIComponent(id)}`
   const folder = await (await request(`${fileUrl(folderId)}?fields=id,name,mimeType,trashed`)).json()
   if (folder.mimeType !== 'application/vnd.google-apps.folder' || folder.trashed) {
     throw new Error('Ce lien ne désigne pas un dossier Drive accessible.')
   }
   const read = async (entry: RemoteFile) => (await request(`${fileUrl(entry.id)}?alt=media`)).text()
   async function list(): Promise<RemoteFile[]> {
-      const files: RemoteFile[] = []
-      const seen = new Set<string>()
-      let next: string | undefined
-      do {
-        const params = new URLSearchParams({ q: `'${folderId}' in parents and trashed=false`,
-          fields: 'nextPageToken,incompleteSearch,files(id,name,version,mimeType)', pageSize: '100' })
-        if (next) params.set('pageToken', next)
-        const result = await (await request(`${base}/files?${params}`)).json()
-        if (result.incompleteSearch || (result.nextPageToken && seen.has(result.nextPageToken))) throw new Error('Liste Google Drive incomplète.')
-        files.push(...(result.files ?? []).filter((entry: { mimeType: string }) => !entry.mimeType.startsWith('application/vnd.google-apps.')))
-        next = result.nextPageToken
-        if (next) seen.add(next)
-      } while (next)
-      return files
-    }
+    const files = await driveFiles<RemoteFile & { mimeType: string }>(
+      token, `'${folderId}' in parents and trashed=false`, 'id,name,version,mimeType',
+    )
+    return files.filter(file => !file.mimeType.startsWith('application/vnd.google-apps.'))
+  }
   return {
     key: `drive:${folderId}`, label: `Google Drive · ${folder.name}`, list,
     read,

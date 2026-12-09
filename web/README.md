@@ -57,12 +57,13 @@ de choisir la version. La corbeille du Web masque la copie locale.
   (`Authorization`, `Depth`, `Content-Type`, `If-Match`, `If-None-Match`). Pour modifier
   un fichier existant, un ETag fort doit être fourni par le serveur. Voir le
   [guide WebDAV kDrive](https://www.infomaniak.com/fr/support/faq/2409/se-connecter-a-kdrive-par-webdav).
-- **Google Drive.** Dans le projet OAuth utilisé par Plume Android, autoriser
-  `https://xcn02.github.io` dans les origines JavaScript du client Web. Dans Plume Web,
-  saisir l’ID public de ce client et le lien du dossier Drive utilisé sur Android.
-  Plume Web demande la portée `drive.file`. L’ouverture dépend des droits accordés
-  sur ce dossier et ses fichiers. Une première connexion propose de charger Google
-  Identity, puis d’autoriser le compte. Reconnecter Drive si le jeton expire.
+- **Google Drive.** Cliquer sur **Se connecter avec Google**, autoriser l’accès, puis
+  choisir le dossier Plume proposé ou coller son lien privé. Le lien identifie le dossier
+  et l’autorisation Google détermine les fichiers visibles. Pour déployer Plume Web sur
+  un autre domaine, ajouter son origine JavaScript au client OAuth Web dans Google Cloud
+  et, si nécessaire, définir `VITE_GOOGLE_WEB_CLIENT_ID` à la compilation. Par défaut,
+  le Web utilise le client déclaré dans Android. L’origine publique à autoriser pour
+  la publication actuelle est `https://xcn02.github.io`. Reconnecter Drive si le jeton expire.
 - **Dossier sur l’ordinateur.** Dans un navigateur compatible, sélectionner le
   dossier synchronisé par un client de stockage ou disponible via un lecteur réseau.
 

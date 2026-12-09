@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Cloud, FolderOpen, RefreshCw } from 'lucide-react'
 import { getDirectory, rememberDirectory } from './notes'
-import { directoryProvider, driveProvider, folderPicker, googleToken, loadGoogleIdentity, webDavProvider,
-  type Directory, type StorageProvider } from './providers'
+import { directoryProvider, driveFolderId, driveProvider, folderPicker, googleToken, listDriveFolders, loadGoogleIdentity, webDavProvider,
+  type Directory, type DriveFolder, type StorageProvider } from './providers'
 
 interface Props {
   connected: string
@@ -13,18 +13,47 @@ interface Props {
 }
 
 export function StorageSettings({ connected, busy, onConnect, onSync, onDisconnect }: Props) {
-  const [mode, setMode] = useState<'folder' | 'dav' | 'drive'>('dav')
+  const [mode, setMode] = useState<'folder' | 'dav' | 'drive'>(() => localStorage.getItem('plume-drive-folder') ? 'drive' : 'dav')
   const [address, setAddress] = useState('')
   const [user, setUser] = useState('')
   const [password, setPassword] = useState('')
-  const [client, setClient] = useState(localStorage.getItem('plume-drive-client') ?? '')
   const [folder, setFolder] = useState(localStorage.getItem('plume-drive-folder') ?? '')
   const [googleReady, setGoogleReady] = useState(false)
+  const [googleLoading, setGoogleLoading] = useState(false)
+  const [googleSession, setGoogleSession] = useState<{ token: string; folders: DriveFolder[] } | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [savedDirectory, setSavedDirectory] = useState<{ id: string; handle: FileSystemDirectoryHandle }>()
   useEffect(() => { getDirectory().then(setSavedDirectory).catch(() => undefined) }, [connected])
   const [error, setError] = useState('')
   const disabled = busy || connecting
+
+  useEffect(() => {
+    if (connected || mode !== 'drive') return
+    let active = true
+    setGoogleLoading(true)
+    void loadGoogleIdentity().then(() => {
+      if (active) setGoogleReady(true)
+    }).catch((failure: unknown) => {
+      if (active) setError(failure instanceof Error ? failure.message : 'Google ne répond pas.')
+    }).finally(() => { if (active) setGoogleLoading(false) })
+    return () => { active = false }
+  }, [connected, mode])
+
+  async function prepareGoogle() {
+    setGoogleLoading(true)
+    setError('')
+    try {
+      await loadGoogleIdentity()
+      setGoogleReady(true)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Google ne répond pas.')
+    } finally { setGoogleLoading(false) }
+  }
+
+  function selectProvider(value: typeof mode) {
+    setMode(value)
+    setError('')
+  }
 
   async function connect(operation: () => Promise<void>) {
     setConnecting(true)
@@ -36,6 +65,37 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
       }
     } finally { setConnecting(false) }
   }
+  function signInWithGoogle() {
+    void connect(async () => {
+      setGoogleSession(null)
+      const token = await googleToken()
+      const folders = (await listDriveFolders(token)).sort((a, b) =>
+        Number(b.name.toLowerCase() === 'plume') - Number(a.name.toLowerCase() === 'plume') ||
+        a.name.localeCompare(b.name, 'fr'))
+      setGoogleSession({ token, folders })
+    })
+  }
+
+  function openDriveFolder(value: string) {
+    if (!googleSession) return
+    void connect(async () => {
+      const id = driveFolderId(value)
+      try {
+        await onConnect(await driveProvider(googleSession.token, id))
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : ''
+        if (message.includes('HTTP 401')) setGoogleSession(null)
+        if (message.includes('HTTP 404') || message.includes('HTTP 403')) {
+          throw new Error('Google ne donne pas accès à ce dossier. Vérifie que tu utilises le compte et le dossier de Plume Android.')
+        }
+        throw failure
+      }
+      localStorage.setItem('plume-drive-folder', id)
+      setFolder(id)
+      setGoogleSession(null)
+    })
+  }
+
   async function useDirectory(handle: Directory) {
     const saved = await getDirectory()
     const id = saved && await handle.isSameEntry(saved.handle) ? saved.id : crypto.randomUUID()
@@ -51,9 +111,9 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
       <button className="chip" disabled={disabled} onClick={onDisconnect}>Déconnecter</button>
     </div> : <>
       <div className="chips" aria-label="Fournisseur">
-        <button className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => setMode('dav')}>kDrive / WebDAV</button>
-        <button className={`chip ${mode === 'drive' ? 'selected' : ''}`} aria-pressed={mode === 'drive'} disabled={disabled} onClick={() => setMode('drive')}>Google Drive</button>
-        <button className={`chip ${mode === 'folder' ? 'selected' : ''}`} aria-pressed={mode === 'folder'} disabled={disabled} onClick={() => setMode('folder')}>Dossier sur l’ordinateur</button>
+        <button className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => selectProvider('dav')}>kDrive / WebDAV</button>
+        <button className={`chip ${mode === 'drive' ? 'selected' : ''}`} aria-pressed={mode === 'drive'} disabled={disabled} onClick={() => selectProvider('drive')}>Google Drive</button>
+        <button className={`chip ${mode === 'folder' ? 'selected' : ''}`} aria-pressed={mode === 'folder'} disabled={disabled} onClick={() => selectProvider('folder')}>Dossier sur l’ordinateur</button>
       </div>
       {mode === 'dav' && <form className="storage-fields" onSubmit={event => {
         event.preventDefault()
@@ -65,25 +125,30 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
         <button className="soft-button" disabled={disabled}><Cloud size={17} />Connecter WebDAV</button>
         <p>Pour kDrive en ligne, utilise l’adresse WebDAV du dossier. Ton offre et le serveur doivent autoriser cette connexion depuis le Web.</p>
       </form>}
-      {mode === 'drive' && <form className="storage-fields" onSubmit={event => {
-        event.preventDefault()
-        if (!googleReady) {
-          void connect(async () => { await loadGoogleIdentity(); setGoogleReady(true) })
-          return
-        }
-        void connect(async () => {
-          const id = folder.match(/\/folders\/([\w-]+)/)?.[1] ?? folder.trim()
-          const token = await googleToken(client.trim())
-          await onConnect(await driveProvider(token, id))
-          localStorage.setItem('plume-drive-client', client.trim())
-          localStorage.setItem('plume-drive-folder', id)
-        })
-      }}>
-        <label>ID client OAuth Web<input required value={client} onChange={event => setClient(event.target.value)} placeholder="….apps.googleusercontent.com" /></label>
-        <label>Lien ou identifiant du dossier Plume<input required value={folder} onChange={event => setFolder(event.target.value)} /></label>
-        <button className="soft-button" disabled={disabled}><Cloud size={17} />{googleReady ? 'Autoriser Google Drive' : 'Préparer la connexion Google'}</button>
-        <p>Utilise un client Web du projet OAuth de Plume Android avec l’origine du site autorisée.</p>
-      </form>}
+      {mode === 'drive' && (!googleSession ? <div className="setting-actions">
+        <button className="soft-button" disabled={disabled || googleLoading}
+          onClick={googleReady ? signInWithGoogle : () => void prepareGoogle()}>
+          <Cloud size={17} />{googleLoading ? 'Chargement de Google…' : googleReady ? 'Se connecter avec Google' : 'Recharger la connexion Google'}
+        </button>
+      </div> : <div className="storage-fields">
+        {googleSession.folders.length > 0 ? <>
+          <p>Choisis le dossier de notes utilisé sur Android.</p>
+          <div className="setting-actions">
+            {googleSession.folders.map(item => <button key={item.id} className="chip" disabled={disabled}
+              title={item.id} onClick={() => openDriveFolder(item.id)}><FolderOpen size={16} />{item.name}</button>)}
+          </div>
+        </> : <p>Aucun dossier n’est visible avec cette autorisation.</p>}
+        <form className="storage-fields" onSubmit={event => {
+          event.preventDefault()
+          openDriveFolder(folder)
+        }}>
+          <label>Lien ou identifiant du dossier Plume
+            <input required value={folder} onChange={event => setFolder(event.target.value)} placeholder="https://drive.google.com/drive/folders/…" />
+          </label>
+          <button className="soft-button" disabled={disabled}><FolderOpen size={17} />Ouvrir ce dossier</button>
+        </form>
+        <button className="chip" disabled={disabled} onClick={signInWithGoogle}>Changer de compte Google</button>
+      </div>)}
       {mode === 'folder' && <div className="setting-actions">
         <button className="soft-button" disabled={disabled || !folderPicker} onClick={() => void connect(async () => {
           if (folderPicker) await useDirectory(await folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' }))
