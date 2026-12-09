@@ -8,7 +8,7 @@ import com.example.data.model.SyncStatus
 import com.example.data.model.NoteType
 import java.util.UUID
 
-internal class SafFileSync(private val dao: NoteDao, private val files: SafSyncManager) {
+internal class SafFileSync(private val dao: NoteDao, private val files: SafDocumentStore) {
     suspend fun sync(settings: SyncSettings): String {
         val folder = settings.saf.folderUri
         val listing = files.listFiles(folder).getOrThrow()

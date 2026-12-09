@@ -13,27 +13,40 @@ data class SafFileEntry(
     val uri: Uri
 )
 
-class SafSyncManager(private val context: Context) {
-    private val resolver get() = context.contentResolver
-
-    suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>> =
-        withContext(Dispatchers.IO) {
-            runCatching { queryFiles(Uri.parse(treeUriString)) }
-        }
-
-    suspend fun readText(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                ?: error("Impossible de lire le fichier SAF")
-        }
-    }
-
+internal interface SafDocumentStore {
+    suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>>
+    suspend fun readText(uri: Uri): Result<String>
     suspend fun writeText(
         treeUriString: String,
         filename: String,
         content: String,
         expectedUri: Uri?,
         expectedContent: String? = null
+    ): Result<Uri>
+    suspend fun deleteFile(uri: Uri): Result<Unit>
+}
+
+internal class SafSyncManager(private val context: Context) : SafDocumentStore {
+    private val resolver get() = context.contentResolver
+
+    override suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>> =
+        withContext(Dispatchers.IO) {
+            runCatching { queryFiles(Uri.parse(treeUriString)) }
+        }
+
+    override suspend fun readText(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Impossible de lire le fichier SAF")
+        }
+    }
+
+    override suspend fun writeText(
+        treeUriString: String,
+        filename: String,
+        content: String,
+        expectedUri: Uri?,
+        expectedContent: String?
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             val treeUri = Uri.parse(treeUriString)
@@ -60,7 +73,7 @@ class SafSyncManager(private val context: Context) {
         }
     }
 
-    suspend fun deleteFile(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun deleteFile(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             check(DocumentsContract.deleteDocument(resolver, uri)) {
                 "La suppression du fichier SAF a échoué"
