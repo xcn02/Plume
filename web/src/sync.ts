@@ -1,0 +1,178 @@
+import { androidFormatting, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
+import { indexName, isNoteFile, type RemoteFile, type StorageProvider } from './providers'
+
+interface Snapshot {
+  file: RemoteFile
+  text: string
+  digest: string
+  entry?: IndexedNote
+  metadataHash: string
+  uuid?: string
+}
+const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const fingerprint = (note: Note) => hash(JSON.stringify([
+  note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize,
+]))
+const entryHash = (entry?: IndexedNote) => hash(JSON.stringify(Object.entries(entry ?? {}).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))))
+
+async function snapshots(provider: StorageProvider) {
+  const files = (await provider.list()).filter(file => isNoteFile(file.name) || file.name === indexName)
+  const names = new Set(files.map(file => file.name))
+  if (names.size !== files.length) throw new Error('Noms de fichiers identiques dans le stockage. Aucun fichier n’a été modifié.')
+  const index = files.find(file => file.name === indexName)
+  const indexText = index ? await provider.read(index) : undefined
+  const root = indexText === undefined ? { version: 2, notes: [] } : JSON.parse(indexText)
+  if (!Array.isArray(root?.notes)) throw new Error('L’index Plume est illisible.')
+  const entries = new Map<string, IndexedNote>()
+  const unkeyed: unknown[] = []
+  for (const entry of root.notes as IndexedNote[]) {
+    if (!entry?.filename) { unkeyed.push(entry); continue }
+    if (entries.has(entry.filename)) throw new Error('Deux métadonnées désignent le même fichier.')
+    entries.set(entry.filename, entry)
+  }
+  const remote: Snapshot[] = []
+  // Read before performing any write. Provider or index failures leave all files in place.
+  for (const file of files) {
+    if (!isNoteFile(file.name)) continue
+    const entry = entries.get(file.name)
+    if (entry?.isVaulted) continue
+    const text = await provider.read(file)
+    const stem = file.name.replace(/\.[^.]+$/, '')
+    const uuid = entry?.id || (uuidPattern.test(stem) ? stem : undefined)
+    if (uuid && remote.some(item => item.uuid === uuid)) throw new Error('Plusieurs fichiers désignent la même note.')
+    remote.push({ file, text, digest: await hash(text), entry, metadataHash: await entryHash(entry), uuid })
+  }
+  return { remote, index, indexText, root, entries, unkeyed }
+}
+
+function serialize(note: Note, name: string) {
+  const markdown = /\.(md|markdown)$/i.test(name)
+  if (!markdown && note.type === 'MARKDOWN') {
+    throw new Error('Ce TXT contient une note passée en mode Markdown. Exporte une copie .md ou repasse en mode Simple pour modifier ce fichier.')
+  }
+  const title = note.title.trim()
+  const body = markdown ? noteMarkdown(note) : note.content
+  if (!title) return body
+  if (markdown && note.type === 'MARKDOWN' && body.trimStart().startsWith('# ')) return body
+  return `${markdown ? '# ' : ''}${title}\n\n${body}`
+}
+
+async function fromRemote(snapshot: Snapshot, existing: Note[]) {
+  const files = [new File([snapshot.text], snapshot.file.name)]
+  if (snapshot.entry) files.push(new File([JSON.stringify({ notes: [snapshot.entry] })], indexName))
+  const result = await readFiles(files, [])
+  const note = result.created[0]
+  if (!note) throw new Error('Le fichier synchronisé n’est pas lisible.')
+  if (existing.some(item => item.id === note.id)) note.id = crypto.randomUUID()
+  return note
+}
+
+export type ConflictChoice = { noteId: string; contentHash: string; entryHash: string; localHash: string; choice: 'local' | 'remote' }
+export async function previewStorageConflict(provider: StorageProvider, note: Note) {
+  const { remote } = await snapshots(provider)
+  const item = remote.find(entry => entry.file.id === note.connection?.remoteId || entry.uuid && entry.uuid === note.connection?.uuid)
+  if (!item) throw new Error('Le fichier distant n’est plus visible.')
+  return { text: item.text, version: { noteId: note.id, contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(note) } }
+}
+
+export async function syncStorage(provider: StorageProvider, notes: Note[], resolution?: ConflictChoice) {
+  const { remote, index, indexText, root, entries, unkeyed } = await snapshots(provider)
+  const claimed = new Set<string>()
+  const local = notes.filter(note => note.connection?.storage === provider.key)
+  const updated: Note[] = []
+  const pendingIndex: IndexedNote[] = []
+  let sent = 0, received = 0, issues = 0
+  let resolved = false
+  let unmatchedMissing = false
+  for (const note of local) {
+    const binding = note.connection!
+    let item = remote.find(entry => entry.file.id === binding.remoteId ||
+      (binding.uuid && binding.uuid === entry.uuid) ||
+      (!binding.remoteId && entry.uuid === note.id))
+    if (item) {
+      if (claimed.has(item.file.id)) throw new Error('Plusieurs notes locales désignent le même fichier.')
+      claimed.add(item.file.id)
+    }
+    if (resolution && resolution.noteId !== note.id) continue
+    if (note.deleted) continue
+    const localHash = await fingerprint(note)
+    const established = Boolean(binding.remoteId)
+    let issue: string | undefined
+    if (established && !item) {
+      issue = 'Fichier distant absent ou inaccessible. La copie a été conservée.'
+      unmatchedMissing = true
+    }
+    let localChanged = localHash !== binding.localHash
+    let remoteChanged = item && (item.digest !== binding.contentHash || item.metadataHash !== binding.entryHash)
+    if (resolution) {
+      if (!item || item.digest !== resolution.contentHash || item.metadataHash !== resolution.entryHash ||
+          localHash !== resolution.localHash) throw new Error('Une version a changé depuis la comparaison.')
+      localChanged = resolution.choice === 'local'
+      remoteChanged = resolution.choice === 'remote'
+      resolved = true
+    }
+    let published: IndexedNote | undefined
+    try {
+      if (!issue && localChanged) {
+        const name = item?.file.name ?? `${note.id}.${note.type === 'MARKDOWN' || note.html !== null ? 'md' : 'txt'}`
+        const text = serialize(note, name)
+        const digest = await hash(text)
+        if (remoteChanged && item && (digest !== item.digest ||
+            (established && item.metadataHash !== binding.entryHash))) {
+          issue = 'Versions Web et distante différentes.'
+        } else {
+          const previous = item?.entry
+          const visual = note.type === 'SIMPLE' && note.html !== null
+          published = { ...previous, id: item?.uuid ?? binding.uuid ?? note.id, filename: name, title: note.title,
+            type: note.type, color: note.color, tagsCsv: note.tags.join(','), isPinned: note.pinned, isVaulted: false,
+            createdAt: note.createdAt, updatedAt: note.updatedAt,
+            webTextSize: note.paperSize, fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
+              note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
+            webVisualHtml: visual ? note.html ?? undefined : undefined,
+            formattingJson: androidFormatting(note), formattedMarkdownHash: visual ? digest : undefined,
+            formattedMarkdownPlainText: visual ? note.content : undefined }
+          const target = item?.text === text ? item.file : await provider.write(name, text,
+            item ? { file: item.file, text: item.text } : undefined)
+          item = { file: target, text, digest, entry: published, metadataHash: await entryHash(published), uuid: published.id }
+          pendingIndex.push(published)
+          sent++
+        }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Ce TXT contient')) issue = error.message
+      else throw error
+    }
+    if (issue) {
+      issues++
+      updated.push({ ...note, connection: { ...binding, issue } })
+      continue
+    }
+    if (!item) continue
+    const pulled = !localChanged && remoteChanged
+    const next = pulled ? { ...await fromRemote(item, []), id: note.id } : note
+    if (pulled) received++
+    const connection: NoteConnection = {
+      storage: provider.key, remoteId: item.file.id, filename: item.file.name, uuid: item.uuid ?? binding.uuid,
+      contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(next),
+    }
+    updated.push({ ...next, connection })
+  }
+
+  if (resolution && !resolved) throw new Error('Ce conflit n’est plus disponible.')
+  if (!resolution) for (const item of remote) {
+    if (claimed.has(item.file.id) || (unmatchedMissing && !item.uuid)) continue
+    const note = await fromRemote(item, [...notes, ...updated])
+    updated.push({ ...note, connection: { storage: provider.key, remoteId: item.file.id, filename: item.file.name,
+      uuid: item.uuid, contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(note) } })
+    received++
+  }
+  if (pendingIndex.length) {
+    for (const entry of pendingIndex) {
+      for (const [name, old] of entries) if (old.id === entry.id && name !== entry.filename) entries.delete(name)
+      entries.set(entry.filename!, entry)
+    }
+    const next = JSON.stringify({ ...root, notes: [...unkeyed, ...entries.values()] }, null, 2)
+    if (next !== indexText) await provider.write(indexName, next, index && indexText !== undefined ? { file: index, text: indexText } : undefined)
+  }
+  return { notes: updated, sent, received, issues }
+}

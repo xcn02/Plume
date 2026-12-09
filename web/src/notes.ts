@@ -30,12 +30,33 @@ export interface Note {
   updatedAt: number
   source?: string
   importedHash?: string
+  paperSize?: number
+  connection?: NoteConnection
 }
 
-interface PlumeDb extends DBSchema { notes: { key: string; value: Note } }
-const db = openDB<PlumeDb>('plume-web', 1, {
-  upgrade(database) { database.createObjectStore('notes', { keyPath: 'id' }) },
+export interface NoteConnection {
+  storage: string
+  remoteId?: string
+  filename?: string
+  uuid?: string
+  contentHash?: string
+  entryHash?: string
+  localHash?: string
+  issue?: string
+}
+
+interface PlumeDb extends DBSchema {
+  notes: { key: string; value: Note }
+  settings: { key: string; value: { id: string; handle: FileSystemDirectoryHandle } }
+}
+const db = openDB<PlumeDb>('plume-web', 2, {
+  upgrade(database, version) {
+    if (version < 1) database.createObjectStore('notes', { keyPath: 'id' })
+    database.createObjectStore('settings')
+  },
 })
+export const getDirectory = async () => (await db).get('settings', 'directory')
+export const rememberDirectory = async (id: string, handle: FileSystemDirectoryHandle) => (await db).put('settings', { id, handle }, 'directory')
 export const loadNotes = async () => (await db).getAll('notes')
 export const saveNote = async (note: Note) => (await db).put('notes', note)
 export async function saveNotes(notes: Note[]) {
@@ -49,8 +70,18 @@ export function newNote(type: NoteType): Note {
     tags: [], pinned: false, deleted: false, createdAt: now, updatedAt: now }
 }
 
+DOMPurify.addHook('uponSanitizeAttribute', (_element, data) => {
+  if (data.attrName !== 'style') return
+  const allowed = data.attrValue.split(';').map(value => value.trim()).filter(value =>
+    /^(?:color|background-color):\s*(?:#[0-9a-f]{3,8}|rgba?\([0-9., %]+\))$/i.test(value) ||
+    /^font-size:\s*(?:1[0-9]|2[0-9]|3[0-6])px$/i.test(value)
+  )
+  data.attrValue = allowed.join(';')
+  data.keepAttr = allowed.length > 0
+})
+
 export function sanitize(html: string): string {
-  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'style'], FORBID_ATTR: ['src', 'srcset', 'ping', 'style', 'poster', 'background'] })
+  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'style'], FORBID_ATTR: ['src', 'srcset', 'ping', 'poster', 'background'] })
 }
 
 export function markdownHtml(content: string): string {
@@ -62,6 +93,11 @@ export function escapeHtml(text: string): string {
 }
 
 const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', emDelimiter: '*' })
+turndown.keep(node => ['SPAN', 'FONT', 'MARK', 'U'].includes(node.nodeName))
+turndown.addRule('checkbox', {
+  filter: node => node.nodeName === 'INPUT' && node.getAttribute('type') === 'checkbox',
+  replacement: (_content, node) => (node as HTMLInputElement).hasAttribute('checked') ? '[x] ' : '[ ] ',
+})
 turndown.addRule('strike', { filter: node => ['S', 'STRIKE', 'DEL'].includes(node.nodeName), replacement: content => `~~${content}~~` })
 export function htmlToText(html: string): string {
   const rendered = document.createElement('template')
@@ -72,13 +108,47 @@ export function htmlToText(html: string): string {
 export const htmlToMarkdown = (html: string) => turndown.turndown(sanitize(html))
 export function noteMarkdown(note: Note): string { return note.html === null ? note.content : htmlToMarkdown(note.html) }
 
-type IndexedNote = {
+export type IndexedNote = {
   id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor
   tagsCsv?: string; isPinned?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
+  webTextSize?: number; fontSizeOverride?: string; webVisualHtml?: string
   formattedMarkdownHash?: string; formattedMarkdownPlainText?: string; formattingJson?: string
 }
 
-type Span = { start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean }
+type Span = {
+  start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean
+  textColorHex?: string; highlightHex?: string; fontScale?: number
+}
+
+export function androidFormatting(note: Note): string {
+  if (!note.html || note.type !== 'SIMPLE') return ''
+  const template = document.createElement('template')
+  template.innerHTML = sanitize(note.html)
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
+  const spans: Span[] = []
+  let offset = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const value = node.textContent ?? ''
+    if (!value) continue
+    const start = note.content.indexOf(value, offset)
+    if (start < 0) continue
+    offset = start + value.length
+    const span: Span = { start, end: offset }
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (parent.matches('strong,b')) span.bold = true
+      if (parent.matches('em,i')) span.italic = true
+      if (parent.matches('u')) span.underline = true
+      if (parent.matches('del,s,strike')) span.strikethrough = true
+      if (parent.matches('h1,h2')) span.fontScale ??= 1.5
+      if (parent.matches('h3,h4,h5,h6')) span.fontScale ??= 1.25
+      const color = parent.getAttribute('color') ?? parent.style.color
+      if (/^#[0-9a-f]{6}$/i.test(color)) span.textColorHex ??= color
+      if (/^#[0-9a-f]{6}$/i.test(parent.style.backgroundColor)) span.highlightHex ??= parent.style.backgroundColor
+    }
+    if (Object.keys(span).length > 2) spans.push(span)
+  }
+  return spans.length ? JSON.stringify(spans) : ''
+}
 
 function indexedHtml(content: string, raw?: string): string | null {
   if (!raw) return null
@@ -97,11 +167,16 @@ function indexedHtml(content: string, raw?: string): string | null {
     if (active.some(span => span.italic)) text = `<em>${text}</em>`
     if (active.some(span => span.underline)) text = `<u>${text}</u>`
     if (active.some(span => span.strikethrough)) text = `<s>${text}</s>`
+    const style = [
+      active.find(span => /^#[0-9a-f]{6}$/i.test(span.textColorHex ?? ''))?.textColorHex,
+      active.find(span => /^#[0-9a-f]{6}$/i.test(span.highlightHex ?? ''))?.highlightHex,
+    ]
+    if (style.some(Boolean)) text = `<span style="${style[0] ? `color:${style[0]};` : ''}${style[1] ? `background-color:${style[1]};` : ''}">${text}</span>`
     return text
   }).join('')
 }
 
-async function hash(text: string) {
+export async function hash(text: string) {
   const result = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(result), value => value.toString(16).padStart(2, '0')).join('')
 }
@@ -138,10 +213,10 @@ export async function readFiles(files: File[], existing: Note[]) {
     const normalized = raw.replaceAll('\r\n', '\n')
     let content = metadata && title && normalized.startsWith(prefix + '\n\n') ? normalized.slice(prefix.length + 2) : normalized
     let html = null
-    if (type === 'SIMPLE' && markdownFile) {
+    if (type === 'SIMPLE' && (markdownFile || metadata?.formattedMarkdownHash === signature)) {
       if (metadata?.formattedMarkdownHash === signature && typeof metadata.formattedMarkdownPlainText === 'string') {
         content = metadata.formattedMarkdownPlainText
-        html = indexedHtml(content, metadata.formattingJson)
+        html = (typeof metadata.webVisualHtml === 'string' ? sanitize(metadata.webVisualHtml) : null) ?? indexedHtml(content, metadata.formattingJson) ?? markdownHtml(normalized.startsWith(prefix + '\n\n') ? normalized.slice(prefix.length + 2) : normalized)
       } else {
         html = markdownHtml(content)
         content = htmlToText(html)
@@ -153,7 +228,9 @@ export async function readFiles(files: File[], existing: Note[]) {
       title: collision ? `${title} (version importée)` : title, content, html,
       color: metadata?.color && Object.hasOwn(colors, metadata.color) ? metadata.color : note.color,
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
-      pinned: metadata?.isPinned === true, createdAt: metadata?.createdAt || note.createdAt,
+      pinned: metadata?.isPinned === true, paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
+        ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],
+      createdAt: metadata?.createdAt || note.createdAt,
       updatedAt: metadata?.updatedAt || file.lastModified || note.updatedAt })
   }
   return { created, conflicts }

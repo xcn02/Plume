@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { ArrowLeft, Bold, Check, Code, Download, EllipsisVertical, Eye, FileText, FolderOpen, Grid2X2, Italic, List, ListChecks, ListFilter, NotebookPen, PanelLeft, Palette, Pin, Plus, Search, Settings, Strikethrough, Trash2, Underline, X } from 'lucide-react'
+import { ArrowLeft, Bold, Check, Clock3, Code, Download, EllipsisVertical, Eraser, Eye, FileText, FolderOpen, Grid2X2, Heading, Highlighter, IndentDecrease, IndentIncrease, Italic, Link, List, ListChecks, ListOrdered, Quote, ListFilter, Minus, NotebookPen, PanelLeft, Palette, Pin, Plus, Redo2, RefreshCw, Search, Settings, Strikethrough, Table2, Trash2, Type, Underline, Undo2, X } from 'lucide-react'
 import { colors, downloadNote, escapeHtml, htmlToText, loadNotes, markdownHtml, newNote, noteMarkdown, readFiles, sanitize, saveNote, saveNotes, type Note, type NoteColor, type NoteType } from './notes'
+
+import { changeMarkdownTask, previewMarkdown } from './checklist'
+import { StorageSettings } from './StorageSettings'
+import { type StorageProvider } from './providers'
+import { previewStorageConflict, syncStorage, type ConflictChoice } from './sync'
 
 type Layout = 'grid' | 'list' | 'compact' | 'tabs'
 type Theme = 'paper' | 'dark' | 'system'
@@ -40,6 +45,13 @@ export function App() {
   const [storageError, setStorageError] = useState('')
   const [install, setInstall] = useState<InstallPrompt | null>(null)
   const [importing, setImporting] = useState(false)
+  const [provider, setProvider] = useState<StorageProvider | null>(null)
+  const [storageKey, setStorageKey] = useState(() => localStorage.getItem('plume-active-storage') ?? '')
+  const [syncing, setSyncing] = useState(false)
+  const [lastSync, setLastSync] = useState<number | null>(null)
+  const syncLock = useRef(false)
+  const [comparison, setComparison] = useState<{ note: Note; text: string; version: Omit<ConflictChoice, 'choice'> } | null>(null)
+
   const importInput = useRef<HTMLInputElement>(null)
   const folderInput = useRef<HTMLInputElement>(null)
 
@@ -56,6 +68,7 @@ export function App() {
     localStorage.setItem('plume-theme', theme)
   }, [theme])
   useEffect(() => { localStorage.setItem('plume-layout', layout) }, [layout])
+  useEffect(() => { localStorage.setItem('plume-active-storage', storageKey) }, [storageKey])
   useEffect(() => {
     const listener = (event: Event) => { event.preventDefault(); setInstall(event as InstallPrompt) }
     window.addEventListener('beforeinstallprompt', listener)
@@ -82,15 +95,47 @@ export function App() {
     const note = notesRef.current.find(item => item.id === id)
     if (note) apply({ ...note, ...changes, updatedAt: Date.now() })
   }
+  async function synchronize(storage: StorageProvider, resolution?: ConflictChoice) {
+    if (syncLock.current || importing || !ready) throw new Error('Une opération est déjà en cours.')
+    syncLock.current = true
+    setSyncing(true)
+    try {
+      const result = await syncStorage(storage, notesRef.current, resolution)
+      await saveNotes(result.notes)
+      const changed = new Set(result.notes.map(note => note.id))
+      const next = [...notesRef.current.filter(note => !changed.has(note.id)), ...result.notes]
+      notesRef.current = next
+      setNotes(next)
+      setLastSync(Date.now())
+      setMessage(`${result.received} reçue(s) · ${result.sent} envoyée(s)${result.issues ? ` · ${result.issues} à vérifier` : ''}.`)
+    } finally { syncLock.current = false; setSyncing(false) }
+  }
+  async function connect(storage: StorageProvider) {
+    await synchronize(storage)
+    setProvider(storage)
+    setStorageKey(storage.key)
+  }
+  function syncNow(resolution?: ConflictChoice) {
+    if (!provider) return
+    void synchronize(provider, resolution).then(() => setComparison(null)).catch(error => {
+      setMessage(error instanceof Error ? error.message : 'Synchronisation impossible.')
+    })
+  }
+  function compare(note: Note) {
+    if (!provider || syncing) return
+    void previewStorageConflict(provider, note).then(result => setComparison({ note, ...result }))
+      .catch(error => setMessage(error instanceof Error ? error.message : 'Comparaison impossible.'))
+  }
   function create(type: NoteType) {
-    if (!ready) return
+    if (!ready || syncing || importing) return
     const note = newNote(type)
+    if (storageKey) note.connection = { storage: storageKey }
     apply(note)
     setMenu(null)
     setOpened(note.id)
   }
   async function importFiles(files: File[]) {
-    if (!ready || !files.length || importing) return
+    if (!ready || !files.length || importing || syncing) return
     setImporting(true)
     try {
       const result = await readFiles(files, notesRef.current)
@@ -98,6 +143,8 @@ export function App() {
       const next = [...notesRef.current, ...result.created]
       notesRef.current = next
       setNotes(next)
+      setStorageKey('')
+      setProvider(null)
       setPage('notes')
       setMessage(result.created.length ? `${result.created.length} note(s) importée(s)${result.conflicts ? ` · ${result.conflicts} version(s) conservée(s) séparément` : ''}.` : 'Aucune nouvelle note dans la sélection.')
     } catch (error) {
@@ -105,8 +152,10 @@ export function App() {
     } finally { setImporting(false) }
   }
   const active = notes.find(note => note.id === opened && !note.deleted)
-  const live = notes.filter(note => !note.deleted)
-  const trashed = notes.filter(note => note.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
+  const workspace = notes.filter(note => (note.connection?.storage ?? '') === storageKey)
+  const live = workspace.filter(note => !note.deleted)
+  const issues = live.filter(note => note.connection?.issue)
+  const trashed = workspace.filter(note => note.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
   const tags = [...new Set(live.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b, 'fr'))
   const words = query.trim().toLocaleLowerCase('fr')
   const shown = live.filter(note => (filter === 'all' || filter === note.type) && (!tag || note.tags.includes(tag)) &&
@@ -130,13 +179,19 @@ export function App() {
           onClick={() => setOpened(note.id)}>{note.title || 'Sans titre'}</button>)}
       </nav>}
       <Editor key={active.id} note={active} onBack={() => setOpened(null)}
+      onCopyToStorage={!active.connection && provider ? () => {
+        apply({ ...active, id: crypto.randomUUID(), connection: { storage: provider.key },
+          source: undefined, importedHash: undefined, updatedAt: Date.now() })
+        setMessage('Copie prête à envoyer au prochain passage. La note locale est conservée.')
+      } : undefined}
       onChange={changes => patch(active.id, changes)} onTrash={() => {
-        patch(active.id, { deleted: true }); setOpened(null); setMessage('Note placée dans la corbeille.')
+        patch(active.id, { deleted: true }); setOpened(null); setMessage(active.connection ? 'Copie placée dans la corbeille Web. Le fichier distant reste disponible.' : 'Note placée dans la corbeille.')
       }} /></div> : <main className="shell">
       <header className="topbar">
         {page !== 'notes' && <IconButton label="Retour" onClick={() => setPage(page === 'trash' ? 'settings' : 'notes')}><ArrowLeft /></IconButton>}
         <h1>{page === 'notes' ? 'Plume' : page === 'settings' ? 'Paramètres' : 'Corbeille'}</h1>
         {page === 'notes' && <div className="toolbar">
+          {storageKey && <IconButton label="Synchroniser les notes" onClick={() => provider && !syncing ? syncNow() : setPage('settings')}><RefreshCw /></IconButton>}
           <IconButton label="Ouvrir des fichiers" onClick={() => importInput.current?.click()}><FolderOpen /></IconButton>
           <div className="menu-anchor">
             <IconButton label="Mode d’affichage" active={menu === 'layout'} onClick={() => setMenu(menu === 'layout' ? null : 'layout')}>
@@ -152,6 +207,11 @@ export function App() {
 
       {page === 'notes' && <>
         <div className="home-content">
+          {storageKey && <div className="connection-bar">{provider?.label ?? 'Copie hors ligne du stockage synchronisé'}
+            {lastSync && provider && <span> · {time.format(lastSync)}</span>}
+            {!!issues.length && <button className="chip" onClick={() => setPage('settings')}>{issues.length} à vérifier</button>}
+          </div>}
+
           <div className="search"><Search size={20} /><input type="search" aria-label="Rechercher des notes" placeholder="Rechercher des notes…" value={query} onChange={event => setQuery(event.target.value)} />
             {query && <IconButton label="Effacer la recherche" onClick={() => setQuery('')}><X size={18} /></IconButton>}
           </div>
@@ -163,7 +223,7 @@ export function App() {
             <button key={value} className={`chip ${tag === value ? 'selected' : ''}`} aria-pressed={tag === value} onClick={() => setTag(value === tag ? '' : value)}>#{value}</button>
           )}</div>}
           {shown.length > 0 ? <section className={`cards ${layout}`} aria-label="Notes">{shown.map(note =>
-            <NoteCard key={note.id} note={note} compact={layout === 'compact'} onOpen={() => setOpened(note.id)} onPin={() => patch(note.id, { pinned: !note.pinned })} />
+            <NoteCard key={note.id} note={note} compact={layout === 'compact'} onOpen={() => { if (!syncing) setOpened(note.id) }} onPin={() => { if (!syncing) patch(note.id, { pinned: !note.pinned }) }} />
           )}</section> : ready && (live.length > 0 || !storageError) && <div className="empty">
             <div className="empty-icon"><FileText size={38} strokeWidth={1.6} /></div>
             <h2>{live.length ? 'Aucune note trouvée' : 'Aucune note pour le moment'}</h2>
@@ -188,6 +248,24 @@ export function App() {
       </>}
 
       {page === 'settings' && <div className="settings-content">
+        <StorageSettings connected={provider?.label ?? ''} busy={syncing || importing || !ready}
+          onConnect={connect} onSync={() => syncNow()} onDisconnect={() => {
+            setProvider(null); setStorageKey(''); setLastSync(null)
+          }} />
+        {(storageKey || provider) && <button className="chip" disabled={syncing || importing}
+          onClick={() => { setStorageKey(storageKey ? '' : provider?.key ?? ''); setPage('notes') }}>
+          {storageKey ? 'Voir les notes locales' : 'Voir les notes synchronisées'}
+        </button>}
+        {!!issues.length && <section className="setting-card">
+          <h2>Notes à vérifier</h2>
+          {issues.map(note => <div key={note.id}>
+            <strong>{note.title || 'Sans titre'}</strong>
+            <p>{note.connection?.issue}</p>
+            {provider && note.connection?.issue === 'Versions Web et distante différentes.' &&
+              <button className="chip" disabled={syncing} onClick={() => compare(note)}>Comparer les versions</button>}
+          </div>)}
+        </section>}
+
         <section className="setting-card">
           <h2>Stockage local</h2>
           <p>Les notes sont conservées dans ce navigateur et restent accessibles hors ligne après le premier chargement.</p>
@@ -222,6 +300,20 @@ export function App() {
         </div>)}
       </section>}
     </main>}
+    {comparison && <div className="comparison-backdrop">
+      <section className="setting-card comparison" role="dialog" aria-modal="true" aria-label="Comparer les versions">
+        <h2>{comparison.note.title || 'Sans titre'}</h2>
+        <div className="comparison-columns">
+          <div><h3>Version Web</h3><pre>{comparison.note.content}</pre></div>
+          <div><h3>Fichier distant</h3><pre>{comparison.text}</pre></div>
+        </div>
+        <div className="setting-actions">
+          <button className="soft-button" disabled={syncing} onClick={() => syncNow({ ...comparison.version, choice: 'local' })}>Garder la version Web</button>
+          <button className="soft-button secondary" disabled={syncing} onClick={() => syncNow({ ...comparison.version, choice: 'remote' })}>Garder le fichier distant</button>
+          <button className="chip" disabled={syncing} onClick={() => setComparison(null)}>Fermer</button>
+        </div>
+      </section>
+    </div>}
     {storageError && <p className="snackbar error" role="alert">{storageError}</p>}
     {message && !storageError && <p className="snackbar" role="status">{message}</p>}
   </>
@@ -244,11 +336,41 @@ function NoteCard({ note, compact, onOpen, onPin }: { note: Note; compact: boole
   </article>
 }
 
-function Editor({ note, onBack, onChange, onTrash }: { note: Note; onBack: () => void; onChange: (changes: Partial<Note>) => void; onTrash: () => void }) {
+function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: Note; onBack: () => void; onChange: (changes: Partial<Note>) => void; onTrash: () => void; onCopyToStorage?: () => void }) {
   const [preview, setPreview] = useState(false)
   const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
   const [tagDraft, setTagDraft] = useState<string | null>(null)
   const rich = useRef<HTMLDivElement>(null)
+  const markdown = useRef<HTMLTextAreaElement>(null)
+  const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  const selection = useRef<Range | null>(null)
+  const markdownSelection = useRef<[number, number] | null>(null)
+  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize'>
+  const revision = (item: Note): Revision => ({ title: item.title, content: item.content,
+    html: item.html, type: item.type, paperSize: item.paperSize })
+  const currentRevision = useRef(revision(note))
+  const history = useRef<{ undo: Revision[]; redo: Revision[] }>({ undo: [], redo: [] })
+  function update(changes: Partial<Revision>) {
+    const next = { ...currentRevision.current, ...changes }
+    if (JSON.stringify(next) === JSON.stringify(currentRevision.current)) return
+    const saved = history.current
+    saved.undo.push(currentRevision.current)
+    if (saved.undo.length > 50) saved.undo.shift()
+    saved.redo = []
+    currentRevision.current = next
+    onChange(changes)
+  }
+  function restore(direction: 'undo' | 'redo') {
+    const saved = history.current
+    const next = saved[direction].pop()
+    if (!next) return
+    saved[direction === 'undo' ? 'redo' : 'undo'].push(currentRevision.current)
+    currentRevision.current = next
+    onChange(next)
+    if (next.type === 'SIMPLE' && rich.current) {
+      rich.current.innerHTML = next.html ?? escapeHtml(next.content).replaceAll('\n', '<br>')
+    }
+  }
   const editing = note.type === 'SIMPLE' && !preview
   useEffect(() => {
     if (editing && rich.current) rich.current.innerHTML = note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')
@@ -261,20 +383,59 @@ function Editor({ note, onBack, onChange, onTrash }: { note: Note; onBack: () =>
     if (!surface) return
     const html = sanitize(surface.innerHTML)
     const hasFormatting = /<(?!\/?(?:div|br)(?:\s|>|\/))[a-z]/i.test(html)
-    onChange({ content: surface.innerText, html: hasFormatting ? html : null })
+    update({ content: surface.innerText, html: hasFormatting ? html : null })
   }
-  function format(command: string) {
+  function insertMarkdown(transform: (text: string) => string, selected?: [number, number] | null) {
+    const field = markdown.current
+    if (!field) return
+    const [start, end] = selected ?? [field.selectionStart, field.selectionEnd]
+    const next = transform(note.content.slice(start, end))
+    update({ content: note.content.slice(0, start) + next + note.content.slice(end) })
+    requestAnimationFrame(() => { field.focus(); field.setSelectionRange(start, start + next.length) })
+  }
+  function formatLines(transform: (line: string, index: number) => string) {
+    const field = markdown.current
+    if (!field) return
+    const start = field.selectionStart === 0 ? 0 : note.content.lastIndexOf('\n', field.selectionStart - 1) + 1
+    const lineEnd = note.content.indexOf('\n', Math.max(start, field.selectionEnd - (field.selectionStart < field.selectionEnd ? 1 : 0)))
+    const end = lineEnd < 0 ? note.content.length : lineEnd
+    insertMarkdown(value => value.split('\n').map(transform).join('\n'), [start, end])
+  }
+  function format(command: string, value?: string) {
     rich.current?.focus()
-    document.execCommand(command)
+    document.execCommand(command, false, value)
     recordRichText()
+  }
+  function openLink() {
+    selection.current = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0).cloneRange() : null
+    if (markdown.current) markdownSelection.current = [markdown.current.selectionStart, markdown.current.selectionEnd]
+    setLinkDraft('')
+  }
+  function insertLink() {
+    let url: URL
+    try { url = new URL(linkDraft ?? '') } catch { return }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return
+    if (editing) {
+      rich.current?.focus()
+      if (selection.current && rich.current?.contains(selection.current.commonAncestorContainer)) {
+        const current = window.getSelection()
+        current?.removeAllRanges()
+        current?.addRange(selection.current)
+      }
+      if (window.getSelection()?.isCollapsed) format('insertHTML', `<a href="${escapeHtml(url.href)}">${escapeHtml(url.href)}</a>`)
+      else format('createLink', url.href)
+    } else {
+      insertMarkdown(value => `[${(value || 'lien').replace(/[\[\]]/g, '\\$&')}](<${url.href}>)`, markdownSelection.current)
+    }
+    setLinkDraft(null)
   }
   function setType(type: NoteType) {
     if (type === note.type) return
     setPreview(false)
-    if (type === 'MARKDOWN') onChange({ type, content: noteMarkdown(note), html: null })
+    if (type === 'MARKDOWN') update({ type, content: noteMarkdown(note), html: null })
     else {
       const html = markdownHtml(note.content)
-      onChange({ type, content: htmlToText(html), html })
+      update({ type, content: htmlToText(html), html })
     }
   }
   function addTag() {
@@ -282,7 +443,12 @@ function Editor({ note, onBack, onChange, onTrash }: { note: Note; onBack: () =>
     if (tag && !note.tags.includes(tag)) onChange({ tags: [...note.tags, tag] })
     setTagDraft(null)
   }
-  return <main className="editor" style={noteStyle(note)}>
+  return <main className="editor" style={noteStyle(note)} onKeyDown={event => {
+    if (!(event.metaKey || event.ctrlKey) || (event.key.toLowerCase() !== 'z' && event.key.toLowerCase() !== 'y')) return
+    if (event.target !== markdown.current && event.target !== rich.current && !(event.target instanceof HTMLInputElement && event.target.className === 'note-title')) return
+    event.preventDefault()
+    restore(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo')
+  }}>
     <header className="topbar editor-bar">
       <IconButton label="Retour aux notes" onClick={onBack}><ArrowLeft /></IconButton>
       <div className="type-toggle" aria-label="Type de note">
@@ -304,13 +470,14 @@ function Editor({ note, onBack, onChange, onTrash }: { note: Note; onBack: () =>
           {panel === 'menu' && <div className="dropdown">
             <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? 'Désépingler' : 'Épingler'}</button>
             <button onClick={() => { downloadNote(note); setPanel(null) }}><Download size={18} />Exporter</button>
+            {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setPanel(null) }}><FolderOpen size={18} />Copier vers le dossier synchronisé</button>}
             <button className="danger" onClick={onTrash}><Trash2 size={18} />Supprimer la note</button>
           </div>}
         </div>
       </div>
     </header>
-    <div className="editor-sheet">
-      <input className="note-title" aria-label="Titre" placeholder="Titre" value={note.title} onChange={event => onChange({ title: event.target.value })} />
+    <div className="editor-sheet" style={{ '--text-size': `${note.paperSize ?? 16}px` } as CSSProperties}>
+      <input className="note-title" aria-label="Titre" placeholder="Titre" value={note.title} onChange={event => update({ title: event.target.value })} />
       <div className="chips editor-tags">
         {note.tags.map(tag => <button key={tag} className="chip" aria-label={`Retirer le tag ${tag}`} onClick={() => onChange({ tags: note.tags.filter(value => value !== tag) })}>#{tag}<X size={13} /></button>)}
         {tagDraft === null ? <button className="chip" onClick={() => setTagDraft('')}><Plus size={14} />tag</button> :
@@ -318,24 +485,97 @@ function Editor({ note, onBack, onChange, onTrash }: { note: Note; onBack: () =>
             <input autoFocus aria-label="Nouveau tag" value={tagDraft} onChange={event => setTagDraft(event.target.value)} onBlur={addTag} />
           </form>}
       </div>
-      {preview ? <div className="note-body markdown-preview" aria-label="Aperçu de la note" dangerouslySetInnerHTML={{ __html:
-        note.type === 'MARKDOWN' ? markdownHtml(note.content) : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>'))
+      {preview ? <div className="note-body markdown-preview" aria-label="Aperçu de la note" onClick={event => {
+        if (note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
+        update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
+      }} dangerouslySetInnerHTML={{ __html:
+        note.type === 'MARKDOWN' ? previewMarkdown(note.content) : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>'))
       }} /> : note.type === 'MARKDOWN' ?
-        <textarea className="note-body markdown-editor" aria-label="Contenu Markdown" placeholder="Écrivez votre note…" value={note.content} onChange={event => onChange({ content: event.target.value })} /> :
+        <textarea ref={markdown} className="note-body markdown-editor" aria-label="Contenu Markdown" placeholder="Écrivez votre note…" value={note.content} onChange={event => update({ content: event.target.value })} /> :
         <div ref={rich} className="note-body rich-editor" role="textbox" aria-label="Contenu de la note" aria-multiline="true"
-          contentEditable suppressContentEditableWarning data-placeholder="Écrivez votre note…" onInput={recordRichText}
+          contentEditable suppressContentEditableWarning onClick={event => {
+            if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return
+            event.target.toggleAttribute('checked', event.target.checked)
+            recordRichText()
+          }} data-placeholder="Écrivez votre note…" onInput={recordRichText}
           onPaste={event => {
             event.preventDefault()
             document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
             recordRichText()
           }} />}
     </div>
-    {editing && <div className="format-toolbar" aria-label="Mise en forme">
+    {!preview && <div className="format-toolbar" aria-label="Mise en forme">
+      <button aria-label="Annuler la modification" title="Annuler" disabled={!history.current.undo.length} onClick={() => restore('undo')}><Undo2 size={19} /></button>
+      <button aria-label="Rétablir la modification" title="Rétablir" disabled={!history.current.redo.length} onClick={() => restore('redo')}><Redo2 size={19} /></button>
       {([
-        ['Gras', 'bold', Bold], ['Italique', 'italic', Italic], ['Souligné', 'underline', Underline],
-        ['Barré', 'strikeThrough', Strikethrough], ['Liste à puces', 'insertUnorderedList', ListChecks]
-      ] as const).map(([label, command, Icon]) => <button key={command} aria-label={label} title={label}
-        onMouseDown={event => event.preventDefault()} onClick={() => format(command)}><Icon size={19} /></button>)}
+        ['Gras', 'bold', Bold, '**', '**'], ['Italique', 'italic', Italic, '*', '*'],
+        ['Souligné', 'underline', Underline, '<u>', '</u>'],
+        ['Barré', 'strikeThrough', Strikethrough, '~~', '~~'],
+        ['Titre de section', 'formatBlock', Heading, '## ', ''],
+        ['Liste à puces', 'insertUnorderedList', ListChecks, '- ', ''],
+        ['Liste numérotée', 'insertOrderedList', ListOrdered, '1. ', ''],
+        ['Citation', 'formatBlock', Quote, '> ', ''],
+      ] as const).map(([label, command, Icon, pre, post]) => <button key={label} aria-label={label} title={label}
+        onMouseDown={event => event.preventDefault()} onClick={() => editing
+          ? format(command, command === 'formatBlock' ? (pre === '## ' ? 'h2' : 'blockquote') : undefined)
+          : post ? insertMarkdown(value => pre + (value || 'texte') + post) : formatLines((line, index) => (pre === '1. ' ? `${index + 1}. ` : pre) + line)}><Icon size={19} /></button>)}
+      <label className="format-size"><Type size={18} />
+        <select aria-label="Taille du texte" value={note.paperSize ?? 16} onChange={event => update({ paperSize: Number(event.target.value) })}>
+          {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size}</option>)}
+        </select>
+      </label>
+      <button aria-label="Indenter" title="Indenter" onMouseDown={event => event.preventDefault()} onClick={() => editing
+        ? format('indent') : formatLines(line => '  ' + line)}><IndentIncrease size={19} /></button>
+      <button aria-label="Désindenter" title="Désindenter" onMouseDown={event => event.preventDefault()} onClick={() => editing
+        ? format('outdent') : formatLines(line => line.replace(/^ {1,4}/, ''))}><IndentDecrease size={19} /></button>
+      <button aria-label="Checklist" title="Checklist" onMouseDown={event => event.preventDefault()} onClick={() => editing
+        ? format('insertHTML', '<div><input type="checkbox" contenteditable="false"> Tâche</div>')
+        : formatLines(line => '- [ ] ' + (line || 'Tâche'))}><Check size={19} /></button>
+      <button aria-label="Insérer un lien" title="Insérer un lien" onMouseDown={event => event.preventDefault()} onClick={openLink}><Link size={19} /></button>
+      {!editing && <button aria-label="Bloc de code" title="Bloc de code"
+        onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '\n```\n' + value + '\n```\n')}><Code size={19} /></button>}
+      {editing && <label className="format-color" title="Couleur du texte"><Palette size={18} />
+        <input aria-label="Couleur du texte" type="color" defaultValue="#c14e22" onPointerDown={() => {
+          const current = window.getSelection()
+          selection.current = current?.rangeCount ? current.getRangeAt(0).cloneRange() : null
+        }} onChange={event => {
+          const range = selection.current
+          if (range && rich.current?.contains(range.commonAncestorContainer)) {
+            rich.current.focus()
+            const current = window.getSelection()
+            current?.removeAllRanges()
+            current?.addRange(range)
+          }
+          format('foreColor', event.target.value)
+        }} />
+      </label>}
+      {editing ? <button aria-label="Effacer le formatage" title="Effacer le formatage" onMouseDown={event => event.preventDefault()}
+        onClick={() => format('removeFormat')}><Eraser size={19} /></button> : <>
+        <button aria-label="Code en ligne" title="Code en ligne" onMouseDown={event => event.preventDefault()}
+          onClick={() => insertMarkdown(value => '`' + (value || 'code') + '`')}><Code size={16} /></button>
+        <button aria-label="Tableau" title="Tableau" onMouseDown={event => event.preventDefault()}
+          onClick={() => insertMarkdown(() => '\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n|  |  |\n')}><Table2 size={19} /></button>
+      </>}
+      <button aria-label="Séparateur" title="Séparateur" onMouseDown={event => event.preventDefault()} onClick={() =>
+        editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}><Minus size={19} /></button>
+      <button aria-label="Insérer la date et l’heure" title="Insérer la date et l’heure" onMouseDown={event => event.preventDefault()} onClick={() => {
+        const value = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
+        if (editing) format('insertText', value)
+        else insertMarkdown(() => value)
+      }}><Clock3 size={19} /></button>
+      <button aria-label="Surligner" title="Surligner" onMouseDown={event => event.preventDefault()}
+        onClick={() => editing ? format('hiliteColor', '#fff176')
+          : insertMarkdown(value => '<mark>' + (value || 'texte') + '</mark>')}><Highlighter size={19} /></button>
+    </div>}
+    {linkDraft !== null && <div className="comparison-backdrop">
+      <form className="setting-card storage-fields comparison" onSubmit={event => { event.preventDefault(); insertLink() }}>
+        <h2>Insérer un lien</h2>
+        <label>Adresse du lien<input autoFocus type="url" required pattern="https?://.+" value={linkDraft} onChange={event => setLinkDraft(event.target.value)} /></label>
+        <div className="setting-actions">
+          <button className="soft-button">Insérer</button>
+          <button className="chip" type="button" onClick={() => setLinkDraft(null)}>Annuler</button>
+        </div>
+      </form>
     </div>}
   </main>
 }
