@@ -322,8 +322,15 @@ private fun PlumeRootNavigation(
 
                         composable<SyncRoute> {
                             val syncState by syncVm.uiState.collectAsStateWithLifecycle()
+                            val conflictPreview by syncVm.safConflictPreview.collectAsStateWithLifecycle()
+                            val conflictBusy by syncVm.safConflictBusy.collectAsStateWithLifecycle()
                             SyncSettingsScreen(
                                 uiState = syncState,
+                                safConflictPreview = conflictPreview,
+                                safConflictBusy = conflictBusy,
+                                onOpenSafConflict = syncVm::openSafConflict,
+                                onCloseSafConflict = syncVm::closeSafConflict,
+                                onResolveSafConflict = syncVm::resolveSafConflict,
                                 onSaveWebDav = syncVm::saveWebDav,
                                 onTestWebDav = syncVm::testWebDav,
                                 onSaveCalDav = syncVm::saveCalDav,
@@ -361,7 +368,10 @@ private fun PlumeRootNavigation(
                                 onDeleteForever = syncVm::deleteForever,
                                 onEmptyTrash = syncVm::emptyTrash,
                                 onClearFeedback = syncVm::clearFeedback,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    syncVm.closeSafConflict()
+                                    navController.popBackStack()
+                                },
                                 onOpenVault = {
                                     navController.navigate(VaultRoute) { launchSingleTop = true }
                                 }

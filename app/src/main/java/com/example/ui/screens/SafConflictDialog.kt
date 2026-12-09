@@ -1,0 +1,106 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AppLanguage
+import com.example.data.sync.SafConflictChoice
+import com.example.data.sync.SafConflictLabel
+import com.example.data.sync.SafConflictPreview
+
+@Composable
+internal fun SafConflictCard(
+    conflicts: List<SafConflictLabel>,
+    busy: Boolean,
+    language: AppLanguage,
+    onOpen: (String) -> Unit
+) {
+    if (conflicts.isEmpty()) return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val label = if (language == AppLanguage.FR) "Conflits SAF" else "SAF conflicts"
+            Text("$label (${conflicts.size})", style = MaterialTheme.typography.titleMedium)
+            conflicts.forEach { conflict ->
+                TextButton(onClick = { onOpen(conflict.id) }, enabled = !busy) {
+                    Text(conflict.title)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SafConflictDialog(
+    preview: SafConflictPreview,
+    busy: Boolean,
+    language: AppLanguage,
+    onClose: () -> Unit,
+    onResolve: (SafConflictChoice, String) -> Unit
+) {
+    val french = language == AppLanguage.FR
+    var choice by remember(preview) { mutableStateOf<SafConflictChoice?>(null) }
+    var merged by remember(preview) { mutableStateOf(preview.localContent) }
+    val choices = if (french) listOf("Garder la version locale", "Garder la version distante",
+        "Fusionner manuellement", "Garder les deux versions")
+    else listOf("Keep local version", "Keep remote version", "Merge manually", "Keep both versions")
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(preview.title.ifBlank { preview.filename }) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(if (french) "Version locale" else "Local version", style = MaterialTheme.typography.titleSmall)
+                Text(preview.localContent)
+                Text(if (french) "Version distante" else "Remote version", style = MaterialTheme.typography.titleSmall)
+                Text(preview.remoteContent)
+                SafConflictChoice.entries.forEachIndexed { index, option ->
+                    FilterChip(
+                        selected = choice == option,
+                        onClick = { choice = option },
+                        enabled = !busy,
+                        label = { Text(choices[index]) }
+                    )
+                }
+                if (choice == SafConflictChoice.MERGE) {
+                    OutlinedTextField(
+                        value = merged,
+                        onValueChange = { merged = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                        label = { Text(if (french) "Texte fusionné" else "Merged text") }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { choice?.let { onResolve(it, merged) } },
+                enabled = choice != null && !busy
+            ) { Text(if (french) "Appliquer" else "Apply") }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose, enabled = !busy) { Text(if (french) "Annuler" else "Cancel") }
+        }
+    )
+}

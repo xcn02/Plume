@@ -61,6 +61,51 @@ class SafFileSyncTest {
         }
     }
 
+    @Test
+    fun stalePreviewIsRejectedAndKeepingBothCreatesOneCopy() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), PlumeDatabase::class.java
+        ).build()
+        try {
+            val dao = database.noteDao()
+            val provider = FakeDocuments()
+            val settings = SyncSettings(saf = SafConfig(enabled = true, folderUri = "content://test/tree"))
+            val engine = SafFileSync(dao, provider)
+            val note = NoteEntity(id = UUID.randomUUID().toString(), title = "Test", content = "Original")
+            dao.upsertNote(note)
+            engine.sync(settings)
+            val (uri, original) = provider.contents.entries.single { it.value.first.endsWith(".txt") }
+            dao.upsertNote(dao.getNoteById(note.id)!!.copy(content = "Local edit"))
+            provider.contents[uri] = original.first to "Remote edit"
+            assertTrue(runCatching { engine.sync(settings) }.isFailure)
+            val stale = engine.preview(settings, note.id)
+            assertEquals("Local edit", stale.localContent)
+            assertEquals("Remote edit", stale.remoteContent)
+
+            provider.contents[uri] = original.first to "New remote edit"
+            assertTrue(runCatching {
+                engine.sync(settings, SafConflictResolution(stale, SafConflictChoice.LOCAL, ""))
+            }.isFailure)
+            assertEquals("New remote edit", provider.contents.getValue(uri).second)
+
+            val current = engine.preview(settings, note.id)
+            engine.sync(settings, SafConflictResolution(current, SafConflictChoice.BOTH, ""))
+            assertTrue(engine.conflicts(settings).isEmpty())
+            assertEquals("New remote edit", dao.getNoteById(note.id)?.content)
+            val copy = dao.getAllNotesIncludingDeleted().single { it.id != note.id }
+            assertEquals("Local edit", copy.content)
+
+            assertTrue(runCatching {
+                engine.sync(settings, SafConflictResolution(current, SafConflictChoice.BOTH, ""))
+            }.isFailure)
+            engine.sync(settings)
+            assertEquals(2, dao.getAllNotesIncludingDeleted().size)
+            assertEquals(2, provider.contents.values.count { it.first.endsWith(".txt") })
+        } finally {
+            database.close()
+        }
+    }
+
     private class FakeDocuments : SafDocumentStore {
         val contents = linkedMapOf<Uri, Pair<String, String>>()
         var writes = 0

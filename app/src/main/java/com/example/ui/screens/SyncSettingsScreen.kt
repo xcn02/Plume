@@ -89,6 +89,8 @@ import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteType
 import com.example.data.model.VaultAutoLock
 import com.example.data.model.WebDavConfig
+import com.example.data.sync.SafConflictChoice
+import com.example.data.sync.SafConflictPreview
 import com.example.data.sync.SyncState
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.LocalPlumeStrings
@@ -150,7 +152,12 @@ fun SyncSettingsScreen(
     onClearFeedback: () -> Unit,
     onBack: () -> Unit = {},
     onOpenVault: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    safConflictPreview: SafConflictPreview? = null,
+    safConflictBusy: Boolean = false,
+    onOpenSafConflict: (String) -> Unit = {},
+    onCloseSafConflict: () -> Unit = {},
+    onResolveSafConflict: (SafConflictChoice, String) -> Unit = { _, _ -> }
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
@@ -917,6 +924,13 @@ fun SyncSettingsScreen(
                     }
                 }
 
+                SafConflictCard(
+                    uiState.safConflicts,
+                    safConflictBusy,
+                    uiState.uiPreferences.language,
+                    onOpenSafConflict
+                )
+
                 // 10. Sync Logs
                 if (uiState.syncLogs.isNotEmpty()) {
                     Card(
@@ -996,6 +1010,10 @@ fun SyncSettingsScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    safConflictPreview?.let {
+        SafConflictDialog(it, safConflictBusy, uiState.uiPreferences.language, onCloseSafConflict, onResolveSafConflict)
     }
 
     if (showChangePwdDialog) {

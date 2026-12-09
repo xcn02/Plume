@@ -24,10 +24,14 @@ import com.example.data.model.VaultAutoLock
 import com.example.data.model.WebDavConfig
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
+import com.example.data.sync.SafConflictChoice
+import com.example.data.sync.SafConflictLabel
+import com.example.data.sync.SafConflictPreview
 import com.example.data.sync.SyncOrchestrator
 import com.example.data.sync.SyncState
 import com.example.data.sync.SyncWorker
 import com.example.widget.PlumeWidgetUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +46,8 @@ data class SyncSettingsUiState(
     val syncState: SyncState = SyncState.Idle,
     val syncLogs: List<SyncLogEntry> = emptyList(),
     val trashNotes: List<Note> = emptyList(),
-    val feedbackMessage: String? = null
+    val feedbackMessage: String? = null,
+    val safConflicts: List<SafConflictLabel> = emptyList()
 )
 
 class SyncSettingsViewModel(
@@ -54,6 +59,10 @@ class SyncSettingsViewModel(
 ) : ViewModel() {
 
     private val feedbackMessage = MutableStateFlow<String?>(null)
+    private val _safConflictPreview = MutableStateFlow<SafConflictPreview?>(null)
+    val safConflictPreview: StateFlow<SafConflictPreview?> = _safConflictPreview
+    private val _safConflictBusy = MutableStateFlow(false)
+    val safConflictBusy: StateFlow<Boolean> = _safConflictBusy
 
     private data class SyncMetaBundle(
         val syncSettings: SyncSettings,
@@ -82,7 +91,8 @@ class SyncSettingsViewModel(
             syncState = meta.syncState,
             syncLogs = meta.logs,
             trashNotes = trash,
-            feedbackMessage = feedback
+            feedbackMessage = feedback,
+            safConflicts = syncOrchestrator.safConflicts(meta.syncSettings)
         )
     }.stateIn(
         scope = viewModelScope,
@@ -225,6 +235,36 @@ class SyncSettingsViewModel(
                 is SyncState.Success -> result.message
                 is SyncState.Error -> result.message
                 else -> null
+            }
+        }
+    }
+
+    fun openSafConflict(id: String) = runSafConflictOperation {
+        _safConflictPreview.value = syncOrchestrator.previewSafConflict(id)
+    }
+
+    fun closeSafConflict() {
+        if (!_safConflictBusy.value) _safConflictPreview.value = null
+    }
+
+    fun resolveSafConflict(choice: SafConflictChoice, mergedContent: String) = runSafConflictOperation {
+        val preview = _safConflictPreview.value ?: return@runSafConflictOperation
+        feedbackMessage.value = syncOrchestrator.resolveSafConflict(preview, choice, mergedContent)
+        _safConflictPreview.value = null
+    }
+
+    private fun runSafConflictOperation(operation: suspend () -> Unit) {
+        if (!_safConflictBusy.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                operation()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _safConflictPreview.value = null
+                feedbackMessage.value = error.message ?: "Le conflit SAF n’a pas pu être traité."
+            } finally {
+                _safConflictBusy.value = false
             }
         }
     }

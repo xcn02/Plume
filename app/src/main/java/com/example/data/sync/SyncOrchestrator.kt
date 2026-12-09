@@ -49,6 +49,25 @@ class SyncOrchestrator(
         return calDavClient.testConnection(settings.calDav)
     }
 
+    suspend fun safConflicts(settings: SyncSettings): List<SafConflictLabel> = safSync.conflicts(settings)
+
+    suspend fun previewSafConflict(id: String): SafConflictPreview = syncMutex.withLock {
+        safSync.preview(prefsRepo.syncSettings.first(), id)
+    }
+
+    suspend fun resolveSafConflict(
+        preview: SafConflictPreview,
+        choice: SafConflictChoice,
+        mergedContent: String
+    ): String = syncMutex.withLock {
+        val message = safSync.sync(
+            prefsRepo.syncSettings.first(), SafConflictResolution(preview, choice, mergedContent)
+        )
+        prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "SAF", message))
+        PlumeWidgetUpdater.refreshAll(context)
+        message
+    }
+
     suspend fun syncAll(googleAccessToken: String? = null): SyncState = syncMutex.withLock {
         _syncState.value = SyncState.Syncing
         try {

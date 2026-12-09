@@ -18,10 +18,16 @@ interface NoteDao {
     suspend fun putSafSyncRecord(record: SafSyncRecord)
 
     @Transaction
-    suspend fun commitSafSync(expected: NoteEntity?, note: NoteEntity, record: SafSyncRecord) {
+    suspend fun commitSafSync(
+        expected: NoteEntity?,
+        note: NoteEntity,
+        record: SafSyncRecord,
+        copy: NoteEntity? = null
+    ) {
         check(getNoteById(note.id) == expected) { "Une note a changé pendant la synchronisation SAF" }
         if (expected != note) upsertNote(note)
         putSafSyncRecord(record)
+        if (copy != null) upsertNote(copy)
     }
 
     @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 ORDER BY isPinned DESC, updatedAt DESC")

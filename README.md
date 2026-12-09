@@ -35,7 +35,10 @@ Vérifier que les notes, la corbeille et l’historique sont encore accessibles.
 3. Modifier le fichier depuis kDrive sur ordinateur. Après propagation, synchroniser deux fois.
    Vérifier le texte dans la note d’origine, le nombre de notes et le nom du fichier.
 4. Modifier les deux versions avant synchronisation. Vérifier le conflit signalé et la présence
-   des deux contenus dans Plume et kDrive.
+   des deux contenus dans Plume et kDrive. Ouvrir « Conflits SAF » dans les paramètres,
+   comparer les deux versions puis choisir la version locale, la version distante,
+   la fusion manuelle ou la conservation des deux. Dans ce dernier cas, la version
+   locale devient une nouvelle note envoyée lors de la prochaine synchronisation.
 5. Couper la connexion pendant une synchronisation, relancer Plume puis rétablir la connexion.
    Vérifier la reprise et l’absence de doublon.
 6. Renommer le fichier dans kDrive. Vérifier que Plume conserve l’identité lorsque le
