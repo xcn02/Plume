@@ -2,64 +2,98 @@ package com.example.data.sync
 
 import android.content.Context
 import android.net.Uri
-import androidx.documentfile.provider.DocumentFile
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 data class SafFileEntry(
     val name: String,
     val lastModified: Long,
-    val documentFile: DocumentFile
+    val uri: Uri
 )
 
 class SafSyncManager(private val context: Context) {
+    private val resolver get() = context.contentResolver
 
-    suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>> = withContext(Dispatchers.IO) {
+    suspend fun listFiles(treeUriString: String): Result<List<SafFileEntry>> =
+        withContext(Dispatchers.IO) {
+            runCatching { queryFiles(Uri.parse(treeUriString)) }
+        }
+
+    suspend fun readText(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Impossible de lire le fichier SAF")
+        }
+    }
+
+    suspend fun writeText(
+        treeUriString: String,
+        filename: String,
+        content: String,
+        expectedUri: Uri?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val treeUri = Uri.parse(treeUriString)
-            val root = DocumentFile.fromTreeUri(context, treeUri)
-                ?: throw IllegalStateException("Dossier inaccessible")
-            root.listFiles()
-                .filter { it.isFile && !it.name.isNullOrBlank() }
-                .map { doc ->
-                    SafFileEntry(
-                        name = doc.name.orEmpty(),
-                        lastModified = doc.lastModified(),
-                        documentFile = doc
-                    )
-                }
+            val existing = queryFiles(treeUri).singleOrNull { it.name == filename }
+            check(existing?.uri == expectedUri) { "Le fichier SAF a changé pendant la synchronisation" }
+
+            val target = existing?.uri ?: run {
+                val root = DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+                )
+                DocumentsContract.createDocument(resolver, root, "text/plain", filename)
+                    ?: error("Impossible de créer le fichier SAF")
+            }
+            resolver.openOutputStream(target, "wt")?.bufferedWriter()?.use { it.write(content) }
+                ?: error("Impossible d’écrire le fichier SAF")
         }
     }
 
-    suspend fun readText(documentFile: DocumentFile): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun deleteFile(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            context.contentResolver.openInputStream(documentFile.uri)?.bufferedReader()?.use {
-                it.readText()
-            } ?: throw IllegalStateException("Impossible de lire le fichier")
-        }
-    }
-
-    suspend fun writeText(treeUriString: String, filename: String, content: String): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val treeUri = Uri.parse(treeUriString)
-                val root = DocumentFile.fromTreeUri(context, treeUri)
-                    ?: throw IllegalStateException("Dossier inaccessible")
-                val existing = root.findFile(filename)
-                val target = existing ?: root.createFile("text/plain", filename)
-                    ?: throw IllegalStateException("Impossible de créer $filename")
-                context.contentResolver.openOutputStream(target.uri, "wt")?.bufferedWriter()?.use {
-                    it.write(content)
-                } ?: throw IllegalStateException("Erreur d'écriture $filename")
+            check(DocumentsContract.deleteDocument(resolver, uri)) {
+                "La suppression du fichier SAF a échoué"
             }
         }
+    }
 
-    suspend fun deleteFile(treeUriString: String, filename: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val treeUri = Uri.parse(treeUriString)
-            val root = DocumentFile.fromTreeUri(context, treeUri) ?: return@runCatching
-            root.findFile(filename)?.delete()
-            Unit
+    private fun queryFiles(treeUri: Uri): List<SafFileEntry> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        val columns = arrayOf(
+            Document.COLUMN_DOCUMENT_ID,
+            Document.COLUMN_DISPLAY_NAME,
+            Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_LAST_MODIFIED
+        )
+        val files = resolver.query(children, columns, null, null, null)?.use { cursor ->
+            val entries = buildList {
+                while (cursor.moveToNext()) {
+                    val mimeType = cursor.getString(2) ?: error("Type de document SAF indisponible")
+                    if (mimeType == Document.MIME_TYPE_DIR) continue
+                    val id = cursor.getString(0)?.takeIf { it.isNotBlank() }
+                        ?: error("Identifiant de document SAF indisponible")
+                    val name = cursor.getString(1)?.takeIf { it.isNotBlank() }
+                        ?: error("Nom de document SAF indisponible")
+                    add(SafFileEntry(
+                        name,
+                        if (cursor.isNull(3)) 0L else cursor.getLong(3),
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    ))
+                }
+            }
+            check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                cursor.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrEmpty()
+            ) { "Le fournisseur SAF n’a pas fourni une liste complète" }
+            entries
+        } ?: error("Impossible de lire le dossier SAF")
+
+        check(files.distinctBy { it.name }.size == files.size) {
+            "Plusieurs fichiers SAF portent le même nom. Résolvez le conflit de noms dans le dossier."
         }
+        return files
     }
 }

@@ -201,6 +201,13 @@ object NoteFileCodec {
         return file.notes.associateBy { it.filename }
     }
 
+    fun decodeIndexStrict(rawJson: String): Map<String, PlumeIndexEntry> {
+        val entries = json.decodeFromString<PlumeIndexFile>(rawJson).notes.filter { it.filename.isNotBlank() }
+        val byName = entries.associateBy { it.filename }
+        check(byName.size == entries.size) { "Noms de fichiers ambigus dans l’index Plume" }
+        return byName
+    }
+
     private fun extractTitleAndContent(
         rawText: String,
         fallbackFilename: String,

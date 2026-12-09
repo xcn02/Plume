@@ -235,14 +235,20 @@ fun SyncSettingsScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
+            val permission = runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             }
-            val display = DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment ?: "Dossier"
-            onSelectSafFolder(uri, display)
+            if (permission.isSuccess) {
+                val display = DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment ?: "Dossier"
+                onSelectSafFolder(uri, display)
+            } else {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Impossible de conserver l’accès en lecture et écriture au dossier.")
+                }
+            }
         }
     }
 

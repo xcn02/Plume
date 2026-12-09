@@ -73,6 +73,7 @@ class SyncOrchestrator(
             }.onFailure { err ->
                 hasErrors = true
                 val msg = err.message ?: "Erreur SAF"
+                summaries.add("SAF : $msg")
                 prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "DAVx5/SAF", msg, isError = true))
             }
         }
@@ -101,7 +102,9 @@ class SyncOrchestrator(
             }
         }
 
-        prefsRepo.updateLastSyncTimestamp(System.currentTimeMillis())
+        if (!hasErrors && summaries.isNotEmpty()) {
+            prefsRepo.updateLastSyncTimestamp(System.currentTimeMillis())
+        }
         PlumeWidgetUpdater.refreshAll(context)
 
         val finalState = when {
@@ -244,9 +247,9 @@ class SyncOrchestrator(
         val uriStr = settings.saf.folderUri
         val files = safManager.listFiles(uriStr).getOrThrow()
         val remoteByName = files.associateBy { it.name }
-        val indexMap = remoteByName[NoteFileCodec.INDEX_FILENAME]?.let {
-            safManager.readText(it.documentFile).getOrNull()?.let { raw -> NoteFileCodec.decodeIndex(raw) }
-        } ?: emptyMap()
+        val indexFile = remoteByName[NoteFileCodec.INDEX_FILENAME]
+        val indexText = indexFile?.let { safManager.readText(it.uri).getOrThrow() }
+        val indexMap = indexText?.let(NoteFileCodec::decodeIndexStrict).orEmpty()
 
         val localNotes = noteDao.getAllNotesIncludingDeleted()
         val localByName = localNotes.associateBy {
@@ -265,7 +268,7 @@ class SyncOrchestrator(
             }
             val remote = remoteByName[filename]
             if (note.isDeleted) {
-                if (remote != null) safManager.deleteFile(uriStr, filename)
+                if (remote != null) safManager.deleteFile(remote.uri).getOrThrow()
                 continue
             }
             if (remote == null && note.syncStatus == SyncStatus.SYNCED) continue
@@ -281,7 +284,7 @@ class SyncOrchestrator(
                 } else {
                     NoteFileCodec.serializePublicNoteContent(note)
                 }
-                safManager.writeText(uriStr, filename, text).getOrThrow()
+                safManager.writeText(uriStr, filename, text, remote?.uri).getOrThrow()
                 noteDao.upsertNote(note.copy(remoteFilename = filename, syncStatus = SyncStatus.SYNCED))
                 pushed++
             }
@@ -294,7 +297,7 @@ class SyncOrchestrator(
             val existing = localByName[file.name] ?: noteDao.getNoteByFilename(file.name)
             if (existing?.isDeleted == true || existing?.syncStatus == SyncStatus.PENDING) continue
             if (existing == null || file.lastModified > existing.updatedAt + 2000L) {
-                val raw = safManager.readText(file.documentFile).getOrThrow()
+                val raw = safManager.readText(file.uri).getOrThrow()
                 val parsed = NoteFileCodec.parseImportedNote(
                     filename = file.name,
                     rawText = raw,
@@ -310,7 +313,10 @@ class SyncOrchestrator(
         }
 
         val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
-        safManager.writeText(uriStr, NoteFileCodec.INDEX_FILENAME, NoteFileCodec.encodeIndex(latest)).getOrThrow()
+        val newIndex = NoteFileCodec.encodeIndex(latest)
+        if (newIndex != indexText) {
+            safManager.writeText(uriStr, NoteFileCodec.INDEX_FILENAME, newIndex, indexFile?.uri).getOrThrow()
+        }
         "$pushed↑ $pulled↓"
     }
 
