@@ -4,11 +4,26 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.example.data.model.NoteEntity
+import com.example.data.model.SafSyncRecord
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface NoteDao {
+    @Query("SELECT * FROM saf_sync_records WHERE folderUri = :folderUri")
+    suspend fun getSafSyncRecords(folderUri: String): List<SafSyncRecord>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putSafSyncRecord(record: SafSyncRecord)
+
+    @Transaction
+    suspend fun commitSafSync(expected: NoteEntity?, note: NoteEntity, record: SafSyncRecord) {
+        check(getNoteById(note.id) == expected) { "Une note a changé pendant la synchronisation SAF" }
+        if (expected != note) upsertNote(note)
+        putSafSyncRecord(record)
+    }
+
     @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 ORDER BY isPinned DESC, updatedAt DESC")
     fun observePublicNotes(): Flow<List<NoteEntity>>
 

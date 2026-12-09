@@ -85,7 +85,7 @@ object NoteFileCodec {
         indexEntry: PlumeIndexEntry?,
         lastModified: Long
     ): NoteEntity {
-        if (filename.endsWith(".plume.enc")) {
+        if (filename.endsWith(".plume.enc", ignoreCase = true)) {
             val payload = runCatching {
                 json.decodeFromString<EncryptedVaultNotePayload>(rawText)
             }.getOrNull()
@@ -154,6 +154,8 @@ object NoteFileCodec {
         )
     }
 
+    fun vaultId(raw: String): String = json.decodeFromString<EncryptedVaultNotePayload>(raw).id
+
     fun serializeVaultNote(note: NoteEntity): String {
         val payload = EncryptedVaultNotePayload(
             id = note.id,
@@ -174,26 +176,29 @@ object NoteFileCodec {
     }
 
     fun encodeIndex(notes: List<NoteEntity>): String {
-        val entries = notes.filter { !it.isDeleted }.map {
-            PlumeIndexEntry(
-                id = it.id,
-                filename = it.remoteFilename,
-                title = if (it.isVaulted) "" else it.title,
-                type = it.type.name,
-                color = it.color.name,
-                tagsCsv = it.tagsCsv,
-                isPinned = it.isPinned,
-                isVaulted = it.isVaulted,
-                createdAt = it.createdAt,
-                updatedAt = it.updatedAt,
-                formattingJson = if (it.isVaulted) "" else it.formattingJson,
-                fontStyleOverride = it.fontStyleOverride?.name,
-                fontSizeOverride = it.fontSizeOverride?.name,
-                isReadOnly = it.isReadOnly
-            )
-        }
-        return json.encodeToString(PlumeIndexFile(notes = entries))
+        return encodeIndexEntries(notes.filter { !it.isDeleted }.map(::indexEntry))
     }
+
+    fun encodeIndexEntries(entries: Collection<PlumeIndexEntry>): String =
+        json.encodeToString(PlumeIndexFile(notes = entries.sortedBy { it.filename }))
+
+    fun indexEntry(note: NoteEntity): PlumeIndexEntry =
+        PlumeIndexEntry(
+            id = note.id,
+            filename = note.remoteFilename,
+            title = if (note.isVaulted) "" else note.title,
+            type = note.type.name,
+            color = note.color.name,
+            tagsCsv = note.tagsCsv,
+            isPinned = note.isPinned,
+            isVaulted = note.isVaulted,
+            createdAt = note.createdAt,
+            updatedAt = note.updatedAt,
+            formattingJson = if (note.isVaulted) "" else note.formattingJson,
+            fontStyleOverride = note.fontStyleOverride?.name,
+            fontSizeOverride = note.fontSizeOverride?.name,
+            isReadOnly = note.isReadOnly
+        )
 
     fun decodeIndex(rawJson: String): Map<String, PlumeIndexEntry> {
         val file = runCatching { json.decodeFromString<PlumeIndexFile>(rawJson) }.getOrNull()

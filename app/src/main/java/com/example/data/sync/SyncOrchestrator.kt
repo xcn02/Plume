@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 sealed interface SyncState {
@@ -29,7 +32,8 @@ class SyncOrchestrator(
 ) {
     private val webDavClient = WebDavSyncClient()
     private val calDavClient = CalDavSyncClient()
-    private val safManager = SafSyncManager(context)
+    private val safSync = SafFileSync(noteDao, SafSyncManager(context))
+    private val syncMutex = Mutex()
     private val driveClient = GoogleDriveSyncClient()
 
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
@@ -45,10 +49,19 @@ class SyncOrchestrator(
         return calDavClient.testConnection(settings.calDav)
     }
 
-    suspend fun syncAll(googleAccessToken: String? = null): SyncState {
-        if (_syncState.value is SyncState.Syncing) return _syncState.value
+    suspend fun syncAll(googleAccessToken: String? = null): SyncState = syncMutex.withLock {
         _syncState.value = SyncState.Syncing
+        try {
+            performSync(googleAccessToken).also { _syncState.value = it }
+        } catch (cancelled: CancellationException) {
+            _syncState.value = SyncState.Idle
+            throw cancelled
+        } catch (failure: Exception) {
+            SyncState.Error(failure.message ?: "Échec de synchronisation").also { _syncState.value = it }
+        }
+    }
 
+    private suspend fun performSync(googleAccessToken: String?): SyncState {
         val settings: SyncSettings = prefsRepo.syncSettings.first()
         val summaries = mutableListOf<String>()
         var hasErrors = false
@@ -66,7 +79,8 @@ class SyncOrchestrator(
         }
 
         if (settings.saf.enabled && settings.saf.folderUri.isNotBlank()) {
-            val res = syncSafFolder(settings)
+            val res = runCatching { safSync.sync(settings) }
+            res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             res.onSuccess {
                 summaries.add("DAVx5/SAF: $it")
                 prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "DAVx5/SAF", it))
@@ -90,6 +104,12 @@ class SyncOrchestrator(
             }
         }
 
+        if (settings.googleDrive.enabled && googleAccessToken.isNullOrBlank()) {
+            val message = "L’autorisation Google Drive est indisponible. Reconnectez Google Drive depuis les paramètres."
+            hasErrors = true
+            summaries.add(message)
+            prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "Google Drive", message, isError = true))
+        }
         if (settings.googleDrive.enabled && !googleAccessToken.isNullOrBlank()) {
             val res = syncGoogleDrive(settings, googleAccessToken)
             res.onSuccess {
@@ -241,83 +261,6 @@ class SyncOrchestrator(
         webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, NoteFileCodec.encodeIndex(latest))
 
         "$uploaded↑ $downloaded↓ $deleted×"
-    }
-
-    private suspend fun syncSafFolder(settings: SyncSettings): Result<String> = runCatching {
-        val uriStr = settings.saf.folderUri
-        val files = safManager.listFiles(uriStr).getOrThrow()
-        val remoteByName = files.associateBy { it.name }
-        val indexFile = remoteByName[NoteFileCodec.INDEX_FILENAME]
-        val indexText = indexFile?.let { safManager.readText(it.uri).getOrThrow() }
-        val indexMap = indexText?.let(NoteFileCodec::decodeIndexStrict).orEmpty()
-
-        val localNotes = noteDao.getAllNotesIncludingDeleted()
-        val localByName = localNotes.associateBy {
-            it.remoteFilename.ifBlank {
-                NotesRepository.buildRemoteFilename(it.title, it.id, it.type, it.isVaulted)
-            }
-        }
-
-        var pushed = 0
-        var pulled = 0
-
-        for (note in localNotes) {
-            if (note.isVaulted && !settings.syncVaultEncryptedFiles) continue
-            val filename = note.remoteFilename.ifBlank {
-                NotesRepository.buildRemoteFilename(note.title, note.id, note.type, note.isVaulted)
-            }
-            val remote = remoteByName[filename]
-            if (note.isDeleted) {
-                if (remote != null) safManager.deleteFile(remote.uri).getOrThrow()
-                continue
-            }
-            if (remote == null && note.syncStatus == SyncStatus.SYNCED) continue
-            if (remote != null && remote.lastModified > note.updatedAt + 2000L) {
-                if (note.syncStatus == SyncStatus.PENDING) {
-                    error("SAF conflict: $filename — local and remote changes require reconciliation")
-                }
-                continue
-            }
-            if (remote == null || note.syncStatus == SyncStatus.PENDING) {
-                val text = if (note.isVaulted) {
-                    NoteFileCodec.serializeVaultNote(note)
-                } else {
-                    NoteFileCodec.serializePublicNoteContent(note)
-                }
-                safManager.writeText(uriStr, filename, text, remote?.uri).getOrThrow()
-                noteDao.upsertNote(note.copy(remoteFilename = filename, syncStatus = SyncStatus.SYNCED))
-                pushed++
-            }
-        }
-
-        for (file in files) {
-            if (file.name == NoteFileCodec.INDEX_FILENAME) continue
-            if (!isSyncableFilename(file.name)) continue
-            if (file.name.endsWith(".plume.enc") && !settings.syncVaultEncryptedFiles) continue
-            val existing = localByName[file.name] ?: noteDao.getNoteByFilename(file.name)
-            if (existing?.isDeleted == true || existing?.syncStatus == SyncStatus.PENDING) continue
-            if (existing == null || file.lastModified > existing.updatedAt + 2000L) {
-                val raw = safManager.readText(file.uri).getOrThrow()
-                val parsed = NoteFileCodec.parseImportedNote(
-                    filename = file.name,
-                    rawText = raw,
-                    indexEntry = indexMap[file.name],
-                    lastModified = file.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis()
-                )
-                noteDao.upsertNote(
-                    if (existing != null) parsed.copy(id = existing.id, syncStatus = SyncStatus.SYNCED)
-                    else parsed.copy(syncStatus = SyncStatus.SYNCED)
-                )
-                pulled++
-            }
-        }
-
-        val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
-        val newIndex = NoteFileCodec.encodeIndex(latest)
-        if (newIndex != indexText) {
-            safManager.writeText(uriStr, NoteFileCodec.INDEX_FILENAME, newIndex, indexFile?.uri).getOrThrow()
-        }
-        "$pushed↑ $pulled↓"
     }
 
     private suspend fun syncCalDav(settings: SyncSettings): Result<String> = runCatching {

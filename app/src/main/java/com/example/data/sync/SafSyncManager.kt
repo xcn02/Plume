@@ -32,12 +32,19 @@ class SafSyncManager(private val context: Context) {
         treeUriString: String,
         filename: String,
         content: String,
-        expectedUri: Uri?
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+        expectedUri: Uri?,
+        expectedContent: String? = null
+    ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             val treeUri = Uri.parse(treeUriString)
             val existing = queryFiles(treeUri).singleOrNull { it.name == filename }
             check(existing?.uri == expectedUri) { "Le fichier SAF a changé pendant la synchronisation" }
+
+            if (existing != null) {
+                check(readText(existing.uri).getOrThrow() == expectedContent) {
+                    "Le contenu SAF a changé pendant la synchronisation"
+                }
+            }
 
             val target = existing?.uri ?: run {
                 val root = DocumentsContract.buildDocumentUriUsingTree(
@@ -48,6 +55,8 @@ class SafSyncManager(private val context: Context) {
             }
             resolver.openOutputStream(target, "wt")?.bufferedWriter()?.use { it.write(content) }
                 ?: error("Impossible d’écrire le fichier SAF")
+            check(readText(target).getOrThrow() == content) { "Écriture SAF non confirmée" }
+            target
         }
     }
 

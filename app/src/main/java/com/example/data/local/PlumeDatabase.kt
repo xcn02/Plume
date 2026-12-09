@@ -14,6 +14,7 @@ import com.example.data.model.NoteColor
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteRevisionEntity
 import com.example.data.model.NoteType
+import com.example.data.model.SafSyncRecord
 import com.example.data.model.SyncStatus
 
 class PlumeTypeConverters {
@@ -53,7 +54,7 @@ class PlumeTypeConverters {
         value?.let { runCatching { EditorFontSize.valueOf(it) }.getOrNull() }
 }
 
-@Database(entities = [NoteEntity::class, NoteRevisionEntity::class], version = 3, exportSchema = false)
+@Database(entities = [NoteEntity::class, NoteRevisionEntity::class, SafSyncRecord::class], version = 4, exportSchema = false)
 @TypeConverters(PlumeTypeConverters::class)
 abstract class PlumeDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
@@ -86,13 +87,34 @@ abstract class PlumeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE saf_sync_records (
+                        folderUri TEXT NOT NULL,
+                        noteId TEXT NOT NULL,
+                        filename TEXT NOT NULL,
+                        documentUri TEXT NOT NULL,
+                        localHash TEXT NOT NULL,
+                        remoteHash TEXT NOT NULL,
+                        syncedAt INTEGER NOT NULL,
+                        conflict INTEGER NOT NULL,
+                        deleted INTEGER NOT NULL,
+                        PRIMARY KEY (folderUri, noteId)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): PlumeDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PlumeDatabase::class.java,
                 "plume_notes.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }
