@@ -104,20 +104,21 @@ class SyncOrchestrator(
             }
         }
 
-        if (settings.googleDrive.enabled && googleAccessToken.isNullOrBlank()) {
-            val message = "L’autorisation Google Drive est indisponible. Reconnectez Google Drive depuis les paramètres."
-            hasErrors = true
-            summaries.add(message)
-            prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "Google Drive", message, isError = true))
-        }
-        if (settings.googleDrive.enabled && !googleAccessToken.isNullOrBlank()) {
-            val res = syncGoogleDrive(settings, googleAccessToken)
+        if (settings.googleDrive.enabled) {
+            val res = runCatching {
+                val token = googleAccessToken?.takeIf { it.isNotBlank() }
+                    ?: silentDriveToken(context, settings.googleDrive.accountEmail)
+                    ?: error("Reconnectez Google Drive depuis les paramètres.")
+                syncGoogleDrive(settings, token).getOrThrow()
+            }
+            res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             res.onSuccess {
                 summaries.add("Google Drive: $it")
                 prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "Google Drive", it))
             }.onFailure { err ->
                 hasErrors = true
                 val msg = err.message ?: "Erreur Google Drive"
+                summaries.add("Google Drive : $msg")
                 prefsRepo.appendSyncLog(SyncLogEntry(System.currentTimeMillis(), "Google Drive", msg, isError = true))
             }
         }
@@ -305,10 +306,10 @@ class SyncOrchestrator(
                 .getOrThrow()
             val remoteFiles = driveClient.listFilesInFolder(accessToken, folderId).getOrThrow()
             val remoteByName = remoteFiles.associateBy { it.name }
+            check(remoteByName.size == remoteFiles.size) { "Plusieurs fichiers Google Drive portent le même nom" }
 
             val indexMap = remoteByName[NoteFileCodec.INDEX_FILENAME]?.let {
-                driveClient.downloadFile(accessToken, it.id).getOrNull()
-                    ?.let { raw -> NoteFileCodec.decodeIndex(raw) }
+                NoteFileCodec.decodeIndexStrict(driveClient.downloadFile(accessToken, it.id).getOrThrow())
             } ?: emptyMap()
 
             val localNotes = noteDao.getAllNotesIncludingDeleted()
@@ -328,7 +329,7 @@ class SyncOrchestrator(
                 }
                 val remote = remoteByName[filename]
                 if (note.isDeleted) {
-                    if (remote != null) driveClient.deleteFile(accessToken, remote.id)
+                    if (remote != null) driveClient.deleteFile(accessToken, remote.id).getOrThrow()
                     continue
                 }
                 val remoteModified = remote?.modifiedMillis() ?: 0L
@@ -373,7 +374,7 @@ class SyncOrchestrator(
                 existingFileId = remoteByName[NoteFileCodec.INDEX_FILENAME]?.id,
                 filename = NoteFileCodec.INDEX_FILENAME,
                 content = NoteFileCodec.encodeIndex(latest)
-            )
+            ).getOrThrow()
             "$uploaded↑ $downloaded↓"
         }
 

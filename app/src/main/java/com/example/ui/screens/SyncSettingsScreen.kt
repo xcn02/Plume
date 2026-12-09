@@ -93,9 +93,13 @@ import com.example.data.sync.SyncState
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.LocalPlumeStrings
 import com.example.ui.viewmodel.SyncSettingsUiState
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.example.data.sync.driveAuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.Scope
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.launch
@@ -153,7 +157,8 @@ fun SyncSettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var pendingGoogleSync by remember { mutableStateOf(false) }
+    var pendingGoogleSync by rememberSaveable { mutableStateOf(false) }
+    var pendingGoogleEmail by rememberSaveable { mutableStateOf<String?>(null) }
     var driveFolderInput by remember(uiState.syncSettings.googleDrive.folderName) {
         mutableStateOf(uiState.syncSettings.googleDrive.folderName)
     }
@@ -163,47 +168,63 @@ fun SyncSettingsScreen(
     var showChangePwdDialog by remember { mutableStateOf(false) }
     var showTrashSection by remember { mutableStateOf(false) }
 
+    fun driveAuthMessage(error: Throwable): String = when {
+        error is GetCredentialCancellationException -> "Sélection du compte Google annulée."
+        error is NoCredentialException -> "Aucun compte Google éligible. Vérifiez le compte et la configuration OAuth."
+        error is ApiException && error.statusCode == CommonStatusCodes.CANCELED -> "Autorisation Google Drive annulée."
+        error is ApiException && error.statusCode == CommonStatusCodes.NETWORK_ERROR -> "Réseau indisponible pour Google Drive."
+        error is ApiException && error.statusCode == CommonStatusCodes.DEVELOPER_ERROR -> "Configuration OAuth Android invalide."
+        else -> "Google Drive : ${error.message ?: "autorisation indisponible"}"
+    }
+
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
+        val email = pendingGoogleEmail
+        val sync = pendingGoogleSync
+        pendingGoogleEmail = null
+        pendingGoogleSync = false
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             runCatching {
                 val authResult = Identity.getAuthorizationClient(context)
                     .getAuthorizationResultFromIntent(result.data)
-                val token = authResult.accessToken
-                if (!token.isNullOrBlank() && pendingGoogleSync) {
-                    pendingGoogleSync = false
-                    onSyncNow(token)
-                }
+                val token = authResult.accessToken?.takeIf { it.isNotBlank() }
+                    ?: error("Jeton d’autorisation absent")
+                if (email != null) onGoogleDriveConnected(email, driveFolderInput)
+                if (sync) onSyncNow(token)
             }.onFailure { err ->
-                scope.launch { snackbarHostState.showSnackbar("Drive OAuth: ${err.message}") }
+                scope.launch { snackbarHostState.showSnackbar(driveAuthMessage(err)) }
             }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar("Autorisation Google Drive interrompue.") }
         }
     }
 
-    fun requestDriveTokenAndSync(runSyncAfter: Boolean) {
+    fun requestDriveTokenAndSync(runSyncAfter: Boolean, email: String) {
         val activity = context as? Activity ?: return
-        val driveScope = Scope("https://www.googleapis.com/auth/drive.file")
-        val authRequest = AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(driveScope))
-            .build()
+        if (email.isBlank()) {
+            scope.launch { snackbarHostState.showSnackbar("Connectez un compte Google Drive dans les paramètres.") }
+            return
+        }
         Identity.getAuthorizationClient(activity)
-            .authorize(authRequest)
+            .authorize(driveAuthorizationRequest(email))
             .addOnSuccessListener { authResult ->
-                if (authResult.hasResolution()) {
-                    pendingGoogleSync = runSyncAfter
-                    val intentSender = authResult.pendingIntent?.intentSender
-                    if (intentSender != null) {
+                val intentSender = authResult.pendingIntent?.intentSender
+                val token = authResult.accessToken
+                when {
+                    authResult.hasResolution() && intentSender != null -> {
+                        pendingGoogleSync = runSyncAfter
+                        pendingGoogleEmail = email.takeUnless { runSyncAfter }
                         driveAuthLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
                     }
-                } else if (runSyncAfter) {
-                    onSyncNow(authResult.accessToken)
+                    !token.isNullOrBlank() -> {
+                        if (runSyncAfter) onSyncNow(token) else onGoogleDriveConnected(email, driveFolderInput)
+                    }
+                    else -> scope.launch { snackbarHostState.showSnackbar("Jeton Google Drive indisponible.") }
                 }
             }
             .addOnFailureListener { err ->
-                scope.launch {
-                    snackbarHostState.showSnackbar("Google Drive : ${err.message}")
-                }
+                scope.launch { snackbarHostState.showSnackbar(driveAuthMessage(err)) }
             }
     }
 
@@ -220,12 +241,10 @@ fun SyncSettingsScreen(
                     .build()
                 val result = credentialManager.getCredential(activity, request)
                 val googleCred = GoogleIdTokenCredential.createFrom(result.credential.data)
-                onGoogleDriveConnected(googleCred.id, driveFolderInput)
-                requestDriveTokenAndSync(runSyncAfter = false)
+                requestDriveTokenAndSync(runSyncAfter = false, email = googleCred.id)
             }.onFailure { err ->
-                snackbarHostState.showSnackbar(
-                    "Compte Google requis sur l'appareil/émulateur (${err.message})"
-                )
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                snackbarHostState.showSnackbar(driveAuthMessage(err))
             }
         }
     }
@@ -333,7 +352,7 @@ fun SyncSettingsScreen(
                         Button(
                             onClick = {
                                 if (uiState.syncSettings.googleDrive.enabled) {
-                                    requestDriveTokenAndSync(runSyncAfter = true)
+                                    requestDriveTokenAndSync(runSyncAfter = true, email = uiState.syncSettings.googleDrive.accountEmail)
                                 } else {
                                     onSyncNow(null)
                                 }
@@ -431,7 +450,6 @@ fun SyncSettingsScreen(
                 // WebDAV
                 WebDavConfigCard(
                     initial = uiState.syncSettings.webDav,
-                    language = uiState.uiPreferences.language,
                     onSave = onSaveWebDav,
                     onTest = onTestWebDav
                 )
@@ -1043,7 +1061,6 @@ private fun SwitchRow(
 @Composable
 private fun WebDavConfigCard(
     initial: WebDavConfig,
-    language: AppLanguage,
     onSave: (WebDavConfig) -> Unit,
     onTest: (WebDavConfig) -> Unit
 ) {

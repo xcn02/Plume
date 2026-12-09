@@ -4,13 +4,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -41,7 +41,9 @@ data class DriveFileItem(
 
 @Serializable
 private data class DriveFileListResponse(
-    val files: List<DriveFileItem> = emptyList()
+    val files: List<DriveFileItem> = emptyList(),
+    val nextPageToken: String? = null,
+    val incompleteSearch: Boolean = false
 )
 
 class GoogleDriveSyncClient(
@@ -58,25 +60,13 @@ class GoogleDriveSyncClient(
     suspend fun getOrCreateFolderId(accessToken: String, folderName: String): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val escapedName = folderName.replace("'", "\\'")
-                val query = URLEncoder.encode(
-                    "name='$escapedName' and mimeType='application/vnd.google-apps.folder' and trashed=false",
-                    "UTF-8"
+                val escapedName = folderName.replace("\\", "\\\\").replace("'", "\\'")
+                val matches = listFiles(
+                    accessToken,
+                    "name='$escapedName' and mimeType='application/vnd.google-apps.folder' and trashed=false"
                 )
-                val listRequest = Request.Builder()
-                    .url("https://www.googleapis.com/drive/v3/files?q=$query&fields=files(id,name)")
-                    .header("Authorization", "Bearer $accessToken")
-                    .get()
-                    .build()
-
-                client.newCall(listRequest).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("Drive list folder HTTP ${response.code}")
-                    }
-                    val body = response.body?.string().orEmpty()
-                    val parsed = json.decodeFromString<DriveFileListResponse>(body)
-                    parsed.files.firstOrNull()?.id
-                } ?: run {
+                check(matches.size <= 1) { "Plusieurs dossiers Google Drive correspondent à cette configuration" }
+                matches.singleOrNull()?.id ?: run {
                     val metadata = JSONObject()
                         .put("name", folderName)
                         .put("mimeType", "application/vnd.google-apps.folder")
@@ -88,7 +78,7 @@ class GoogleDriveSyncClient(
                         .build()
                     client.newCall(createRequest).execute().use { resp ->
                         if (!resp.isSuccessful) {
-                            throw IllegalStateException("Drive create folder HTTP ${resp.code}")
+                            throw IllegalStateException(driveError("création du dossier", resp.code))
                         }
                         JSONObject(resp.body?.string().orEmpty()).getString("id")
                     }
@@ -98,22 +88,38 @@ class GoogleDriveSyncClient(
 
     suspend fun listFilesInFolder(accessToken: String, folderId: String): Result<List<DriveFileItem>> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val query = URLEncoder.encode("'$folderId' in parents and trashed=false", "UTF-8")
-                val request = Request.Builder()
-                    .url("https://www.googleapis.com/drive/v3/files?q=$query&fields=files(id,name,modifiedTime)&pageSize=200")
-                    .header("Authorization", "Bearer $accessToken")
-                    .get()
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("Drive list files HTTP ${response.code}")
-                    }
-                    val body = response.body?.string().orEmpty()
-                    json.decodeFromString<DriveFileListResponse>(body).files
-                }
-            }
+            runCatching { listFiles(accessToken, "'$folderId' in parents and trashed=false") }
         }
+
+    private fun listFiles(accessToken: String, query: String): List<DriveFileItem> {
+        val files = mutableListOf<DriveFileItem>()
+        val seenTokens = mutableSetOf<String>()
+        var pageToken: String? = null
+        do {
+            val url = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("fields", "nextPageToken,incompleteSearch,files(id,name,modifiedTime)")
+                .addQueryParameter("pageSize", "200")
+            pageToken?.let { url.addQueryParameter("pageToken", it) }
+            val request = Request.Builder().url(url.build())
+                .header("Authorization", "Bearer $accessToken").build()
+            val page = client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { driveError("listing", response.code) }
+                json.decodeFromString<DriveFileListResponse>(response.body?.string().orEmpty())
+            }
+            check(!page.incompleteSearch) { "La liste Google Drive est incomplète" }
+            files.addAll(page.files)
+            pageToken = page.nextPageToken?.takeIf { it.isNotBlank() }
+            check(pageToken == null || seenTokens.add(pageToken)) { "Pagination Google Drive incohérente" }
+        } while (pageToken != null)
+        return files
+    }
+
+    private fun driveError(operation: String, status: Int): String = when (status) {
+        401 -> "Autorisation Google Drive expirée ou révoquée. Reconnectez le compte."
+        403 -> "Accès Google Drive refusé (HTTP 403). Vérifiez l’autorisation et l’activation de l’API."
+        else -> "Google Drive $operation (HTTP $status)"
+    }
 
     suspend fun downloadFile(accessToken: String, fileId: String): Result<String> =
         withContext(Dispatchers.IO) {
@@ -125,7 +131,7 @@ class GoogleDriveSyncClient(
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("Drive download HTTP ${response.code}")
+                        throw IllegalStateException(driveError("lecture", response.code))
                     }
                     response.body?.string().orEmpty()
                 }
@@ -148,7 +154,7 @@ class GoogleDriveSyncClient(
             }.toString()
 
             val multipart = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
+                .setType("multipart/related".toMediaType())
                 .addPart(metadataJson.toRequestBody(jsonMediaType))
                 .addPart(content.toRequestBody(textMediaType))
                 .build()
@@ -170,7 +176,7 @@ class GoogleDriveSyncClient(
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("Drive upload $filename HTTP ${response.code}")
+                    throw IllegalStateException(driveError("écriture", response.code))
                 }
             }
         }
@@ -186,7 +192,7 @@ class GoogleDriveSyncClient(
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful && response.code != 404) {
-                        throw IllegalStateException("Drive delete HTTP ${response.code}")
+                        throw IllegalStateException(driveError("suppression", response.code))
                     }
                 }
             }
