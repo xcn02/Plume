@@ -57,8 +57,8 @@ de choisir la version. La corbeille du Web masque la copie locale.
   (`Authorization`, `Depth`, `Content-Type`, `If-Match`, `If-None-Match`). Pour modifier
   un fichier existant, un ETag fort doit être fourni par le serveur. Voir le
   [guide WebDAV kDrive](https://www.infomaniak.com/fr/support/faq/2409/se-connecter-a-kdrive-par-webdav).
-- **Google Drive.** Cliquer sur **Se connecter avec Google**, autoriser l’accès, puis
-  choisir le dossier Plume proposé ou coller son lien privé. Le lien identifie le dossier
+- **Google Drive.** Coller le lien privé du dossier Plume, puis cliquer sur **Autoriser et ouvrir ce dossier**.
+  Le bouton **Choisir dans Google Drive** affiche les dossiers déjà accessibles après autorisation. Le lien identifie le dossier
   et l’autorisation Google détermine les fichiers visibles. Pour déployer Plume Web sur
   un autre domaine, ajouter son origine JavaScript au client OAuth Web dans Google Cloud
   et, si nécessaire, définir `VITE_GOOGLE_WEB_CLIENT_ID` à la compilation. Par défaut,

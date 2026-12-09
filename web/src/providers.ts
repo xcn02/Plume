@@ -56,7 +56,16 @@ function ensureOk(response: Response, provider: string) {
   return response
 }
 
+export function kDriveShareUrl(address: string): string | null {
+  if (!URL.canParse(address.trim())) return null
+  const url = new URL(address.trim())
+  if (url.protocol !== 'https:' || url.username || url.password) return null
+  const knownHost = ['kdrive.infomaniak.com', 'ksuite.infomaniak.com', 'drive.infomaniak.com'].includes(url.hostname)
+  return knownHost && /(?:^|\/)shares?(?:\/|$)/i.test(url.pathname) ? url.href : null
+}
+
 export function webDavProvider(address: string, username: string, password: string): StorageProvider {
+  if (kDriveShareUrl(address)) throw new Error('Utilise l’adresse WebDAV du dossier, disponible séparément du lien de partage.')
   const base = new URL(address)
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
     throw new Error('Indique l’adresse HTTPS du dossier WebDAV, sans identifiants dans l’adresse.')
