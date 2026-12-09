@@ -20,6 +20,10 @@ Plume is a modern, lightweight, privacy-first offline-first Android notes applic
 
 Plume is fully configured with automated GitHub Actions workflows (`.github/workflows/build-apk.yml`) supporting custom offline signing keys (`OFFLINE_KEYSTORE_BASE64`, `OFFLINE_KEYSTORE_PASSWORD`, `OFFLINE_KEY_ALIAS`, `OFFLINE_KEY_PASSWORD`).
 
+## Plume Web
+
+La [version Web](web/README.md) reprend les écrans Android avec un stockage local et un import TXT/Markdown.
+
 ## Vérifier la synchronisation Android
 
 Compiler avec `bash gradlew :app:testDebugUnitTest :app:assembleDebug`.
