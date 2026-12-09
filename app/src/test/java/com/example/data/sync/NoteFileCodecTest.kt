@@ -14,4 +14,9 @@ class NoteFileCodecTest {
     fun strictIndexRejectsInterruptedWrite() {
         NoteFileCodec.decodeIndexStrict("""{"version":2,"notes":[""")
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun invalidVaultFileDoesNotFallBackToPlainText() {
+        NoteFileCodec.parseImportedNote("note.plume.enc", "broken vault file", null, 0)
+    }
 }
