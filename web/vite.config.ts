@@ -1,11 +1,8 @@
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import { resolve } from 'node:path'
-import { readFileSync } from 'node:fs'
 
-const androidStrings = readFileSync(resolve(import.meta.dirname, '../app/src/main/res/values/strings.xml'), 'utf8')
-const googleWebClientId = androidStrings.match(/<string name="google_web_client_id">([^<]+)<\/string>/)?.[1]?.trim()
-if (!googleWebClientId) throw new Error('Missing Google Web OAuth client ID in Android strings.xml')
+const googleWebClientId = '1057390066804-tsqoej3cgjt0692quib2tiirbub5tc8n.apps.googleusercontent.com'
 
 export default defineConfig({
   base: './',

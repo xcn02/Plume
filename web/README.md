@@ -61,9 +61,12 @@ de choisir la version. La corbeille du Web masque la copie locale.
   Le bouton **Choisir dans Google Drive** affiche les dossiers déjà accessibles après autorisation. Le lien identifie le dossier
   et l’autorisation Google détermine les fichiers visibles. Pour déployer Plume Web sur
   un autre domaine, ajouter son origine JavaScript au client OAuth Web dans Google Cloud
-  et, si nécessaire, définir `VITE_GOOGLE_WEB_CLIENT_ID` à la compilation. Par défaut,
-  le Web utilise le client déclaré dans Android. L’origine publique à autoriser pour
-  la publication actuelle est `https://xcn02.github.io`. Reconnecter Drive si le jeton expire.
+  et, si nécessaire, définir `VITE_GOOGLE_WEB_CLIENT_ID` à la compilation. L’origine à
+  autoriser pour la publication actuelle est `https://xcn02.github.io`. Active aussi
+  Google Drive API dans le projet de ce client. Avec la portée `drive.file`, les
+  autorisations accordées au projet Android ne donnent pas automatiquement accès
+  aux mêmes fichiers si le client Web est dans un autre projet.
+  Reconnecter Drive si le jeton expire.
 - **Dossier sur l’ordinateur.** Dans un navigateur compatible, sélectionner le
   dossier synchronisé par un client de stockage ou disponible via un lecteur réseau.
 
