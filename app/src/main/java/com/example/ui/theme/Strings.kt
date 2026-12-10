@@ -238,7 +238,19 @@ data class PlumeStrings(
     val aboutTitle: String,
     val aboutDescription: String,
     val aboutAuthorLabel: String,
-    val aboutVersionLabel: String
+    val aboutVersionLabel: String,
+    val newChecklistNote: String,
+    val checklistModeLabel: String,
+    val textModeLabel: String,
+    val addChecklistItem: String,
+    val checklistItemHint: String,
+    val checkedItemsSection: String,
+    val uncheckAllAction: String,
+    val deleteCheckedAction: String,
+    val widgetConfigFilterAll: String,
+    val widgetConfigFilterChecklists: String,
+    val widgetHideCheckedLabel: String,
+    val widgetShowProgressLabel: String
 )
 
 val FrenchStrings = PlumeStrings(
@@ -468,7 +480,19 @@ val FrenchStrings = PlumeStrings(
     aboutTitle = "À propos",
     aboutDescription = "Carnet de notes hors ligne minimaliste : texte enrichi, Markdown, coffre-fort chiffré AES-256 et synchronisation libre.",
     aboutAuthorLabel = "Créé par",
-    aboutVersionLabel = "Version"
+    aboutVersionLabel = "Version",
+    newChecklistNote = "Checklist",
+    checklistModeLabel = "Mode checklist",
+    textModeLabel = "Mode texte",
+    addChecklistItem = "Ajouter un élément",
+    checklistItemHint = "Nouvel élément…",
+    checkedItemsSection = "Cochés",
+    uncheckAllAction = "Tout décocher",
+    deleteCheckedAction = "Supprimer les cochés",
+    widgetConfigFilterAll = "Toutes",
+    widgetConfigFilterChecklists = "Checklists",
+    widgetHideCheckedLabel = "Masquer cochés",
+    widgetShowProgressLabel = "Compteur X/Y"
 )
 
 val EnglishStrings = PlumeStrings(
@@ -698,7 +722,19 @@ val EnglishStrings = PlumeStrings(
     aboutTitle = "About",
     aboutDescription = "Minimalist offline-first notebook: rich text, Markdown, AES-256 encrypted vault, and flexible sync.",
     aboutAuthorLabel = "Created by",
-    aboutVersionLabel = "Version"
+    aboutVersionLabel = "Version",
+    newChecklistNote = "Checklist",
+    checklistModeLabel = "Checklist mode",
+    textModeLabel = "Text mode",
+    addChecklistItem = "Add item",
+    checklistItemHint = "New item…",
+    checkedItemsSection = "Checked",
+    uncheckAllAction = "Uncheck all",
+    deleteCheckedAction = "Delete checked",
+    widgetConfigFilterAll = "All",
+    widgetConfigFilterChecklists = "Checklists",
+    widgetHideCheckedLabel = "Hide checked",
+    widgetShowProgressLabel = "Progress X/Y"
 )
 
 val LocalPlumeStrings = staticCompositionLocalOf { FrenchStrings }

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
@@ -124,6 +125,7 @@ import com.example.data.model.NoteType
 import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
 import com.example.data.sync.SyncState
+import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.CompactNoteRow
 import com.example.ui.components.ExternalFileRowCard
 import com.example.ui.components.NoteCard
@@ -149,6 +151,7 @@ fun NotesHomeScreen(
     onSelectViewMode: (HomeViewMode) -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: (NoteType) -> Unit,
+    onCreateChecklist: () -> Unit = {},
     onTogglePin: (String) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit = {},
@@ -191,6 +194,7 @@ fun NotesHomeScreen(
     var topOverflowExpanded by remember { mutableStateOf(false) }
     var tabsSearchExpanded by remember { mutableStateOf(false) }
     var tabsPreviewMode by remember { mutableStateOf(false) }
+    var tabsChecklistMode by remember { mutableStateOf(false) }
     var showTabPropertiesSheet by remember { mutableStateOf(false) }
     var showTabExportDialog by remember { mutableStateOf(false) }
     var showTabAddTagDialog by remember { mutableStateOf(false) }
@@ -455,6 +459,15 @@ fun NotesHomeScreen(
                                     onCreateNote(NoteType.MARKDOWN)
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text(strings.newChecklistNote) },
+                                leadingIcon = { Icon(Icons.Default.Checklist, contentDescription = null) },
+                                onClick = {
+                                    topAddMenuExpanded = false
+                                    onCreateChecklist()
+                                },
+                                modifier = Modifier.testTag("tabs_new_checklist")
+                            )
                             if (hasLinkedFolder) {
                                 DropdownMenuItem(
                                     text = { Text(strings.newFileInFolderAction) },
@@ -539,6 +552,43 @@ fun NotesHomeScreen(
                                     onClick = {
                                         topOverflowExpanded = false
                                         tabsPreviewMode = !tabsPreviewMode
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (tabsChecklistMode) strings.textModeLabel else strings.checklistModeLabel) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Checklist,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        topOverflowExpanded = false
+                                        val nextChecklist = !tabsChecklistMode
+                                        if (nextChecklist) {
+                                            tabsPreviewMode = false
+                                            when (currentEntry) {
+                                                is TabEntry.DbNote -> {
+                                                    val converted = ChecklistHelper.ensureChecklistContent(
+                                                        currentEntry.note.content,
+                                                        currentEntry.note.type
+                                                    )
+                                                    if (converted != currentEntry.note.content) {
+                                                        onFlushInlineNoteContent(currentEntry.note.id, converted)
+                                                    }
+                                                }
+                                                is TabEntry.ExtFile -> {
+                                                    val converted = ChecklistHelper.ensureChecklistContent(
+                                                        currentEntry.file.content,
+                                                        currentEntry.file.noteType
+                                                    )
+                                                    if (converted != currentEntry.file.content) {
+                                                        onFlushInlineExternalContent(currentEntry.file.uriString, converted)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        tabsChecklistMode = nextChecklist
                                     }
                                 )
                                 if (currentEntry is TabEntry.DbNote) {
@@ -949,11 +999,22 @@ fun NotesHomeScreen(
             if (allEmpty && !uiState.isLoading) {
                 EmptyNotesState(
                     onCreateSimple = { onCreateNote(NoteType.SIMPLE) },
-                    onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) }
+                    onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) },
+                    onCreateChecklist = onCreateChecklist
                 )
             } else {
                 when (uiState.uiPreferences.viewMode) {
                     HomeViewMode.VERTICAL_TABS -> {
+                        LaunchedEffect(activeTabEntry?.tabKey) {
+                            val content = when (val entry = activeTabEntry) {
+                                is TabEntry.DbNote -> entry.note.content
+                                is TabEntry.ExtFile -> entry.file.content
+                                null -> ""
+                            }
+                            val nonBlank = content.lines().filter { it.isNotBlank() }
+                            tabsChecklistMode = nonBlank.isNotEmpty() &&
+                                nonBlank.all { ChecklistHelper.isChecklistLine(it) }
+                        }
                         VerticalTabsWorkspace(
                             pinnedNotes = uiState.pinnedNotes,
                             otherNotes = uiState.otherNotes,
@@ -961,6 +1022,34 @@ fun NotesHomeScreen(
                             uiPrefs = uiState.uiPreferences,
                             selectedTabKey = selectedTabKey,
                             isPreviewMode = tabsPreviewMode,
+                            isChecklistMode = tabsChecklistMode,
+                            onToggleChecklistMode = {
+                                val nextChecklist = !tabsChecklistMode
+                                if (nextChecklist) {
+                                    when (val entry = activeTabEntry) {
+                                        is TabEntry.DbNote -> {
+                                            val converted = ChecklistHelper.ensureChecklistContent(
+                                                entry.note.content,
+                                                entry.note.type
+                                            )
+                                            if (converted != entry.note.content) {
+                                                onFlushInlineNoteContent(entry.note.id, converted)
+                                            }
+                                        }
+                                        is TabEntry.ExtFile -> {
+                                            val converted = ChecklistHelper.ensureChecklistContent(
+                                                entry.file.content,
+                                                entry.file.noteType
+                                            )
+                                            if (converted != entry.file.content) {
+                                                onFlushInlineExternalContent(entry.file.uriString, converted)
+                                            }
+                                        }
+                                        null -> Unit
+                                    }
+                                }
+                                tabsChecklistMode = nextChecklist
+                            },
                             onSelectTabKey = { selectedTabKey = it },
                             onActiveEntryChanged = { activeTabEntry = it },
                             onInlineNoteContentChange = onInlineNoteContentChange,
@@ -1185,6 +1274,17 @@ fun NotesHomeScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.testTag("fab_new_markdown")
                         )
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                fabMenuExpanded = false
+                                onCreateChecklist()
+                            },
+                            icon = { Icon(Icons.Default.Checklist, contentDescription = null) },
+                            text = { Text(strings.newChecklistNote) },
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.testTag("fab_new_checklist")
+                        )
                     }
                 }
 
@@ -1394,7 +1494,8 @@ private fun SectionHeader(title: String) {
 @Composable
 private fun EmptyNotesState(
     onCreateSimple: () -> Unit,
-    onCreateMarkdown: () -> Unit
+    onCreateMarkdown: () -> Unit,
+    onCreateChecklist: () -> Unit
 ) {
     val strings = LocalPlumeStrings.current
     Column(
@@ -1433,33 +1534,52 @@ private fun EmptyNotesState(
             modifier = Modifier.widthIn(max = 320.dp)
         )
         Spacer(modifier = Modifier.height(24.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SmallFloatingActionButton(
-                onClick = onCreateSimple,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.testTag("empty_create_simple")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallFloatingActionButton(
+                    onClick = onCreateSimple,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.testTag("empty_create_simple")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.simpleNote, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Notes, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.simpleNote, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                SmallFloatingActionButton(
+                    onClick = onCreateMarkdown,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.testTag("empty_create_markdown")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Code, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.markdownNote, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             SmallFloatingActionButton(
-                onClick = onCreateMarkdown,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.testTag("empty_create_markdown")
+                onClick = onCreateChecklist,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                modifier = Modifier.testTag("empty_create_checklist")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Code, contentDescription = null)
+                    Icon(Icons.Default.Checklist, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.markdownNote, style = MaterialTheme.typography.labelLarge)
+                    Text(strings.newChecklistNote, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

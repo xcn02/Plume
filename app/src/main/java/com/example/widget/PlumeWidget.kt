@@ -43,10 +43,13 @@ object PlumeWidgetKeys {
     val EXTRA_ACTION = ActionParameters.Key<String>("plume_widget_action")
     val EXTRA_NOTE_ID = ActionParameters.Key<String>("plume_widget_note_id")
     val EXTRA_EXTERNAL_URI = ActionParameters.Key<String>("plume_widget_external_uri")
+    val EXTRA_LINE_INDEX = ActionParameters.Key<Int>("plume_widget_line_index")
+    val EXTRA_WIDGET_ID = ActionParameters.Key<Int>("plume_widget_id")
     const val ACTION_OPEN_NOTE = "open_note"
     const val ACTION_OPEN_EXTERNAL = "open_external"
     const val ACTION_NEW_SIMPLE = "new_simple"
     const val ACTION_NEW_MARKDOWN = "new_markdown"
+    const val ACTION_NEW_CHECKLIST = "new_checklist"
 }
 
 object PlumeWidgetUpdater {
@@ -54,6 +57,7 @@ object PlumeWidgetUpdater {
         runCatching { PlumeWidget().updateAll(context) }
         runCatching { FullNoteWidget().updateAll(context) }
         runCatching { StickyNoteWidget().updateAll(context) }
+        runCatching { ChecklistWidget().updateAll(context) }
     }
 }
 
@@ -123,13 +127,13 @@ class PlumeWidget : GlanceAppWidget() {
                     text = "+ Simple",
                     style = TextStyle(
                         color = terracottaProvider,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     modifier = GlanceModifier
                         .background(buttonBgProvider)
                         .cornerRadius(10.dp)
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
                         .clickable(
                             actionStartActivity<MainActivity>(
                                 parameters = actionParametersOf(
@@ -138,18 +142,38 @@ class PlumeWidget : GlanceAppWidget() {
                             )
                         )
                 )
-                Spacer(modifier = GlanceModifier.width(6.dp))
+                Spacer(modifier = GlanceModifier.width(4.dp))
                 Text(
-                    text = "+ .md",
+                    text = "+ Liste",
                     style = TextStyle(
                         color = terracottaProvider,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     ),
                     modifier = GlanceModifier
                         .background(buttonBgProvider)
                         .cornerRadius(10.dp)
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                        .clickable(
+                            actionStartActivity<MainActivity>(
+                                parameters = actionParametersOf(
+                                    PlumeWidgetKeys.EXTRA_ACTION to PlumeWidgetKeys.ACTION_NEW_CHECKLIST
+                                )
+                            )
+                        )
+                )
+                Spacer(modifier = GlanceModifier.width(4.dp))
+                Text(
+                    text = "+ .md",
+                    style = TextStyle(
+                        color = terracottaProvider,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = GlanceModifier
+                        .background(buttonBgProvider)
+                        .cornerRadius(10.dp)
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
                         .clickable(
                             actionStartActivity<MainActivity>(
                                 parameters = actionParametersOf(

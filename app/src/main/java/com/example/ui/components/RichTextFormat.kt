@@ -424,6 +424,30 @@ class SimpleRichTextVisualTransformation(
                                 )
                             }
                         }
+                        trimmed.startsWith("- [ ] ") -> {
+                            addStyle(
+                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                markerStart,
+                                (markerStart + 5).coerceAtMost(lineEnd)
+                            )
+                        }
+                        trimmed.startsWith("- [x] ", ignoreCase = true) -> {
+                            addStyle(
+                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                markerStart,
+                                (markerStart + 5).coerceAtMost(lineEnd)
+                            )
+                            if (markerStart + 6 < lineEnd) {
+                                addStyle(
+                                    SpanStyle(
+                                        color = mutedColor,
+                                        textDecoration = TextDecoration.LineThrough
+                                    ),
+                                    markerStart + 6,
+                                    lineEnd
+                                )
+                            }
+                        }
                         trimmed.startsWith("• ") -> {
                             addStyle(
                                 SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
@@ -579,6 +603,19 @@ class MarkdownLiveVisualTransformation(
                                 )
                             }
                         }
+                        trimmed.startsWith("☐ ") -> {
+                            addStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold), mStart, (mStart + 1).coerceAtMost(lineEnd))
+                        }
+                        trimmed.startsWith("☑ ") -> {
+                            addStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold), mStart, (mStart + 1).coerceAtMost(lineEnd))
+                            if (mStart + 2 < lineEnd) {
+                                addStyle(
+                                    SpanStyle(color = mutedSyntaxColor, textDecoration = TextDecoration.LineThrough),
+                                    mStart + 2,
+                                    lineEnd
+                                )
+                            }
+                        }
                         trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
                             addStyle(SpanStyle(color = accentColor, fontWeight = FontWeight.Bold), mStart, (mStart + 1).coerceAtMost(lineEnd))
                         }
@@ -601,15 +638,23 @@ class MarkdownLiveVisualTransformation(
             }
 
             // 2. Inline Markdown & lightweight rich formatting tags (1-to-1 offset safe!)
+            // ***bold + italic***
+            Regex("""\*\*\*([^*\n]+)\*\*\*""").findAll(raw).forEach { m ->
+                val s = m.range.first
+                val e = m.range.last + 1
+                addStyle(SpanStyle(color = mutedSyntaxColor), s, s + 3)
+                addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic), s + 3, e - 3)
+                addStyle(SpanStyle(color = mutedSyntaxColor), e - 3, e)
+            }
             // **bold**
-            Regex("""\*\*([^*\n]+)\*\*""").findAll(raw).forEach { m ->
+            Regex("""(?<!\*)\*\*([^*\n]+)\*\*(?!\*)""").findAll(raw).forEach { m ->
                 val s = m.range.first
                 val e = m.range.last + 1
                 addStyle(SpanStyle(color = mutedSyntaxColor), s, s + 2)
                 addStyle(SpanStyle(fontWeight = FontWeight.Bold), s + 2, e - 2)
                 addStyle(SpanStyle(color = mutedSyntaxColor), e - 2, e)
             }
-            // *italic* (avoid matching **bold**)
+            // *italic* (avoid matching **bold** or ***bold+italic***)
             Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)""").findAll(raw).forEach { m ->
                 val s = m.range.first
                 val e = m.range.last + 1

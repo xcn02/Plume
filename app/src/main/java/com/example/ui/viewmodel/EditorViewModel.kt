@@ -33,6 +33,7 @@ sealed interface EditorUiState {
     data class Ready(
         val note: Note,
         val isPreviewMode: Boolean = false,
+        val isChecklistMode: Boolean = false,
         val hasVaultPassword: Boolean = false,
         val isVaultUnlocked: Boolean = false,
         val canUndo: Boolean = false,
@@ -119,7 +120,12 @@ class EditorViewModel(
         }
     }
 
-    fun loadNote(noteId: String?, initialType: NoteType, initialVaulted: Boolean) {
+    fun loadNote(
+        noteId: String?,
+        initialType: NoteType,
+        initialVaulted: Boolean,
+        initialChecklist: Boolean = false
+    ) {
         viewModelScope.launch {
             val hasPwd = notesRepository.hasVaultPassword()
             val unlocked = notesRepository.vaultUnlocked.value
@@ -129,12 +135,17 @@ class EditorViewModel(
             } else {
                 val now = System.currentTimeMillis()
                 val newId = UUID.randomUUID().toString()
+                val seedContent = if (initialChecklist) {
+                    if (initialType == NoteType.MARKDOWN) "- [ ] " else "☐ "
+                } else {
+                    ""
+                }
                 Note(
                     id = newId,
                     title = "",
-                    content = "",
+                    content = seedContent,
                     type = initialType,
-                    color = NoteColor.PAPER,
+                    color = if (initialChecklist) NoteColor.SAGE else NoteColor.PAPER,
                     tags = emptyList(),
                     isPinned = false,
                     isVaulted = initialVaulted && unlocked,
@@ -154,9 +165,15 @@ class EditorViewModel(
                 redoStack.clear()
                 lastSnapshotTimeMs = 0L
                 hasManualColorOverride = note.color != NoteColor.PAPER
+                val nonBlankLines = note.content.lines().filter { it.isNotBlank() }
+                val isPureChecklist = initialChecklist || (
+                    nonBlankLines.isNotEmpty() &&
+                        nonBlankLines.all { com.example.ui.components.ChecklistHelper.isChecklistLine(it) }
+                    )
                 _uiState.value = EditorUiState.Ready(
                     note = note,
                     isPreviewMode = false,
+                    isChecklistMode = isPureChecklist,
                     hasVaultPassword = hasPwd,
                     isVaultUnlocked = unlocked,
                     canUndo = false,
@@ -317,6 +334,37 @@ class EditorViewModel(
     fun togglePreviewMode() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         _uiState.value = current.copy(isPreviewMode = !current.isPreviewMode)
+    }
+
+    fun toggleChecklistMode() {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        val nextChecklistMode = !current.isChecklistMode
+        if (nextChecklistMode) {
+            val converted = com.example.ui.components.ChecklistHelper.ensureChecklistContent(
+                content = current.note.content,
+                noteType = current.note.type
+            )
+            if (converted != current.note.content) {
+                recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = converted)
+            }
+            val updatedNote = if (converted != current.note.content) {
+                current.note.copy(content = converted)
+            } else {
+                current.note
+            }
+            _uiState.value = current.copy(
+                note = updatedNote,
+                isChecklistMode = true,
+                isPreviewMode = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+            if (converted != current.note.content) {
+                scheduleAutosave()
+            }
+        } else {
+            _uiState.value = current.copy(isChecklistMode = false)
+        }
     }
 
     fun toggleCheckboxAtLine(lineIndex: Int) {

@@ -275,6 +275,8 @@ fun VerticalTabsWorkspace(
     uiPrefs: AppUiPreferences,
     selectedTabKey: String?,
     isPreviewMode: Boolean = false,
+    isChecklistMode: Boolean = false,
+    onToggleChecklistMode: () -> Unit = {},
     onSelectTabKey: (String?) -> Unit,
     onActiveEntryChanged: (TabEntry?) -> Unit,
     onInlineNoteContentChange: (String, String) -> Unit,
@@ -573,6 +575,13 @@ fun VerticalTabsWorkspace(
             fun handleBodyValueChange(updated: TextFieldValue, checkNativePaste: Boolean) {
                 val oldText = fieldValue.text
                 val newText = updated.text
+                if (checkNativePaste && oldText != newText) {
+                    val autoContinued = ChecklistHelper.applyListAutoContinuation(fieldValue, updated)
+                    if (autoContinued != null) {
+                        handleBodyValueChange(autoContinued, checkNativePaste = false)
+                        return
+                    }
+                }
                 if (checkNativePaste && uiPrefs.smartPasteEnabled && oldText != newText) {
                     val minLen = minOf(oldText.length, newText.length)
                     var prefix = 0
@@ -706,6 +715,28 @@ fun VerticalTabsWorkspace(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    }
+                } else if (isChecklistMode) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 24.dp)
+                    ) {
+                        InteractiveChecklistEditor(
+                            content = fieldValue.text,
+                            noteType = activeEntry.noteType,
+                            accentColor = accentColor,
+                            bodyTextStyle = bodyTextStyle,
+                            readOnly = isReadOnly,
+                            onContentChange = { updatedText ->
+                                pushUndoSnapshot()
+                                fieldValue = TextFieldValue(updatedText, TextRange(updatedText.length))
+                                persistChange(updatedText, richSpans)
+                            },
+                            onSwitchToTextMode = onToggleChecklistMode
+                        )
                     }
                 } else {
                     BasicTextField(

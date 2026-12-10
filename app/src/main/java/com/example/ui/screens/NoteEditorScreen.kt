@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -95,7 +96,9 @@ import com.example.data.model.NoteColor
 import com.example.data.model.NoteType
 import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
+import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.ColorPickerSheet
+import com.example.ui.components.InteractiveChecklistEditor
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.MarkdownToolbar
@@ -139,6 +142,7 @@ fun NoteEditorScreen(
     onToggleReadOnly: () -> Unit,
     onTogglePin: () -> Unit,
     onTogglePreview: () -> Unit,
+    onToggleChecklistMode: () -> Unit = {},
     onToggleCheckbox: (Int) -> Unit,
     onAddTag: (String) -> Unit,
     onRemoveTag: (String) -> Unit,
@@ -338,6 +342,13 @@ fun NoteEditorScreen(
             fun handleBodyValueChange(updated: TextFieldValue, checkNativePaste: Boolean) {
                 val oldText = bodyFieldValue.text
                 val newText = updated.text
+                if (checkNativePaste && oldText != newText) {
+                    val autoContinued = ChecklistHelper.applyListAutoContinuation(bodyFieldValue, updated)
+                    if (autoContinued != null) {
+                        handleBodyValueChange(autoContinued, checkNativePaste = false)
+                        return
+                    }
+                }
                 if (checkNativePaste && uiPrefs.smartPasteEnabled && oldText != newText) {
                     val minLen = minOf(oldText.length, newText.length)
                     var prefix = 0
@@ -420,6 +431,18 @@ fun NoteEditorScreen(
                             }
                         },
                         actions = {
+                            if (!note.isReadOnly) {
+                                IconButton(
+                                    onClick = onToggleChecklistMode,
+                                    modifier = Modifier.testTag("editor_checklist_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Checklist,
+                                        contentDescription = strings.checklistModeLabel,
+                                        tint = if (uiState.isChecklistMode) note.color.accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = onTogglePreview,
                                 modifier = Modifier.testTag("editor_preview_toggle")
@@ -586,7 +609,7 @@ fun NoteEditorScreen(
                     )
                 },
                 bottomBar = {
-                    if (!uiState.isPreviewMode && !note.isReadOnly) {
+                    if (!uiState.isPreviewMode && !uiState.isChecklistMode && !note.isReadOnly) {
                         MarkdownToolbar(
                             noteType = note.type,
                             value = bodyFieldValue,
@@ -710,12 +733,20 @@ fun NoteEditorScreen(
                     }
                 }
             ) { innerPadding ->
-                val hideToolbar = uiState.isPreviewMode || note.isReadOnly
+                val hideToolbar = uiState.isPreviewMode || uiState.isChecklistMode || note.isReadOnly
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .then(if (hideToolbar) Modifier.navigationBarsPadding() else Modifier)
+                        .then(
+                            if (uiState.isChecklistMode && !uiState.isPreviewMode && !note.isReadOnly) {
+                                Modifier.imePadding().navigationBarsPadding()
+                            } else if (hideToolbar) {
+                                Modifier.navigationBarsPadding()
+                            } else {
+                                Modifier
+                            }
+                        )
                         .widthIn(max = 780.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -914,6 +945,23 @@ fun NoteEditorScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 220.dp)
+                                .padding(bottom = 16.dp)
+                        )
+                    } else if (uiState.isChecklistMode) {
+                        InteractiveChecklistEditor(
+                            content = note.content,
+                            noteType = note.type,
+                            accentColor = note.color.accent,
+                            bodyTextStyle = bodyTextStyle,
+                            readOnly = note.isReadOnly,
+                            onContentChange = { updatedText ->
+                                bodyFieldValue = TextFieldValue(updatedText, TextRange(updatedText.length))
+                                onContentChange(updatedText)
+                            },
+                            onSwitchToTextMode = onToggleChecklistMode,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 260.dp)
                                 .padding(bottom = 16.dp)
                         )
                     } else {

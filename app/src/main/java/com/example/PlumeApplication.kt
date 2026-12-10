@@ -6,6 +6,7 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.SyncOrchestrator
+import com.example.widget.PlumeQuickActions
 
 class PlumeApplication : Application() {
     val database: PlumeDatabase by lazy { PlumeDatabase.create(this) }
@@ -18,5 +19,10 @@ class PlumeApplication : Application() {
     }
     val backupManager: BackupManager by lazy {
         BackupManager(this, database.noteDao())
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        PlumeQuickActions.installLauncherShortcuts(this)
     }
 }

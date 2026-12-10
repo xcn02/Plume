@@ -11,7 +11,9 @@ enum class WidgetDisplayStyle {
 data class WidgetNoteConfig(
     val targetKey: String = "",
     val style: WidgetDisplayStyle = WidgetDisplayStyle.TRANSLUCENT_PAPER,
-    val colorOverride: NoteColor? = null
+    val colorOverride: NoteColor? = null,
+    val hideCheckedItems: Boolean = false,
+    val showProgress: Boolean = true
 ) {
     val noteId: String?
         get() = if (targetKey.startsWith(PREFIX_NOTE)) targetKey.removePrefix(PREFIX_NOTE) else null
@@ -33,6 +35,8 @@ object WidgetPrefs {
     private const val KEY_TARGET = "target_"
     private const val KEY_STYLE = "style_"
     private const val KEY_COLOR = "color_"
+    private const val KEY_HIDE_CHECKED = "hide_checked_"
+    private const val KEY_SHOW_PROGRESS = "show_progress_"
 
     fun saveConfig(context: Context, appWidgetId: Int, config: WidgetNoteConfig) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
@@ -43,6 +47,8 @@ object WidgetPrefs {
             } else {
                 remove("$KEY_COLOR$appWidgetId")
             }
+            putBoolean("$KEY_HIDE_CHECKED$appWidgetId", config.hideCheckedItems)
+            putBoolean("$KEY_SHOW_PROGRESS$appWidgetId", config.showProgress)
             apply()
         }
     }
@@ -59,10 +65,14 @@ object WidgetPrefs {
             ?: defaultStyle
         val color = prefs.getString("$KEY_COLOR$appWidgetId", null)
             ?.let { runCatching { NoteColor.valueOf(it) }.getOrNull() }
+        val hideChecked = prefs.getBoolean("$KEY_HIDE_CHECKED$appWidgetId", false)
+        val showProgress = prefs.getBoolean("$KEY_SHOW_PROGRESS$appWidgetId", true)
         return WidgetNoteConfig(
             targetKey = target,
             style = style,
-            colorOverride = color
+            colorOverride = color,
+            hideCheckedItems = hideChecked,
+            showProgress = showProgress
         )
     }
 
@@ -71,6 +81,8 @@ object WidgetPrefs {
             remove("$KEY_TARGET$appWidgetId")
             remove("$KEY_STYLE$appWidgetId")
             remove("$KEY_COLOR$appWidgetId")
+            remove("$KEY_HIDE_CHECKED$appWidgetId")
+            remove("$KEY_SHOW_PROGRESS$appWidgetId")
             apply()
         }
     }

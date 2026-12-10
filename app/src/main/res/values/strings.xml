@@ -6,5 +6,14 @@
     <string name="widget_full_note_description">Affiche une note complète avec cases à cocher interactives.</string>
     <string name="widget_sticky_note_name">Plume — Post-it couleur</string>
     <string name="widget_sticky_note_description">Note pleine couleur façon pense-bête sur l\'écran d\'accueil.</string>
+    <string name="widget_checklist_name">Plume — Checklist interactive</string>
+    <string name="widget_checklist_description">Cochez vos tâches directement depuis l\'écran d\'accueil.</string>
+    <string name="quick_tile_new_note">Nouvelle note</string>
+    <string name="shortcut_new_note_short">Nouvelle note</string>
+    <string name="shortcut_new_note_long">Créer une note simple</string>
+    <string name="shortcut_new_checklist_short">Nouvelle checklist</string>
+    <string name="shortcut_new_checklist_long">Créer une checklist interactive</string>
+    <string name="shortcut_new_markdown_short">Note Markdown</string>
+    <string name="shortcut_new_markdown_long">Créer une note Markdown</string>
     <string name="google_web_client_id">647132911984-43qdug97q6844c2rtq815ej8q67e5u65.apps.googleusercontent.com</string>
 </resources>

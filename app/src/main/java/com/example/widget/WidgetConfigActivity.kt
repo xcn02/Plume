@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +26,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +64,7 @@ import com.example.PlumeApplication
 import com.example.data.local.AppUiPreferences
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteType
+import com.example.ui.components.ChecklistHelper
 import com.example.ui.theme.LocalPlumeStrings
 import com.example.ui.theme.PlumeTheme
 import com.example.ui.theme.ProvidePlumeStrings
@@ -72,7 +77,9 @@ private data class WidgetCandidate(
     val subtitle: String,
     val noteType: NoteType,
     val defaultColor: NoteColor,
-    val isExternal: Boolean
+    val isExternal: Boolean,
+    val checklistChecked: Int,
+    val checklistTotal: Int
 )
 
 class WidgetConfigActivity : ComponentActivity() {
@@ -99,6 +106,7 @@ class WidgetConfigActivity : ComponentActivity() {
             ?.className
             .orEmpty()
         val isStickyDefault = providerClassName.contains("StickyNoteWidgetReceiver")
+        val isChecklistDefault = providerClassName.contains("ChecklistWidgetReceiver")
         val existingConfig = WidgetPrefs.loadConfig(
             context = this,
             appWidgetId = appWidgetId,
@@ -118,6 +126,7 @@ class WidgetConfigActivity : ComponentActivity() {
                         app = app,
                         initialConfig = existingConfig,
                         isStickyDefault = isStickyDefault,
+                        isChecklistDefault = isChecklistDefault,
                         onConfirm = { chosenConfig ->
                             WidgetPrefs.saveConfig(this, appWidgetId, chosenConfig)
                             val resultValue = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
@@ -127,14 +136,13 @@ class WidgetConfigActivity : ComponentActivity() {
                             scope.launch {
                                 runCatching {
                                     val glanceId = mgr.getGlanceIdBy(appWidgetId)
-                                    if (isStickyDefault) {
-                                        StickyNoteWidget().update(this@WidgetConfigActivity, glanceId)
-                                    } else {
-                                        FullNoteWidget().update(this@WidgetConfigActivity, glanceId)
+                                    when {
+                                        isStickyDefault -> StickyNoteWidget().update(this@WidgetConfigActivity, glanceId)
+                                        isChecklistDefault -> ChecklistWidget().update(this@WidgetConfigActivity, glanceId)
+                                        else -> FullNoteWidget().update(this@WidgetConfigActivity, glanceId)
                                     }
-                                }.onFailure {
-                                    PlumeWidgetUpdater.refreshAll(this@WidgetConfigActivity)
                                 }
+                                PlumeWidgetUpdater.refreshAll(this@WidgetConfigActivity)
                                 finish()
                             }
                         }
@@ -151,6 +159,7 @@ private fun WidgetConfigScreen(
     app: PlumeApplication,
     initialConfig: WidgetNoteConfig,
     isStickyDefault: Boolean,
+    isChecklistDefault: Boolean,
     onConfirm: (WidgetNoteConfig) -> Unit
 ) {
     val strings = LocalPlumeStrings.current
@@ -163,6 +172,9 @@ private fun WidgetConfigScreen(
             initialConfig.colorOverride ?: if (isStickyDefault) NoteColor.TERRACOTTA else null
         )
     }
+    var hideCheckedItems by remember { mutableStateOf(initialConfig.hideCheckedItems) }
+    var showProgress by remember { mutableStateOf(initialConfig.showProgress) }
+    var onlyChecklistsFilter by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -171,31 +183,49 @@ private fun WidgetConfigScreen(
         val prefs = app.preferencesRepository.uiPreferences.first()
         val pinnedExt = app.backupManager.loadPinnedExternalFiles(prefs.pinnedExternalFiles)
 
-        val list = dbNotes.map { note ->
+        val rawList = dbNotes.map { note ->
+            val stats = ChecklistHelper.countChecklistStats(note.content)
             WidgetCandidate(
                 targetKey = WidgetNoteConfig.forDbNote(note.id),
                 title = note.title.ifBlank { strings.untitledNote },
                 subtitle = note.content.replace("\n", " ").take(80),
                 noteType = note.type,
                 defaultColor = note.color,
-                isExternal = false
+                isExternal = false,
+                checklistChecked = stats.checked,
+                checklistTotal = stats.total
             )
         } + pinnedExt.map { ext ->
+            val stats = ChecklistHelper.countChecklistStats(ext.content)
             WidgetCandidate(
                 targetKey = WidgetNoteConfig.forExternalUri(ext.uriString),
                 title = ext.displayName,
                 subtitle = ext.content.replace("\n", " ").take(80),
                 noteType = ext.noteType,
                 defaultColor = NoteColor.MIST_BLUE,
-                isExternal = true
+                isExternal = true,
+                checklistChecked = stats.checked,
+                checklistTotal = stats.total
             )
         }
+        val list = if (isChecklistDefault) {
+            rawList.sortedByDescending { it.checklistTotal > 0 }
+        } else {
+            rawList
+        }
         candidates = list
+        if (isChecklistDefault && list.any { it.checklistTotal > 0 }) {
+            onlyChecklistsFilter = true
+        }
         if (selectedKey.isBlank() || list.none { it.targetKey == selectedKey }) {
             selectedKey = list.firstOrNull()?.targetKey.orEmpty()
         }
     }
 
+    val visibleCandidates = remember(candidates, onlyChecklistsFilter) {
+        if (onlyChecklistsFilter) candidates.filter { it.checklistTotal > 0 } else candidates
+    }
+    val hasAnyChecklist = remember(candidates) { candidates.any { it.checklistTotal > 0 } }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Scaffold(
@@ -212,6 +242,7 @@ private fun WidgetConfigScreen(
                 ) {
                     Button(
                         enabled = !saving && selectedKey.isNotBlank(),
+                        modifier = Modifier.testTag("widget_config_confirm_button"),
                         onClick = {
                             saving = true
                             scope.launch {
@@ -219,7 +250,9 @@ private fun WidgetConfigScreen(
                                     WidgetNoteConfig(
                                         targetKey = selectedKey,
                                         style = selectedStyle,
-                                        colorOverride = selectedColor
+                                        colorOverride = selectedColor,
+                                        hideCheckedItems = hideCheckedItems,
+                                        showProgress = showProgress
                                     )
                                 )
                             }
@@ -245,16 +278,21 @@ private fun WidgetConfigScreen(
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 FilterChip(
                     selected = selectedStyle == WidgetDisplayStyle.TRANSLUCENT_PAPER,
                     onClick = { selectedStyle = WidgetDisplayStyle.TRANSLUCENT_PAPER },
-                    label = { Text(strings.widgetStylePaper) }
+                    label = { Text(strings.widgetStylePaper) },
+                    modifier = Modifier.testTag("widget_style_paper_chip")
                 )
                 FilterChip(
                     selected = selectedStyle == WidgetDisplayStyle.FULL_COLOR,
                     onClick = { selectedStyle = WidgetDisplayStyle.FULL_COLOR },
-                    label = { Text(strings.widgetStyleColor) }
+                    label = { Text(strings.widgetStyleColor) },
+                    modifier = Modifier.testTag("widget_style_color_chip")
                 )
             }
 
@@ -265,7 +303,7 @@ private fun WidgetConfigScreen(
                         val chosen = selectedColor == color
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .background(color.accent)
                                 .border(
@@ -279,15 +317,57 @@ private fun WidgetConfigScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = strings.widgetConfigPickNote,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                FilterChip(
+                    selected = showProgress,
+                    onClick = { showProgress = !showProgress },
+                    label = { Text(strings.widgetShowProgressLabel) },
+                    modifier = Modifier.testTag("widget_show_progress_chip")
+                )
+                FilterChip(
+                    selected = hideCheckedItems,
+                    onClick = { hideCheckedItems = !hideCheckedItems },
+                    label = { Text(strings.widgetHideCheckedLabel) },
+                    modifier = Modifier.testTag("widget_hide_checked_chip")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.widgetConfigPickNote,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (hasAnyChecklist) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !onlyChecklistsFilter,
+                            onClick = { onlyChecklistsFilter = false },
+                            label = { Text(strings.widgetConfigFilterAll) },
+                            modifier = Modifier.testTag("widget_filter_all_chip")
+                        )
+                        FilterChip(
+                            selected = onlyChecklistsFilter,
+                            onClick = { onlyChecklistsFilter = true },
+                            label = { Text(strings.widgetConfigFilterChecklists) },
+                            modifier = Modifier.testTag("widget_filter_checklists_chip")
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (candidates.isEmpty()) {
+            if (visibleCandidates.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -304,7 +384,7 @@ private fun WidgetConfigScreen(
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(candidates, key = { it.targetKey }) { item ->
+                    items(visibleCandidates, key = { it.targetKey }) { item ->
                         val selected = selectedKey == item.targetKey
                         Surface(
                             onClick = { selectedKey = item.targetKey },
@@ -334,15 +414,42 @@ private fun WidgetConfigScreen(
                                         tint = MaterialTheme.colorScheme.primary
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
+                                } else if (item.checklistTotal > 0) {
+                                    Icon(
+                                        Icons.Outlined.CheckBox,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (item.checklistTotal > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = "${item.checklistChecked}/${item.checklistTotal}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (item.subtitle.isNotBlank()) {
                                         Text(
                                             text = item.subtitle,

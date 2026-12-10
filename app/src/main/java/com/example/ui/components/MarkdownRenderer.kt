@@ -527,7 +527,7 @@ private fun buildInlineMarkdown(
     baseFontSizeSp: Float
 ): AnnotatedString {
     val tokenRegex = Regex(
-        """(<span style="color:(#[0-9A-Fa-f]{6})">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6})">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
+        """(<span style="color:(#[0-9A-Fa-f]{6})">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6})">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
     )
     return buildAnnotatedString {
         var lastIndex = 0
@@ -545,10 +545,11 @@ private fun buildInlineMarkdown(
             val linkText = match.groups[9]?.value
             val linkUrl = match.groups[10]?.value
             val inlineCode = match.groups[11]?.value
-            val bold = match.groups[12]?.value
-            val highlight = match.groups[13]?.value
-            val strike = match.groups[14]?.value
-            val italic = match.groups[15]?.value
+            val boldItalic = match.groups[12]?.value
+            val bold = match.groups[13]?.value
+            val highlight = match.groups[14]?.value
+            val strike = match.groups[15]?.value
+            val italic = match.groups[16]?.value
 
             when {
                 colorHex != null && colorBody != null -> {
@@ -594,6 +595,11 @@ private fun buildInlineMarkdown(
                         )
                     )
                     append(" $inlineCode ")
+                    pop()
+                }
+                boldItalic != null -> {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                    append(boldItalic)
                     pop()
                 }
                 bold != null -> {

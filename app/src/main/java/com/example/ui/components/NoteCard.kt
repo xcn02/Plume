@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Note
@@ -53,6 +56,7 @@ fun NoteCard(
     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardColor = note.color.containerColor(isDarkSurface)
     val accentColor = note.color.accent
+    val checklistStats = ChecklistHelper.countChecklistStats(note.content)
 
     Card(
         onClick = onClick,
@@ -82,6 +86,23 @@ fun NoteCard(
                         fontWeight = FontWeight.Bold,
                         color = accentColor
                     )
+                }
+
+                if (checklistStats.total > 0) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "${checklistStats.checked}/${checklistStats.total}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor
+                        )
+                    }
                 }
 
                 if (note.isVaulted) {
@@ -135,7 +156,35 @@ fun NoteCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            if (note.content.isNotBlank()) {
+            if (checklistStats.total > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    checklistStats.previewItems.forEach { item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (item.checked) Icons.Filled.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                contentDescription = null,
+                                tint = if (item.checked) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = item.text.ifBlank { "…" },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = if (item.checked) 0.65f else 1f
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else if (note.content.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = note.content.trim(),

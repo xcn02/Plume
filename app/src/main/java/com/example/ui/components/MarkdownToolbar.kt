@@ -366,6 +366,9 @@ fun MarkdownToolbar(
                     onClick = onSmartPaste
                 )
                 if (noteType == NoteType.SIMPLE) {
+                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "simple_btn_checkbox") {
+                        onValueChange(insertLinePrefix(value, "☐ "))
+                    }
                     ToolbarIconButton(
                         icon = Icons.Default.FormatBold,
                         description = "Gras",
@@ -429,9 +432,6 @@ fun MarkdownToolbar(
                         tag = "simple_btn_clear",
                         onClick = onClearSimpleFormatting
                     )
-                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "simple_btn_checkbox") {
-                        onValueChange(insertLinePrefix(value, "☐ "))
-                    }
                     ToolbarIconButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Liste", "simple_btn_list") {
                         onValueChange(insertLinePrefix(value, "• "))
                     }
@@ -452,6 +452,9 @@ fun MarkdownToolbar(
                         onValueChange(insertSnippet(value, stamp))
                     }
                 } else {
+                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "md_btn_checkbox") {
+                        onValueChange(insertLinePrefix(value, "- [ ] "))
+                    }
                     ToolbarIconButton(Icons.Default.FormatBold, "Gras", "md_btn_bold") {
                         onValueChange(wrapSelection(value, "**", "**", "texte"))
                     }
@@ -500,9 +503,6 @@ fun MarkdownToolbar(
                     }
                     ToolbarIconButton(Icons.Default.FormatStrikethrough, "Barré", "md_btn_strike") {
                         onValueChange(wrapSelection(value, "~~", "~~", "texte"))
-                    }
-                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "md_btn_checkbox") {
-                        onValueChange(insertLinePrefix(value, "- [ ] "))
                     }
                     ToolbarIconButton(Icons.AutoMirrored.Filled.FormatListBulleted, "Liste", "md_btn_list") {
                         onValueChange(insertLinePrefix(value, "- "))

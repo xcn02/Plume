@@ -275,4 +275,137 @@ class PlumeUnitTest {
             prefs.clearWorkspaceFolder()
         }
     }
+
+    @Test
+    fun `checklist helper parses toggles inserts and auto continues on enter`() {
+        val initial = "Acheter du pain\nLait\nCafé"
+        val converted = com.example.ui.components.ChecklistHelper.ensureChecklistContent(initial, NoteType.MARKDOWN)
+        assertEquals("- [ ] Acheter du pain\n- [ ] Lait\n- [ ] Café", converted)
+
+        val toggled = com.example.ui.components.ChecklistHelper.toggleItemAtLine(converted, 1)
+        assertEquals("- [ ] Acheter du pain\n- [x] Lait\n- [ ] Café", toggled)
+
+        val stats = com.example.ui.components.ChecklistHelper.countChecklistStats(toggled)
+        assertEquals(1, stats.checked)
+        assertEquals(3, stats.total)
+
+        val (added, idx) = com.example.ui.components.ChecklistHelper.insertItemAfterLine(toggled, 0, NoteType.MARKDOWN)
+        assertEquals(1, idx)
+        assertEquals("- [ ] Acheter du pain\n- [ ] \n- [x] Lait\n- [ ] Café", added)
+
+        val cleaned = com.example.ui.components.ChecklistHelper.deleteChecked(toggled)
+        assertEquals("- [ ] Acheter du pain\n- [ ] Café", cleaned)
+
+        val unchecked = com.example.ui.components.ChecklistHelper.uncheckAll(toggled)
+        assertEquals(converted, unchecked)
+
+        // Enter after "- [ ] Pain" auto-inserts "- [ ] "
+        val oldVal = androidx.compose.ui.text.input.TextFieldValue(
+            "- [ ] Pain",
+            androidx.compose.ui.text.TextRange(10)
+        )
+        val afterEnter = androidx.compose.ui.text.input.TextFieldValue(
+            "- [ ] Pain\n",
+            androidx.compose.ui.text.TextRange(11)
+        )
+        val continued = com.example.ui.components.ChecklistHelper.applyListAutoContinuation(oldVal, afterEnter)
+        assertNotNull(continued)
+        assertEquals("- [ ] Pain\n- [ ] ", continued!!.text)
+
+        // Enter on empty "- [ ] " clears the empty prefix
+        val emptyPrefixVal = androidx.compose.ui.text.input.TextFieldValue(
+            "- [ ] Pain\n- [ ] ",
+            androidx.compose.ui.text.TextRange(17)
+        )
+        val emptyPrefixEnter = androidx.compose.ui.text.input.TextFieldValue(
+            "- [ ] Pain\n- [ ] \n",
+            androidx.compose.ui.text.TextRange(18)
+        )
+        val exited = com.example.ui.components.ChecklistHelper.applyListAutoContinuation(emptyPrefixVal, emptyPrefixEnter)
+        assertNotNull(exited)
+        assertEquals("- [ ] Pain\n", exited!!.text)
+    }
+
+    @Test
+    fun `widget checklist parser preserves line indices and filters checked items`() {
+        val mixedContent = """
+            Courses semaine
+            - [ ] Pain
+            - [x] Lait
+            - [ ] Café
+            Note : prendre du beurre
+        """.trimIndent()
+
+        val allParsed = com.example.widget.WidgetChecklistParser.parse(
+            content = mixedContent,
+            isMarkdown = true,
+            hideCheckedItems = false
+        )
+        assertEquals(1, allParsed.checkedCount)
+        assertEquals(3, allParsed.totalCount)
+        assertEquals(5, allParsed.rows.size)
+        val milkRow = allParsed.rows[2] as com.example.widget.WidgetDisplayLine.Checklist
+        assertEquals(2, milkRow.lineIndex)
+        assertEquals(true, milkRow.checked)
+        assertEquals("Lait", milkRow.text)
+
+        val filtered = com.example.widget.WidgetChecklistParser.parse(
+            content = mixedContent,
+            isMarkdown = true,
+            hideCheckedItems = true
+        )
+        assertEquals(1, filtered.checkedCount)
+        assertEquals(3, filtered.totalCount)
+        assertEquals(4, filtered.rows.size)
+        val coffeeRow = filtered.rows[2] as com.example.widget.WidgetDisplayLine.Checklist
+        assertEquals(3, coffeeRow.lineIndex)
+        assertEquals(false, coffeeRow.checked)
+        assertEquals("Café", coffeeRow.text)
+    }
+
+    @Test
+    fun `widget prefs persist hideCheckedItems and showProgress flags`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+        val widgetId = 54321
+        val config = com.example.widget.WidgetNoteConfig(
+            targetKey = com.example.widget.WidgetNoteConfig.forDbNote("checklist-1"),
+            style = com.example.widget.WidgetDisplayStyle.TRANSLUCENT_PAPER,
+            colorOverride = null,
+            hideCheckedItems = true,
+            showProgress = false
+        )
+        com.example.widget.WidgetPrefs.saveConfig(app, widgetId, config)
+
+        val loaded = com.example.widget.WidgetPrefs.loadConfig(
+            app,
+            widgetId,
+            com.example.widget.WidgetDisplayStyle.TRANSLUCENT_PAPER
+        )
+        assertEquals(true, loaded.hideCheckedItems)
+        assertEquals(false, loaded.showProgress)
+
+        com.example.widget.WidgetPrefs.deleteConfig(app, widgetId)
+    }
+
+    @Test
+    fun `quick launch intents set expected widget action extras`() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+        val checklistIntent = com.example.widget.PlumeQuickActions.buildQuickLaunchIntent(
+            app,
+            com.example.widget.PlumeWidgetKeys.ACTION_NEW_CHECKLIST
+        )
+        assertEquals(
+            com.example.widget.PlumeWidgetKeys.ACTION_NEW_CHECKLIST,
+            checklistIntent.getStringExtra(com.example.widget.PlumeWidgetKeys.EXTRA_ACTION.name)
+        )
+
+        val simpleIntent = com.example.widget.PlumeQuickActions.buildQuickLaunchIntent(
+            app,
+            com.example.widget.PlumeWidgetKeys.ACTION_NEW_SIMPLE
+        )
+        assertEquals(
+            com.example.widget.PlumeWidgetKeys.ACTION_NEW_SIMPLE,
+            simpleIntent.getStringExtra(com.example.widget.PlumeWidgetKeys.EXTRA_ACTION.name)
+        )
+    }
 }

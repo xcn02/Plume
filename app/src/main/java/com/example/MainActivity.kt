@@ -59,7 +59,9 @@ data class EditorRoute(
     val noteId: String? = null,
     val initialType: String = NoteType.SIMPLE.name,
     val initialVaulted: Boolean = false,
-    val externalUri: String? = null
+    val externalUri: String? = null,
+    val initialChecklist: Boolean = false,
+    val requestNonce: Long = 0L
 )
 
 class MainActivity : FragmentActivity() {
@@ -156,24 +158,45 @@ private fun PlumeRootNavigation(
         val action = intent.getStringExtra(PlumeWidgetKeys.EXTRA_ACTION.name)
         val noteId = intent.getStringExtra(PlumeWidgetKeys.EXTRA_NOTE_ID.name)
         var handled = false
+        val nonce = System.currentTimeMillis()
         when (action) {
             PlumeWidgetKeys.ACTION_OPEN_NOTE -> if (!noteId.isNullOrBlank()) {
-                navController.navigate(EditorRoute(noteId = noteId))
+                navController.popBackStack(NotesRoute, inclusive = false)
+                navController.navigate(EditorRoute(noteId = noteId, requestNonce = nonce))
                 handled = true
             }
             PlumeWidgetKeys.ACTION_OPEN_EXTERNAL -> {
                 val extUri = intent.getStringExtra(PlumeWidgetKeys.EXTRA_EXTERNAL_URI.name)
                 if (!extUri.isNullOrBlank()) {
-                    navController.navigate(EditorRoute(externalUri = extUri))
+                    navController.popBackStack(NotesRoute, inclusive = false)
+                    navController.navigate(EditorRoute(externalUri = extUri, requestNonce = nonce))
                     handled = true
                 }
             }
             PlumeWidgetKeys.ACTION_NEW_SIMPLE -> {
-                navController.navigate(EditorRoute(noteId = null, initialType = NoteType.SIMPLE.name))
+                navController.popBackStack(NotesRoute, inclusive = false)
+                navController.navigate(
+                    EditorRoute(noteId = null, initialType = NoteType.SIMPLE.name, requestNonce = nonce)
+                )
                 handled = true
             }
             PlumeWidgetKeys.ACTION_NEW_MARKDOWN -> {
-                navController.navigate(EditorRoute(noteId = null, initialType = NoteType.MARKDOWN.name))
+                navController.popBackStack(NotesRoute, inclusive = false)
+                navController.navigate(
+                    EditorRoute(noteId = null, initialType = NoteType.MARKDOWN.name, requestNonce = nonce)
+                )
+                handled = true
+            }
+            PlumeWidgetKeys.ACTION_NEW_CHECKLIST -> {
+                navController.popBackStack(NotesRoute, inclusive = false)
+                navController.navigate(
+                    EditorRoute(
+                        noteId = null,
+                        initialType = NoteType.MARKDOWN.name,
+                        initialChecklist = true,
+                        requestNonce = nonce
+                    )
+                )
                 handled = true
             }
         }
@@ -255,6 +278,16 @@ private fun PlumeRootNavigation(
                                 onCreateNote = { type ->
                                     navController.navigate(
                                         EditorRoute(noteId = null, initialType = type.name, initialVaulted = false)
+                                    )
+                                },
+                                onCreateChecklist = {
+                                    navController.navigate(
+                                        EditorRoute(
+                                            noteId = null,
+                                            initialType = NoteType.MARKDOWN.name,
+                                            initialVaulted = false,
+                                            initialChecklist = true
+                                        )
                                     )
                                 },
                                 onTogglePin = notesVm::togglePin,
@@ -394,7 +427,12 @@ private fun PlumeRootNavigation(
                                 } else {
                                     val type = runCatching { NoteType.valueOf(route.initialType) }
                                         .getOrDefault(NoteType.SIMPLE)
-                                    editorVm.loadNote(route.noteId, type, route.initialVaulted)
+                                    editorVm.loadNote(
+                                        noteId = route.noteId,
+                                        initialType = type,
+                                        initialVaulted = route.initialVaulted,
+                                        initialChecklist = route.initialChecklist
+                                    )
                                 }
                             }
                             val editorState by editorVm.uiState.collectAsStateWithLifecycle()
@@ -423,6 +461,7 @@ private fun PlumeRootNavigation(
                                 onToggleReadOnly = editorVm::toggleReadOnly,
                                 onTogglePin = editorVm::togglePin,
                                 onTogglePreview = editorVm::togglePreviewMode,
+                                onToggleChecklistMode = editorVm::toggleChecklistMode,
                                 onToggleCheckbox = editorVm::toggleCheckboxAtLine,
                                 onAddTag = editorVm::addTag,
                                 onRemoveTag = editorVm::removeTag,
