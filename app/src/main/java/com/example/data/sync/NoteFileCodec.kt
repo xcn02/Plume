@@ -28,7 +28,8 @@ data class PlumeIndexEntry(
     val fontSizeOverride: String? = null,
     val isReadOnly: Boolean = false,
     val formattedMarkdownHash: String? = null,
-    val formattedMarkdownPlainText: String? = null
+    val formattedMarkdownPlainText: String? = null,
+    val attachmentsJson: String = ""
 )
 
 @Serializable
@@ -51,7 +52,8 @@ data class EncryptedVaultNotePayload(
     val encryptedFormattingJson: String = "",
     val fontStyleOverride: String? = null,
     val fontSizeOverride: String? = null,
-    val isReadOnly: Boolean = false
+    val isReadOnly: Boolean = false,
+    val encryptedAttachmentsJson: String = ""
 )
 
 object NoteFileCodec {
@@ -114,7 +116,8 @@ object NoteFileCodec {
                 fontSizeOverride = payload.fontSizeOverride?.let {
                     runCatching { EditorFontSize.valueOf(it) }.getOrNull()
                 },
-                isReadOnly = payload.isReadOnly
+                isReadOnly = payload.isReadOnly,
+                attachmentsJson = payload.encryptedAttachmentsJson
             )
         }
 
@@ -152,7 +155,8 @@ object NoteFileCodec {
             fontSizeOverride = indexEntry?.fontSizeOverride?.let {
                 runCatching { EditorFontSize.valueOf(it) }.getOrNull()
             },
-            isReadOnly = indexEntry?.isReadOnly ?: false
+            isReadOnly = indexEntry?.isReadOnly ?: false,
+            attachmentsJson = indexEntry?.attachmentsJson.orEmpty()
         )
     }
 
@@ -172,7 +176,8 @@ object NoteFileCodec {
             encryptedFormattingJson = note.formattingJson,
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
-            isReadOnly = note.isReadOnly
+            isReadOnly = note.isReadOnly,
+            encryptedAttachmentsJson = note.attachmentsJson
         )
         return json.encodeToString(payload)
     }
@@ -199,7 +204,8 @@ object NoteFileCodec {
             formattingJson = if (note.isVaulted) "" else note.formattingJson,
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
-            isReadOnly = note.isReadOnly
+            isReadOnly = note.isReadOnly,
+            attachmentsJson = if (note.isVaulted) "" else note.attachmentsJson
         )
 
     fun decodeIndex(rawJson: String): Map<String, PlumeIndexEntry> {

@@ -48,11 +48,13 @@ class BackupManager(
         runCatching {
             val notes = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
             val indexJson = NoteFileCodec.encodeIndex(notes)
+            val writtenZipEntries = mutableSetOf<String>()
             context.contentResolver.openOutputStream(destUri)?.use { out ->
                 ZipOutputStream(out).use { zip ->
                     zip.putNextEntry(ZipEntry(NoteFileCodec.INDEX_FILENAME))
                     zip.write(indexJson.toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
+                    writtenZipEntries += NoteFileCodec.INDEX_FILENAME
 
                     for (note in notes) {
                         val content = if (note.isVaulted) {
@@ -61,9 +63,11 @@ class BackupManager(
                             NoteFileCodec.serializePublicNoteContent(note)
                         }
                         val name = note.remoteFilename.ifBlank { "${note.id}.${note.type.extension}" }
-                        zip.putNextEntry(ZipEntry(name))
-                        zip.write(content.toByteArray(Charsets.UTF_8))
-                        zip.closeEntry()
+                        if (writtenZipEntries.add(name)) {
+                            zip.putNextEntry(ZipEntry(name))
+                            zip.write(content.toByteArray(Charsets.UTF_8))
+                            zip.closeEntry()
+                        }
                     }
                 }
             } ?: throw IllegalStateException("Impossible d'écrire l'archive ZIP")
@@ -73,7 +77,7 @@ class BackupManager(
 
     suspend fun importFromZip(sourceUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val entries = mutableMapOf<String, String>()
+            val noteEntries = mutableMapOf<String, String>()
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 ZipInputStream(input).use { zip ->
                     var entry = zip.nextEntry
@@ -81,7 +85,7 @@ class BackupManager(
                         if (!entry.isDirectory) {
                             val name = entry.name.substringAfterLast('/')
                             val text = zip.readBytes().toString(Charsets.UTF_8)
-                            entries[name] = text
+                            noteEntries[name] = text
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry
@@ -89,13 +93,13 @@ class BackupManager(
                 }
             } ?: throw IllegalStateException("Impossible de lire l'archive ZIP")
 
-            val indexMap = entries[NoteFileCodec.INDEX_FILENAME]
+            val indexMap = noteEntries[NoteFileCodec.INDEX_FILENAME]
                 ?.let { NoteFileCodec.decodeIndex(it) }
                 ?: emptyMap()
 
             var imported = 0
             val now = System.currentTimeMillis()
-            for ((filename, text) in entries) {
+            for ((filename, text) in noteEntries) {
                 if (filename == NoteFileCodec.INDEX_FILENAME) continue
                 if (!isSupportedNoteFilename(filename)) continue
                 val parsed = NoteFileCodec.parseImportedNote(
@@ -139,7 +143,10 @@ class BackupManager(
     suspend fun createSharePdfIntent(note: Note): Intent =
         createShareExportIntent(note, NoteExportFormat.PDF)
 
-    suspend fun createShareExportIntent(note: Note, format: NoteExportFormat): Intent = withContext(Dispatchers.IO) {
+    suspend fun createShareExportIntent(
+        note: Note,
+        format: NoteExportFormat
+    ): Intent = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val filename = NoteExportFormatter.buildExportFilename(note, format)
         val outFile = File(exportDir, filename)
@@ -199,7 +206,10 @@ class BackupManager(
         }
     }
 
-    private fun writeNotePdfToStream(note: Note, outputStream: OutputStream) {
+    private fun writeNotePdfToStream(
+        note: Note,
+        outputStream: OutputStream
+    ) {
         val pageWidth = 595
         val pageHeight = 842
         val margin = 44f
@@ -436,38 +446,41 @@ class BackupManager(
     }
 
     suspend fun listWorkspaceFolderFiles(folderUri: Uri): List<ExternalWorkspaceFile> = withContext(Dispatchers.IO) {
-        val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext emptyList()
-        if (!tree.exists() || !tree.isDirectory) return@withContext emptyList()
-        tree.listFiles()
-            .asSequence()
-            .filter { it.isFile }
-            .mapNotNull { doc ->
-                val name = doc.name ?: return@mapNotNull null
-                if (!isPlainTextOrMarkdownFilename(name)) return@mapNotNull null
-                val content = runCatching {
-                    context.contentResolver.openInputStream(doc.uri)
-                        ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }
-                }.getOrNull() ?: ""
-                ExternalWorkspaceFile(
-                    uriString = doc.uri.toString(),
-                    displayName = name,
-                    title = name.substringBeforeLast('.').ifBlank { name },
-                    noteType = inferNoteTypeForFile(name, doc.type.orEmpty()),
-                    content = content,
-                    lastModified = doc.lastModified(),
-                    isFromFolder = true
-                )
-            }
-            .sortedByDescending { it.lastModified }
-            .toList()
+        runCatching {
+            val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return@runCatching emptyList()
+            if (!tree.exists() || !tree.isDirectory) return@runCatching emptyList()
+            tree.listFiles()
+                .asSequence()
+                .filter { it.isFile }
+                .mapNotNull { doc ->
+                    val name = doc.name ?: return@mapNotNull null
+                    if (!isPlainTextOrMarkdownFilename(name)) return@mapNotNull null
+                    val content = runCatching {
+                        context.contentResolver.openInputStream(doc.uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                    }.getOrNull() ?: ""
+                    ExternalWorkspaceFile(
+                        uriString = doc.uri.toString(),
+                        displayName = name,
+                        title = name.substringBeforeLast('.').ifBlank { name },
+                        noteType = inferNoteTypeForFile(name, doc.type.orEmpty()),
+                        content = content,
+                        lastModified = doc.lastModified(),
+                        isFromFolder = true
+                    )
+                }
+                .sortedByDescending { it.lastModified }
+                .toList()
+        }.getOrDefault(emptyList())
     }
 
     suspend fun loadPinnedExternalFiles(pinned: List<PinnedExternalFile>): List<ExternalWorkspaceFile> =
         withContext(Dispatchers.IO) {
             pinned.mapNotNull { item ->
                 val uri = Uri.parse(item.uriString)
-                val name = resolveDisplayName(uri)?.takeIf { it.isNotBlank() } ?: item.displayName
+                val name = runCatching { resolveDisplayName(uri) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: item.displayName
                 val content = runCatching {
                     context.contentResolver.openInputStream(uri)
                         ?.bufferedReader(Charsets.UTF_8)
@@ -512,19 +525,23 @@ class BackupManager(
     }
 
     fun resolveFolderDisplayName(folderUri: Uri): String {
-        return DocumentFile.fromTreeUri(context, folderUri)?.name?.takeIf { it.isNotBlank() }
+        return runCatching { DocumentFile.fromTreeUri(context, folderUri)?.name }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
             ?: folderUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
             ?: "MarkText"
     }
 
     private fun resolveDisplayName(uri: Uri): String? {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) return cursor.getString(idx)
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx)
+                    }
                 }
-            }
+        }
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 

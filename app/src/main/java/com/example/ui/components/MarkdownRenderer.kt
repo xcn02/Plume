@@ -64,7 +64,8 @@ fun MarkdownRenderer(
     modifier: Modifier = Modifier,
     richSpans: List<RichSpan> = emptyList(),
     baseFontSizeSp: Float = 16f,
-    isDark: Boolean = false
+    isDark: Boolean = false,
+    searchQuery: String = ""
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val uriHandler = LocalUriHandler.current
@@ -122,7 +123,7 @@ fun MarkdownRenderer(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = buildRichSimpleAnnotated(itemText, itemSpans, baseFontSizeSp, isDark, primaryColor),
+                                text = buildRichSimpleAnnotated(itemText, itemSpans, baseFontSizeSp, isDark, primaryColor, searchQuery),
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     fontSize = baseFontSizeSp.sp,
                                     color = if (checked) MaterialTheme.colorScheme.onSurfaceVariant else bodyColor,
@@ -133,7 +134,7 @@ fun MarkdownRenderer(
                     }
                     else -> {
                         Text(
-                            text = buildRichSimpleAnnotated(line, lineSpans, baseFontSizeSp, isDark, primaryColor),
+                            text = buildRichSimpleAnnotated(line, lineSpans, baseFontSizeSp, isDark, primaryColor, searchQuery),
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = baseFontSizeSp.sp,
                                 lineHeight = (baseFontSizeSp + 8f).sp,
@@ -168,6 +169,7 @@ fun MarkdownRenderer(
                         highlightBg = highlightBg,
                         isDark = isDark,
                         baseFontSizeSp = style.fontSize.value.takeIf { it > 0f } ?: baseFontSizeSp,
+                        searchQuery = searchQuery,
                         onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                     )
                 }
@@ -187,7 +189,7 @@ fun MarkdownRenderer(
                             .padding(12.dp)
                     ) {
                         Text(
-                            text = block.code,
+                            text = highlightSearchInPlainText(block.code, searchQuery, isDark),
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -258,6 +260,7 @@ fun MarkdownRenderer(
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
+                            searchQuery = searchQuery,
                             onOpenUrl = { runCatching { uriHandler.openUri(it) } },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
@@ -292,6 +295,7 @@ fun MarkdownRenderer(
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
+                            searchQuery = searchQuery,
                             onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                         )
                     }
@@ -322,6 +326,7 @@ fun MarkdownRenderer(
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
+                            searchQuery = searchQuery,
                             onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                         )
                     }
@@ -352,6 +357,7 @@ fun MarkdownRenderer(
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
+                            searchQuery = searchQuery,
                             onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                         )
                     }
@@ -378,6 +384,7 @@ fun MarkdownRenderer(
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
+                            searchQuery = searchQuery,
                             onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                         )
                     }
@@ -387,12 +394,30 @@ fun MarkdownRenderer(
     }
 }
 
+private fun highlightSearchInPlainText(
+    text: String,
+    searchQuery: String,
+    isDark: Boolean
+): AnnotatedString = buildAnnotatedString {
+    append(text)
+    val matchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFD54F)
+    val matchFg = if (isDark) Color.White else Color(0xFF1E1D1B)
+    InNoteSearchHelper.findMatches(text, searchQuery).forEach { range ->
+        addStyle(
+            SpanStyle(background = matchBg, color = matchFg, fontWeight = FontWeight.SemiBold),
+            range.first,
+            range.last + 1
+        )
+    }
+}
+
 private fun buildRichSimpleAnnotated(
     line: String,
     spans: List<RichSpan>,
     baseFontSizeSp: Float,
     isDark: Boolean,
-    linkColor: Color
+    linkColor: Color,
+    searchQuery: String = ""
 ): AnnotatedString = buildAnnotatedString {
     append(line)
     Regex("https?://\\S+").findAll(line).forEach { m ->
@@ -425,6 +450,15 @@ private fun buildRichSimpleAnnotated(
             )
         }
     }
+    val matchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFD54F)
+    val matchFg = if (isDark) Color.White else Color(0xFF1E1D1B)
+    InNoteSearchHelper.findMatches(line, searchQuery).forEach { range ->
+        addStyle(
+            SpanStyle(background = matchBg, color = matchFg, fontWeight = FontWeight.SemiBold),
+            range.first,
+            range.last + 1
+        )
+    }
 }
 
 @Suppress("DEPRECATION")
@@ -437,11 +471,12 @@ private fun InlineMarkdownText(
     highlightBg: Color,
     isDark: Boolean,
     baseFontSizeSp: Float,
+    searchQuery: String = "",
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp) {
-        buildInlineMarkdown(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp)
+    val annotated = remember(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery) {
+        buildInlineMarkdown(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery)
     }
     ClickableText(
         text = annotated,
@@ -524,7 +559,8 @@ private fun buildInlineMarkdown(
     codeBg: Color,
     highlightBg: Color,
     isDark: Boolean,
-    baseFontSizeSp: Float
+    baseFontSizeSp: Float,
+    searchQuery: String = ""
 ): AnnotatedString {
     val tokenRegex = Regex(
         """(<span style="color:(#[0-9A-Fa-f]{6})">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6})">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
@@ -627,6 +663,19 @@ private fun buildInlineMarkdown(
         }
         if (lastIndex < text.length) {
             append(text.substring(lastIndex))
+        }
+
+        if (searchQuery.isNotBlank()) {
+            val rendered = toAnnotatedString().text
+            val matchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFD54F)
+            val matchFg = if (isDark) Color.White else Color(0xFF1E1D1B)
+            InNoteSearchHelper.findMatches(rendered, searchQuery).forEach { range ->
+                addStyle(
+                    SpanStyle(background = matchBg, color = matchFg, fontWeight = FontWeight.SemiBold),
+                    range.first,
+                    range.last + 1
+                )
+            }
         }
     }
 }

@@ -408,4 +408,149 @@ class PlumeUnitTest {
             simpleIntent.getStringExtra(com.example.widget.PlumeWidgetKeys.EXTRA_ACTION.name)
         )
     }
+
+    @Test
+    fun `custom color labels and custom templates persist and reset cleanly`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val prefs = app.preferencesRepository
+
+            prefs.setCustomColorLabel(NoteColor.SAGE, "Personnel")
+            prefs.setCustomColorLabel(NoteColor.TERRACOTTA, "Urgent")
+            var ui = prefs.uiPreferences.first()
+            assertEquals("Personnel", ui.colorLabel(NoteColor.SAGE))
+            assertEquals("Urgent", ui.colorLabel(NoteColor.TERRACOTTA))
+            assertEquals(NoteColor.PAPER.labelFr, ui.colorLabel(NoteColor.PAPER))
+
+            prefs.resetCustomColorLabels()
+            ui = prefs.uiPreferences.first()
+            assertEquals(true, ui.customColorLabels.isEmpty())
+            assertEquals(NoteColor.SAGE.labelFr, ui.colorLabel(NoteColor.SAGE))
+
+            val tpl = com.example.data.model.NoteTemplate(
+                id = "custom_test_1",
+                name = "Fiche test",
+                description = "Description",
+                titlePattern = "Test {{date}}",
+                content = "Contenu {{time}}",
+                type = NoteType.MARKDOWN,
+                color = NoteColor.MIST_BLUE,
+                tags = listOf("test"),
+                isBuiltIn = false
+            )
+            prefs.saveCustomTemplate(tpl)
+            ui = prefs.uiPreferences.first()
+            assertEquals(true, ui.customTemplates.any { it.id == "custom_test_1" && it.name == "Fiche test" })
+
+            prefs.saveCustomTemplate(tpl.copy(name = "Fiche modifiée"))
+            ui = prefs.uiPreferences.first()
+            assertEquals(1, ui.customTemplates.count { it.id == "custom_test_1" })
+            assertEquals("Fiche modifiée", ui.customTemplates.first { it.id == "custom_test_1" }.name)
+
+            prefs.deleteCustomTemplate("custom_test_1")
+            ui = prefs.uiPreferences.first()
+            assertEquals(false, ui.customTemplates.any { it.id == "custom_test_1" })
+        }
+    }
+
+    @Test
+    fun `built-in templates provide localized sets and resolve date time placeholders`() {
+        val frList = com.example.data.model.BuiltInTemplates.listForLanguage(com.example.data.model.AppLanguage.FR)
+        val enList = com.example.data.model.BuiltInTemplates.listForLanguage(com.example.data.model.AppLanguage.EN)
+        assertEquals(8, frList.size)
+        assertEquals(8, enList.size)
+
+        val meeting = com.example.data.model.BuiltInTemplates.findById(
+            "builtin_meeting",
+            com.example.data.model.AppLanguage.FR,
+            emptyList()
+        )
+        assertNotNull(meeting)
+        val resolved = com.example.data.model.BuiltInTemplates.resolvePlaceholders(
+            "Réunion {{date}} à {{time}}",
+            1700000000000L,
+            com.example.data.model.AppLanguage.FR
+        )
+        assertEquals(false, resolved.contains("{{date}}"))
+        assertEquals(false, resolved.contains("{{time}}"))
+    }
+
+    @Test
+    fun `note comparator supports all 7 sort orders and alwaysPinFirst preference`() {
+        val alpha = com.example.data.model.Note(
+            id = "1",
+            title = "Alpha",
+            content = "",
+            type = NoteType.SIMPLE,
+            color = NoteColor.TERRACOTTA,
+            tags = emptyList(),
+            isPinned = false,
+            isVaulted = false,
+            isDeleted = false,
+            createdAt = 100L,
+            updatedAt = 300L,
+            remoteFilename = "1.txt",
+            remoteEtag = null,
+            syncStatus = com.example.data.model.SyncStatus.SYNCED
+        )
+        val zeta = alpha.copy(
+            id = "2",
+            title = "zeta",
+            color = NoteColor.PAPER,
+            createdAt = 200L,
+            updatedAt = 150L,
+            remoteFilename = "2.txt"
+        )
+        val notes = listOf(alpha, zeta)
+
+        assertEquals(listOf("1", "2"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.UPDATED_DESC)).map { it.id })
+        assertEquals(listOf("2", "1"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.UPDATED_ASC)).map { it.id })
+        assertEquals(listOf("2", "1"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.CREATED_DESC)).map { it.id })
+        assertEquals(listOf("1", "2"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.CREATED_ASC)).map { it.id })
+        assertEquals(listOf("1", "2"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.TITLE_ASC)).map { it.id })
+        assertEquals(listOf("2", "1"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.TITLE_DESC)).map { it.id })
+        assertEquals(listOf("2", "1"), notes.sortedWith(com.example.ui.viewmodel.NotesViewModel.comparatorFor(com.example.data.model.NoteSortOrder.COLOR)).map { it.id })
+
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            app.preferencesRepository.setAlwaysPinFirst(false)
+            assertEquals(false, app.preferencesRepository.uiPreferences.first().alwaysPinFirst)
+            app.preferencesRepository.setAlwaysPinFirst(true)
+            assertEquals(true, app.preferencesRepository.uiPreferences.first().alwaysPinFirst)
+        }
+    }
+
+    @Test
+    fun `in-note search finds non-overlapping case-insensitive matches`() {
+        val text = "Plume notes, PLUME app, plumier, plume"
+        val matches = com.example.ui.components.InNoteSearchHelper.findMatches(text, "plume")
+        assertEquals(3, matches.size)
+        assertEquals(0..4, matches[0])
+        assertEquals(13..17, matches[1])
+        assertEquals(33..37, matches[2])
+
+        assertEquals(true, com.example.ui.components.InNoteSearchHelper.findMatches(text, "   ").isEmpty())
+        assertEquals(true, com.example.ui.components.InNoteSearchHelper.findMatches("", "plume").isEmpty())
+
+        val overlaps = com.example.ui.components.InNoteSearchHelper.findMatches("aaaa", "aa")
+        assertEquals(listOf(0..1, 2..3), overlaps)
+    }
+
+    @Test
+    fun `main activity launches and renders home screen cleanly`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java)
+        val activity = controller.setup().get()
+        assertNotNull(activity)
+        controller.pause().stop().destroy()
+    }
+
+    @Test
+    fun `room database opens and creates notes without schema error`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val created = app.notesRepository.createNote(NoteType.SIMPLE)
+            assertNotNull(app.notesRepository.getNoteById(created.id))
+            app.notesRepository.hardDeleteNote(created.id)
+        }
+    }
 }

@@ -61,6 +61,7 @@ data class EditorRoute(
     val initialVaulted: Boolean = false,
     val externalUri: String? = null,
     val initialChecklist: Boolean = false,
+    val templateId: String? = null,
     val requestNonce: Long = 0L
 )
 
@@ -272,6 +273,8 @@ private fun PlumeRootNavigation(
                                 onToggleColorFilter = notesVm::toggleColorFilter,
                                 onToggleTagFilter = notesVm::toggleTagFilter,
                                 onSelectViewMode = notesVm::setViewMode,
+                                onSelectSortOrder = notesVm::setSortOrder,
+                                onSetAlwaysPinFirst = notesVm::setAlwaysPinFirst,
                                 onOpenNote = { noteId ->
                                     navController.navigate(EditorRoute(noteId = noteId))
                                 },
@@ -290,6 +293,17 @@ private fun PlumeRootNavigation(
                                         )
                                     )
                                 },
+                                onCreateFromTemplate = { templateId ->
+                                    navController.navigate(
+                                        EditorRoute(
+                                            noteId = null,
+                                            templateId = templateId,
+                                            requestNonce = System.currentTimeMillis()
+                                        )
+                                    )
+                                },
+                                onSaveCustomTemplate = notesVm::saveCustomTemplate,
+                                onDeleteCustomTemplate = notesVm::deleteCustomTemplate,
                                 onTogglePin = notesVm::togglePin,
                                 onSyncNow = { notesVm.triggerSync() },
                                 onOpenSettings = {
@@ -357,6 +371,7 @@ private fun PlumeRootNavigation(
                             val syncState by syncVm.uiState.collectAsStateWithLifecycle()
                             val conflictPreview by syncVm.safConflictPreview.collectAsStateWithLifecycle()
                             val conflictBusy by syncVm.safConflictBusy.collectAsStateWithLifecycle()
+                            val strings = com.example.ui.theme.LocalPlumeStrings.current
                             SyncSettingsScreen(
                                 uiState = syncState,
                                 safConflictPreview = conflictPreview,
@@ -388,6 +403,11 @@ private fun PlumeRootNavigation(
                                 onSetDynamicColor = syncVm::setUseDynamicColor,
                                 onSetLanguage = syncVm::setLanguage,
                                 onSetSortOrder = syncVm::setSortOrder,
+                                onSetAlwaysPinFirst = syncVm::setAlwaysPinFirst,
+                                onSetCustomColorLabel = syncVm::setCustomColorLabel,
+                                onResetCustomColorLabels = {
+                                    syncVm.resetCustomColorLabels(strings.colorLabelsResetDone)
+                                },
                                 onSetEditorFontSize = syncVm::setEditorFontSize,
                                 onSetEditorFontStyle = syncVm::setEditorFontStyle,
                                 onSetShowWordCount = syncVm::setShowWordCount,
@@ -431,7 +451,8 @@ private fun PlumeRootNavigation(
                                         noteId = route.noteId,
                                         initialType = type,
                                         initialVaulted = route.initialVaulted,
-                                        initialChecklist = route.initialChecklist
+                                        initialChecklist = route.initialChecklist,
+                                        templateId = route.templateId
                                     )
                                 }
                             }
@@ -498,6 +519,9 @@ private fun PlumeRootNavigation(
                                         keptToast = strings.keptOpenBadge,
                                         removedToast = strings.unkeepFileOpenAction
                                     )
+                                },
+                                onSaveAsTemplate = { tpl ->
+                                    editorVm.saveAsCustomTemplate(tpl, strings.templateSavedToast)
                                 },
                                 onClearStatus = editorVm::clearStatusMessage
                             )

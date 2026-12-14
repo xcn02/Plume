@@ -409,6 +409,7 @@ class SyncOrchestrator(
                 filename = NoteFileCodec.INDEX_FILENAME,
                 content = NoteFileCodec.encodeIndex(latest)
             ).getOrThrow()
+
             "$uploaded↑ $downloaded↓"
         }
 

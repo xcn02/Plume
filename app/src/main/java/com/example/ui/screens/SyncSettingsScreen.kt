@@ -6,6 +6,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +23,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -69,6 +73,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -85,6 +91,7 @@ import com.example.data.model.CalDavConfig
 import com.example.data.model.ConflictStrategy
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.NoteColor
 import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteType
 import com.example.data.model.VaultAutoLock
@@ -137,6 +144,9 @@ fun SyncSettingsScreen(
     onSetDynamicColor: (Boolean) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetSortOrder: (NoteSortOrder) -> Unit,
+    onSetAlwaysPinFirst: (Boolean) -> Unit = {},
+    onSetCustomColorLabel: (NoteColor, String) -> Unit = { _, _ -> },
+    onResetCustomColorLabels: () -> Unit = {},
     onSetEditorFontSize: (EditorFontSize) -> Unit,
     onSetEditorFontStyle: (EditorFontStyle) -> Unit,
     onSetShowWordCount: (Boolean) -> Unit,
@@ -588,22 +598,29 @@ fun SyncSettingsScreen(
 
                         Text(strings.sortOrderLabel, style = MaterialTheme.typography.labelLarge)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = uiState.uiPreferences.sortOrder == NoteSortOrder.UPDATED_DESC,
-                                onClick = { onSetSortOrder(NoteSortOrder.UPDATED_DESC) },
-                                label = { Text(strings.sortUpdated) }
+                            val sortItems = listOf(
+                                NoteSortOrder.UPDATED_DESC to strings.sortUpdatedDesc,
+                                NoteSortOrder.UPDATED_ASC to strings.sortUpdatedAsc,
+                                NoteSortOrder.CREATED_DESC to strings.sortCreatedDesc,
+                                NoteSortOrder.CREATED_ASC to strings.sortCreatedAsc,
+                                NoteSortOrder.TITLE_ASC to strings.sortTitleAsc,
+                                NoteSortOrder.TITLE_DESC to strings.sortTitleDesc,
+                                NoteSortOrder.COLOR to strings.sortColor
                             )
-                            FilterChip(
-                                selected = uiState.uiPreferences.sortOrder == NoteSortOrder.CREATED_DESC,
-                                onClick = { onSetSortOrder(NoteSortOrder.CREATED_DESC) },
-                                label = { Text(strings.sortCreated) }
-                            )
-                            FilterChip(
-                                selected = uiState.uiPreferences.sortOrder == NoteSortOrder.TITLE_ASC,
-                                onClick = { onSetSortOrder(NoteSortOrder.TITLE_ASC) },
-                                label = { Text(strings.sortAlpha) }
-                            )
+                            sortItems.forEach { (order, label) ->
+                                FilterChip(
+                                    selected = uiState.uiPreferences.sortOrder == order,
+                                    onClick = { onSetSortOrder(order) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("settings_sort_${order.name}")
+                                )
+                            }
                         }
+                        SwitchRow(
+                            label = strings.alwaysPinFirstLabel,
+                            checked = uiState.uiPreferences.alwaysPinFirst,
+                            onCheckedChange = onSetAlwaysPinFirst
+                        )
 
                         Text(strings.defaultNoteModeLabel, style = MaterialTheme.typography.labelLarge)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -920,6 +937,82 @@ fun SyncSettingsScreen(
                                 label = { Text("English") },
                                 modifier = Modifier.testTag("lang_en_chip")
                             )
+                        }
+
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                        )
+                        Text(strings.colorLabelsTitle, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = strings.colorLabelsSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                        NoteColor.entries.forEach { color ->
+                            val storedCustom = uiState.uiPreferences.customColorLabels[color].orEmpty()
+                            var draft by remember(color, storedCustom) { mutableStateOf(storedCustom) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(color.containerColor(isDark))
+                                        .border(1.5.dp, color.accent, CircleShape)
+                                )
+                                OutlinedTextField(
+                                    value = draft,
+                                    onValueChange = { next ->
+                                        draft = next
+                                        onSetCustomColorLabel(color, next)
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            if (uiState.uiPreferences.language == AppLanguage.FR) {
+                                                color.labelFr
+                                            } else {
+                                                color.labelEn
+                                            }
+                                        )
+                                    },
+                                    singleLine = true,
+                                    trailingIcon = if (draft.isNotEmpty()) {
+                                        {
+                                            IconButton(
+                                                onClick = {
+                                                    draft = ""
+                                                    onSetCustomColorLabel(color, "")
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = strings.cancel
+                                                )
+                                            }
+                                        }
+                                    } else null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("color_label_input_${color.name}")
+                                )
+                            }
+                        }
+                        if (uiState.uiPreferences.customColorLabels.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onResetCustomColorLabels,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reset_color_labels_button")
+                            ) {
+                                Text(strings.colorLabelsResetAction)
+                            }
                         }
                     }
                 }

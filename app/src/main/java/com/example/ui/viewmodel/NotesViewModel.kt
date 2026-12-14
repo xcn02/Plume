@@ -13,6 +13,8 @@ import com.example.data.model.EditorFontStyle
 import com.example.data.model.HomeViewMode
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
+import com.example.data.model.NoteSortOrder
+import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncSettings
@@ -135,16 +137,22 @@ class NotesViewModel(
             matchesQuery && matchesType && matchesColor && matchesTag
         }
 
-        val comparator: Comparator<Note> = when (uiPrefs.sortOrder) {
-            com.example.data.model.NoteSortOrder.UPDATED_DESC -> compareByDescending { it.updatedAt }
-            com.example.data.model.NoteSortOrder.CREATED_DESC -> compareByDescending { it.createdAt }
-            com.example.data.model.NoteSortOrder.TITLE_ASC -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        val comparator = comparatorFor(uiPrefs.sortOrder)
+        val pinnedList = if (uiPrefs.alwaysPinFirst) {
+            filtered.filter { it.isPinned }.sortedWith(comparator)
+        } else {
+            emptyList()
+        }
+        val otherList = if (uiPrefs.alwaysPinFirst) {
+            filtered.filter { !it.isPinned }.sortedWith(comparator)
+        } else {
+            filtered.sortedWith(comparator)
         }
 
         NotesHomeUiState(
             isLoading = false,
-            pinnedNotes = filtered.filter { it.isPinned }.sortedWith(comparator),
-            otherNotes = filtered.filter { !it.isPinned }.sortedWith(comparator),
+            pinnedNotes = pinnedList,
+            otherNotes = otherList,
             searchQuery = criteria.query,
             typeFilter = criteria.type,
             colorFilter = criteria.color,
@@ -202,6 +210,30 @@ class NotesViewModel(
     fun setViewMode(mode: HomeViewMode) {
         viewModelScope.launch {
             prefsRepository.setViewMode(mode)
+        }
+    }
+
+    fun setSortOrder(order: NoteSortOrder) {
+        viewModelScope.launch {
+            prefsRepository.setSortOrder(order)
+        }
+    }
+
+    fun setAlwaysPinFirst(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepository.setAlwaysPinFirst(enabled)
+        }
+    }
+
+    fun saveCustomTemplate(template: NoteTemplate) {
+        viewModelScope.launch {
+            prefsRepository.saveCustomTemplate(template)
+        }
+    }
+
+    fun deleteCustomTemplate(templateId: String) {
+        viewModelScope.launch {
+            prefsRepository.deleteCustomTemplate(templateId)
         }
     }
 
@@ -456,6 +488,16 @@ class NotesViewModel(
     }
 
     companion object {
+        fun comparatorFor(order: NoteSortOrder): Comparator<Note> = when (order) {
+            NoteSortOrder.UPDATED_DESC -> compareByDescending<Note> { it.updatedAt }
+            NoteSortOrder.UPDATED_ASC -> compareBy<Note> { it.updatedAt }
+            NoteSortOrder.CREATED_DESC -> compareByDescending<Note> { it.createdAt }
+            NoteSortOrder.CREATED_ASC -> compareBy<Note> { it.createdAt }
+            NoteSortOrder.TITLE_ASC -> compareBy<Note, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+            NoteSortOrder.TITLE_DESC -> compareByDescending<Note, String>(String.CASE_INSENSITIVE_ORDER) { it.title }
+            NoteSortOrder.COLOR -> compareBy<Note> { it.color.ordinal }.thenByDescending { it.updatedAt }
+        }
+
         fun matchesSecretTrigger(query: String, configuredTrigger: String): Boolean {
             val cleanTrigger = configuredTrigger.trim()
             if (cleanTrigger.isEmpty()) return false

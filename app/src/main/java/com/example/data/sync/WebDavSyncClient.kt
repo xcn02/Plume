@@ -74,6 +74,14 @@ class WebDavSyncClient(
         }
     }
 
+    suspend fun ensureSubfolder(config: WebDavConfig, subfolder: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val subUrl = buildSubfolderUrl(config, subfolder)
+            val auth = Credentials.basic(config.username, config.password)
+            ensureCollection(subUrl, auth)
+        }
+    }
+
     private fun ensureCollection(folderUrl: String, auth: String) {
         val request = Request.Builder()
             .url(folderUrl)
@@ -155,6 +163,76 @@ class WebDavSyncClient(
             }
         }
 
+    suspend fun listSubfolderFiles(config: WebDavConfig, subfolder: String): Result<List<RemoteDavItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val folderUrl = buildSubfolderUrl(config, subfolder)
+                val auth = Credentials.basic(config.username, config.password)
+                val request = Request.Builder()
+                    .url(folderUrl)
+                    .method("PROPFIND", propfindBody.toRequestBody(propfindMediaType))
+                    .header("Authorization", auth)
+                    .header("Depth", "1")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404) return@runCatching emptyList()
+                    if (!response.isSuccessful && response.code != 207) {
+                        throw IllegalStateException("PROPFIND $subfolder HTTP ${response.code}")
+                    }
+                    val xml = response.body?.string().orEmpty()
+                    if (xml.isBlank()) return@runCatching emptyList()
+                    parseMultiStatusXml(xml, folderUrl)
+                        .filter { !it.isCollection && it.filename.isNotBlank() }
+                }
+            }
+        }
+
+    suspend fun downloadBinaryFile(
+        config: WebDavConfig,
+        subfolder: String,
+        filename: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = buildSubfolderFileUrl(config, subfolder, filename)
+            val auth = Credentials.basic(config.username, config.password)
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .header("Authorization", auth)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("GET $subfolder/$filename HTTP ${response.code}")
+                }
+                response.body?.bytes() ?: ByteArray(0)
+            }
+        }
+    }
+
+    suspend fun uploadBinaryFile(
+        config: WebDavConfig,
+        subfolder: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream"
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = buildSubfolderFileUrl(config, subfolder, filename)
+            val auth = Credentials.basic(config.username, config.password)
+            val request = Request.Builder()
+                .url(url)
+                .put(bytes.toRequestBody(mimeType.toMediaType()))
+                .header("Authorization", auth)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful && response.code != 201 && response.code != 204) {
+                    error(writeError(response.code))
+                }
+                response.header("ETag")
+            }
+        }
+    }
+
     suspend fun deleteFile(config: WebDavConfig, existing: RemoteDavItem): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val url = buildFileUrl(config, existing.filename)
@@ -197,6 +275,19 @@ class WebDavSyncClient(
         val folderUrl = buildFolderUrl(config)
         val encoded = URI(null, null, filename, null).rawPath
         return "$folderUrl$encoded"
+    }
+
+    fun buildSubfolderUrl(config: WebDavConfig, subfolder: String): String {
+        val folderUrl = buildFolderUrl(config)
+        val clean = subfolder.trim().trim('/')
+        val encoded = URI(null, null, clean, null).rawPath
+        return "$folderUrl$encoded/"
+    }
+
+    fun buildSubfolderFileUrl(config: WebDavConfig, subfolder: String, filename: String): String {
+        val subUrl = buildSubfolderUrl(config, subfolder)
+        val encoded = URI(null, null, filename, null).rawPath
+        return "$subUrl$encoded"
     }
 
     internal fun parseMultiStatusXml(xml: String, baseFolderUrl: String): List<RemoteDavItem> {

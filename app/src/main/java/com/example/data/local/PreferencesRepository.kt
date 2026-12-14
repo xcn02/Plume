@@ -19,7 +19,9 @@ import com.example.data.model.EditorFontStyle
 import com.example.data.model.EditorLineSpacing
 import com.example.data.model.GoogleDriveConfig
 import com.example.data.model.HomeViewMode
+import com.example.data.model.NoteColor
 import com.example.data.model.NoteSortOrder
+import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SafConfig
@@ -41,6 +43,9 @@ data class AppUiPreferences(
     val language: AppLanguage = AppLanguage.FR,
     val viewMode: HomeViewMode = HomeViewMode.GRID,
     val sortOrder: NoteSortOrder = NoteSortOrder.UPDATED_DESC,
+    val alwaysPinFirst: Boolean = true,
+    val customColorLabels: Map<NoteColor, String> = emptyMap(),
+    val customTemplates: List<NoteTemplate> = emptyList(),
     val editorFontSize: EditorFontSize = EditorFontSize.MEDIUM,
     val editorFontStyle: EditorFontStyle = EditorFontStyle.SANS,
     val editorLineSpacing: EditorLineSpacing = EditorLineSpacing.COMFORTABLE,
@@ -59,6 +64,12 @@ data class AppUiPreferences(
     val workspaceFolderName: String = ""
 ) {
     val isGridView: Boolean get() = viewMode == HomeViewMode.GRID
+
+    fun colorLabel(color: NoteColor, targetLanguage: AppLanguage = language): String {
+        val custom = customColorLabels[color]?.trim()
+        if (!custom.isNullOrEmpty()) return custom
+        return if (targetLanguage == AppLanguage.FR) color.labelFr else color.labelEn
+    }
 }
 
 class PreferencesRepository(private val context: Context) {
@@ -74,6 +85,9 @@ class PreferencesRepository(private val context: Context) {
         val WORKSPACE_FOLDER_URI = stringPreferencesKey("workspace_folder_uri")
         val WORKSPACE_FOLDER_NAME = stringPreferencesKey("workspace_folder_name")
         val SORT_ORDER = stringPreferencesKey("sort_order")
+        val ALWAYS_PIN_FIRST = booleanPreferencesKey("always_pin_first")
+        val CUSTOM_COLOR_LABELS_JSON = stringPreferencesKey("custom_color_labels_json")
+        val CUSTOM_TEMPLATES_JSON = stringPreferencesKey("custom_templates_json")
         val EDITOR_FONT_SIZE = stringPreferencesKey("editor_font_size")
         val EDITOR_FONT_STYLE = stringPreferencesKey("editor_font_style")
         val EDITOR_LINE_SPACING = stringPreferencesKey("editor_line_spacing")
@@ -134,6 +148,19 @@ class PreferencesRepository(private val context: Context) {
             sortOrder = prefs[Keys.SORT_ORDER]?.let {
                 runCatching { NoteSortOrder.valueOf(it) }.getOrNull()
             } ?: NoteSortOrder.UPDATED_DESC,
+            alwaysPinFirst = prefs[Keys.ALWAYS_PIN_FIRST] ?: true,
+            customColorLabels = prefs[Keys.CUSTOM_COLOR_LABELS_JSON]?.let { raw ->
+                runCatching {
+                    json.decodeFromString<Map<String, String>>(raw).mapNotNull { (k, v) ->
+                        val color = runCatching { NoteColor.valueOf(k) }.getOrNull()
+                        val trimmed = v.trim()
+                        if (color != null && trimmed.isNotEmpty()) color to trimmed else null
+                    }.toMap()
+                }.getOrNull()
+            } ?: emptyMap(),
+            customTemplates = prefs[Keys.CUSTOM_TEMPLATES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<NoteTemplate>>(raw) }.getOrNull()
+            } ?: emptyList(),
             editorFontSize = prefs[Keys.EDITOR_FONT_SIZE]?.let {
                 runCatching { EditorFontSize.valueOf(it) }.getOrNull()
             } ?: EditorFontSize.MEDIUM,
@@ -267,6 +294,65 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSortOrder(order: NoteSortOrder) {
         context.plumeDataStore.edit { it[Keys.SORT_ORDER] = order.name }
+    }
+
+    suspend fun setAlwaysPinFirst(enabled: Boolean) {
+        context.plumeDataStore.edit { it[Keys.ALWAYS_PIN_FIRST] = enabled }
+    }
+
+    suspend fun setCustomColorLabel(color: NoteColor, label: String) {
+        context.plumeDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_COLOR_LABELS_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            val cleaned = label.trim().take(28)
+            if (cleaned.isEmpty()) {
+                current.remove(color.name)
+            } else {
+                current[color.name] = cleaned
+            }
+            if (current.isEmpty()) {
+                prefs.remove(Keys.CUSTOM_COLOR_LABELS_JSON)
+            } else {
+                prefs[Keys.CUSTOM_COLOR_LABELS_JSON] = json.encodeToString(current)
+            }
+        }
+    }
+
+    suspend fun resetCustomColorLabels() {
+        context.plumeDataStore.edit { prefs ->
+            prefs.remove(Keys.CUSTOM_COLOR_LABELS_JSON)
+        }
+    }
+
+    suspend fun saveCustomTemplate(template: NoteTemplate) {
+        context.plumeDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_TEMPLATES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<NoteTemplate>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val normalized = template.copy(isBuiltIn = false)
+            val idx = current.indexOfFirst { it.id == normalized.id }
+            val updated = if (idx >= 0) {
+                current.toMutableList().apply { set(idx, normalized) }
+            } else {
+                listOf(normalized) + current
+            }
+            prefs[Keys.CUSTOM_TEMPLATES_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun deleteCustomTemplate(templateId: String) {
+        context.plumeDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_TEMPLATES_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<NoteTemplate>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val updated = current.filterNot { it.id == templateId }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.CUSTOM_TEMPLATES_JSON)
+            } else {
+                prefs[Keys.CUSTOM_TEMPLATES_JSON] = json.encodeToString(updated)
+            }
+        }
     }
 
     suspend fun setEditorFontSize(size: EditorFontSize) {

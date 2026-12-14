@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
@@ -111,6 +113,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -121,6 +125,8 @@ import com.example.data.model.EditorFontStyle
 import com.example.data.model.HomeViewMode
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
+import com.example.data.model.NoteSortOrder
+import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
 import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
@@ -131,7 +137,9 @@ import com.example.ui.components.ExternalFileRowCard
 import com.example.ui.components.NoteCard
 import com.example.ui.components.NoteExportDialog
 import com.example.ui.components.NotePropertiesSheet
+import com.example.ui.components.SortNotesSheet
 import com.example.ui.components.TabEntry
+import com.example.ui.components.TemplatesLibrarySheet
 import com.example.ui.components.VerticalTabsWorkspace
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.LocalPlumeStrings
@@ -149,9 +157,14 @@ fun NotesHomeScreen(
     onToggleColorFilter: (NoteColor) -> Unit,
     onToggleTagFilter: (String) -> Unit,
     onSelectViewMode: (HomeViewMode) -> Unit,
+    onSelectSortOrder: (NoteSortOrder) -> Unit = {},
+    onSetAlwaysPinFirst: (Boolean) -> Unit = {},
     onOpenNote: (String) -> Unit,
     onCreateNote: (NoteType) -> Unit,
     onCreateChecklist: () -> Unit = {},
+    onCreateFromTemplate: (String) -> Unit = {},
+    onSaveCustomTemplate: (NoteTemplate) -> Unit = {},
+    onDeleteCustomTemplate: (String) -> Unit = {},
     onTogglePin: (String) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit = {},
@@ -205,6 +218,8 @@ fun NotesHomeScreen(
     var renameTitleDraft by remember { mutableStateOf("") }
     var showNewWorkspaceFileDialog by remember { mutableStateOf(false) }
     var newWorkspaceFilename by remember { mutableStateOf("") }
+    var showSortSheet by remember { mutableStateOf(false) }
+    var showTemplatesSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var pendingTabExportNote by remember { mutableStateOf<Note?>(null) }
@@ -358,6 +373,16 @@ fun NotesHomeScreen(
                         )
                     }
 
+                    IconButton(
+                        onClick = { showSortSheet = true },
+                        modifier = Modifier.testTag("home_sort_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = strings.sortSheetTitle
+                        )
+                    }
+
                     // Folder / Workspace menu
                     Box {
                         IconButton(
@@ -467,6 +492,15 @@ fun NotesHomeScreen(
                                     onCreateChecklist()
                                 },
                                 modifier = Modifier.testTag("tabs_new_checklist")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.fromTemplateAction) },
+                                leadingIcon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                                onClick = {
+                                    topAddMenuExpanded = false
+                                    showTemplatesSheet = true
+                                },
+                                modifier = Modifier.testTag("tabs_new_from_template")
                             )
                             if (hasLinkedFolder) {
                                 DropdownMenuItem(
@@ -831,6 +865,16 @@ fun NotesHomeScreen(
                         }
                     }
 
+                    IconButton(
+                        onClick = { showSortSheet = true },
+                        modifier = Modifier.testTag("home_sort_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = strings.sortSheetTitle
+                        )
+                    }
+
                     // 4-mode View Switcher (Grid, List, Compact, Vertical Tabs)
                     Box {
                         IconButton(
@@ -963,6 +1007,7 @@ fun NotesHomeScreen(
         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         NoteColor.entries.filter { it != NoteColor.PAPER }.forEach { color ->
             val selected = uiState.colorFilter == color
+            val colorLabel = uiState.uiPreferences.colorLabel(color)
             Box(
                 modifier = Modifier
                     .size(28.dp)
@@ -973,7 +1018,17 @@ fun NotesHomeScreen(
                         color = if (selected) color.accent else MaterialTheme.colorScheme.outline,
                         shape = CircleShape
                     )
-                    .clickable { onToggleColorFilter(color) }
+                    .semantics { contentDescription = colorLabel }
+                    .combinedClickable(
+                        onClick = { onToggleColorFilter(color) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(colorLabel)
+                            }
+                        }
+                    )
                     .testTag("filter_color_${color.name}")
             )
         }
@@ -1000,7 +1055,8 @@ fun NotesHomeScreen(
                 EmptyNotesState(
                     onCreateSimple = { onCreateNote(NoteType.SIMPLE) },
                     onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) },
-                    onCreateChecklist = onCreateChecklist
+                    onCreateChecklist = onCreateChecklist,
+                    onCreateFromTemplate = { showTemplatesSheet = true }
                 )
             } else {
                 when (uiState.uiPreferences.viewMode) {
@@ -1285,6 +1341,17 @@ fun NotesHomeScreen(
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.testTag("fab_new_checklist")
                         )
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                fabMenuExpanded = false
+                                showTemplatesSheet = true
+                            },
+                            icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                            text = { Text(strings.fromTemplateAction) },
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("fab_new_from_template")
+                        )
                     }
                 }
 
@@ -1373,6 +1440,7 @@ fun NotesHomeScreen(
         NotePropertiesSheet(
             note = activeDbTabNote,
             language = uiState.uiPreferences.language,
+            customColorLabels = uiState.uiPreferences.customColorLabels,
             onSetType = { type -> onSetInlineNoteType(activeDbTabNote.id, type) },
             onSelectColor = { color -> onSetInlineNoteColor(activeDbTabNote.id, color) },
             onSetFontStyle = { style -> onSetInlineNoteFontStyle(activeDbTabNote.id, style) },
@@ -1442,6 +1510,35 @@ fun NotesHomeScreen(
             onDismiss = { showTabExportDialog = false }
         )
     }
+
+    if (showSortSheet) {
+        SortNotesSheet(
+            selectedOrder = uiState.uiPreferences.sortOrder,
+            alwaysPinFirst = uiState.uiPreferences.alwaysPinFirst,
+            onSelectOrder = onSelectSortOrder,
+            onSetAlwaysPinFirst = onSetAlwaysPinFirst,
+            onDismiss = { showSortSheet = false }
+        )
+    }
+
+    if (showTemplatesSheet) {
+        TemplatesLibrarySheet(
+            uiPrefs = uiState.uiPreferences,
+            onSelectTemplate = { tpl ->
+                showTemplatesSheet = false
+                onCreateFromTemplate(tpl.id)
+            },
+            onSaveCustomTemplate = { tpl ->
+                onSaveCustomTemplate(tpl)
+                scope.launch { snackbarHostState.showSnackbar(strings.templateSavedToast) }
+            },
+            onDeleteCustomTemplate = { id ->
+                onDeleteCustomTemplate(id)
+                scope.launch { snackbarHostState.showSnackbar(strings.templateDeletedToast) }
+            },
+            onDismiss = { showTemplatesSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -1495,7 +1592,8 @@ private fun SectionHeader(title: String) {
 private fun EmptyNotesState(
     onCreateSimple: () -> Unit,
     onCreateMarkdown: () -> Unit,
-    onCreateChecklist: () -> Unit
+    onCreateChecklist: () -> Unit,
+    onCreateFromTemplate: () -> Unit
 ) {
     val strings = LocalPlumeStrings.current
     Column(
@@ -1568,18 +1666,34 @@ private fun EmptyNotesState(
                     }
                 }
             }
-            SmallFloatingActionButton(
-                onClick = onCreateChecklist,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                modifier = Modifier.testTag("empty_create_checklist")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SmallFloatingActionButton(
+                    onClick = onCreateChecklist,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.testTag("empty_create_checklist")
                 ) {
-                    Icon(Icons.Default.Checklist, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.newChecklistNote, style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Checklist, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.newChecklistNote, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                SmallFloatingActionButton(
+                    onClick = onCreateFromTemplate,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.testTag("empty_create_from_template")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.LibraryBooks, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.fromTemplateAction, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
         }

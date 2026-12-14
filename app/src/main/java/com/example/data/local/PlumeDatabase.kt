@@ -54,7 +54,7 @@ class PlumeTypeConverters {
         value?.let { runCatching { EditorFontSize.valueOf(it) }.getOrNull() }
 }
 
-@Database(entities = [NoteEntity::class, NoteRevisionEntity::class, SafSyncRecord::class], version = 5, exportSchema = false)
+@Database(entities = [NoteEntity::class, NoteRevisionEntity::class, SafSyncRecord::class], version = 6, exportSchema = false)
 @TypeConverters(PlumeTypeConverters::class)
 abstract class PlumeDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
@@ -116,13 +116,19 @@ abstract class PlumeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN attachmentsJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): PlumeDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PlumeDatabase::class.java,
                 "plume_notes.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

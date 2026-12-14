@@ -29,6 +29,8 @@ class NotesRepository(
     private val _vaultUnlockedState = MutableStateFlow(false)
     val vaultUnlocked: StateFlow<Boolean> = _vaultUnlockedState.asStateFlow()
 
+    fun getActiveVaultKey(): SecretKey? = _vaultKeyFlow.value
+
     fun observePublicNotes(): Flow<List<Note>> {
         return noteDao.observePublicNotes().map { list ->
             list.map { it.toDomain() }
@@ -45,7 +47,7 @@ class NotesRepository(
                         entity.copy(
                             title = CryptoManager.decryptWithKey(entity.title, key),
                             content = CryptoManager.decryptWithKey(entity.content, key),
-                            formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+                            formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
                         ).toDomain()
                     }.getOrNull()
                 }
@@ -61,7 +63,7 @@ class NotesRepository(
             entity.copy(
                 title = CryptoManager.decryptWithKey(entity.title, key),
                 content = CryptoManager.decryptWithKey(entity.content, key),
-                formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+                formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
             ).toDomain()
         }.getOrNull()
     }
@@ -180,7 +182,7 @@ class NotesRepository(
                             noteId = rev.noteId,
                             title = CryptoManager.decryptWithKey(rev.title, key),
                             content = CryptoManager.decryptWithKey(rev.content, key),
-                            formattingJson = decryptFormattingIfPresent(rev.formattingJson, key),
+                            formattingJson = decryptOptionalWithKey(rev.formattingJson, key),
                             createdAt = rev.createdAt
                         )
                     }.getOrNull()
@@ -231,7 +233,7 @@ class NotesRepository(
                 entity.copy(
                     title = CryptoManager.decryptWithKey(entity.title, key),
                     content = CryptoManager.decryptWithKey(entity.content, key),
-                    formattingJson = decryptFormattingIfPresent(entity.formattingJson, key)
+                    formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
                 ).toDomain()
             }.getOrNull() ?: return false
         } else {
@@ -258,11 +260,13 @@ class NotesRepository(
         noteDao.restoreFromTrash(id)
     }
 
-    suspend fun hardDeleteNote(id: String): Int =
-        noteDao.hardDeleteNote(id, prefsRepo.syncSettings.first().saf.folderUri)
+    suspend fun hardDeleteNote(id: String): Int {
+        return noteDao.hardDeleteNote(id, prefsRepo.syncSettings.first().saf.folderUri)
+    }
 
-    suspend fun emptyTrash(): Int =
-        noteDao.emptyTrash(prefsRepo.syncSettings.first().saf.folderUri)
+    suspend fun emptyTrash(): Int {
+        return noteDao.emptyTrash(prefsRepo.syncSettings.first().saf.folderUri)
+    }
 
     suspend fun hasVaultPassword(): Boolean {
         return !prefsRepo.getVaultVerificationToken().isNullOrBlank()
@@ -318,7 +322,7 @@ class NotesRepository(
         return true
     }
 
-    private fun decryptFormattingIfPresent(raw: String, key: SecretKey): String {
+    private fun decryptOptionalWithKey(raw: String, key: SecretKey): String {
         if (raw.isBlank()) return ""
         return runCatching { CryptoManager.decryptWithKey(raw, key) }.getOrElse { "" }
     }

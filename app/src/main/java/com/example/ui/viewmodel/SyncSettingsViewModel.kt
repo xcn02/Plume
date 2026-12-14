@@ -15,6 +15,7 @@ import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.GoogleDriveConfig
 import com.example.data.model.Note
+import com.example.data.model.NoteColor
 import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteType
 import com.example.data.model.SafConfig
@@ -316,6 +317,21 @@ class SyncSettingsViewModel(
 
     fun setSortOrder(order: NoteSortOrder) {
         viewModelScope.launch { prefsRepository.setSortOrder(order) }
+    }
+
+    fun setAlwaysPinFirst(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.setAlwaysPinFirst(enabled) }
+    }
+
+    fun setCustomColorLabel(color: NoteColor, label: String) {
+        viewModelScope.launch { prefsRepository.setCustomColorLabel(color, label) }
+    }
+
+    fun resetCustomColorLabels(doneMessage: String) {
+        viewModelScope.launch {
+            prefsRepository.resetCustomColorLabels()
+            feedbackMessage.value = doneMessage
+        }
     }
 
     fun setEditorFontSize(size: EditorFontSize) {

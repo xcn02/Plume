@@ -69,7 +69,8 @@ fun NotePropertiesSheet(
     onToggleVault: () -> Unit,
     onOpenAddTag: () -> Unit,
     onRemoveTag: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    customColorLabels: Map<NoteColor, String> = emptyMap()
 ) {
     val strings = LocalPlumeStrings.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -112,8 +113,10 @@ fun NotePropertiesSheet(
 
             // Note background color
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val activeColorLabel = customColorLabels[note.color]?.takeIf { it.isNotBlank() }
+                    ?: if (language == AppLanguage.FR) note.color.labelFr else note.color.labelEn
                 Text(
-                    text = strings.colorLabel,
+                    text = "${strings.colorLabel} • $activeColorLabel",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -123,9 +126,11 @@ fun NotePropertiesSheet(
                 ) {
                     NoteColor.entries.forEach { color ->
                         val selected = note.color == color
+                        val colorDisplayName = customColorLabels[color]?.takeIf { it.isNotBlank() }
+                            ?: if (language == AppLanguage.FR) color.labelFr else color.labelEn
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .background(color.containerColor(isDark))
                                 .border(
@@ -140,7 +145,7 @@ fun NotePropertiesSheet(
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
-                                    contentDescription = color.labelFr,
+                                    contentDescription = colorDisplayName,
                                     tint = color.accent,
                                     modifier = Modifier.size(18.dp)
                                 )

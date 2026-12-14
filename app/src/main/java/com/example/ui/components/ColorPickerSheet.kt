@@ -39,7 +39,8 @@ fun ColorPickerSheet(
     language: AppLanguage,
     onSelectColor: (NoteColor) -> Unit,
     onDismiss: () -> Unit,
-    suggestedColor: NoteColor? = null
+    suggestedColor: NoteColor? = null,
+    customColorLabels: Map<NoteColor, String> = emptyMap()
 ) {
     val strings = LocalPlumeStrings.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -71,7 +72,8 @@ fun ColorPickerSheet(
                         )
                     },
                     label = {
-                        val colorLabel = if (language == AppLanguage.FR) suggestedColor.labelFr else suggestedColor.labelEn
+                        val colorLabel = customColorLabels[suggestedColor]?.takeIf { it.isNotBlank() }
+                            ?: if (language == AppLanguage.FR) suggestedColor.labelFr else suggestedColor.labelEn
                         Text("${strings.smartColorSuggestionLabel} : $colorLabel")
                     },
                     modifier = Modifier.testTag("smart_color_suggestion_chip")
@@ -116,8 +118,10 @@ fun ColorPickerSheet(
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
+                        val displayLabel = customColorLabels[color]?.takeIf { it.isNotBlank() }
+                            ?: if (language == AppLanguage.FR) color.labelFr else color.labelEn
                         Text(
-                            text = if (language == AppLanguage.FR) color.labelFr else color.labelEn,
+                            text = displayLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

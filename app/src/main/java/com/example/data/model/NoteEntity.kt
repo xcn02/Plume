@@ -22,5 +22,6 @@ data class NoteEntity(
     val formattingJson: String = "",
     val fontStyleOverride: EditorFontStyle? = null,
     val fontSizeOverride: EditorFontSize? = null,
-    val isReadOnly: Boolean = false
+    val isReadOnly: Boolean = false,
+    val attachmentsJson: String = ""
 )

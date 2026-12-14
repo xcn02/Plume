@@ -28,9 +28,26 @@ enum class AppLanguage(val code: String) {
 
 enum class NoteSortOrder {
     UPDATED_DESC,
+    UPDATED_ASC,
     CREATED_DESC,
-    TITLE_ASC
+    CREATED_ASC,
+    TITLE_ASC,
+    TITLE_DESC,
+    COLOR
 }
+
+@Serializable
+data class NoteTemplate(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val titlePattern: String,
+    val content: String,
+    val type: NoteType = NoteType.MARKDOWN,
+    val color: NoteColor = NoteColor.PAPER,
+    val tags: List<String> = emptyList(),
+    val isBuiltIn: Boolean = false
+)
 
 enum class EditorFontSize(val bodySp: Int) {
     SMALL(14),

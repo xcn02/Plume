@@ -62,26 +62,35 @@ object CryptoManager {
     }
 
     fun encryptWithKey(plainText: String, key: SecretKey): String {
-        val iv = ByteArray(GCM_IV_LENGTH)
-        secureRandom.nextBytes(iv)
-        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        val cipherBytes = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
-        val combined = ByteArray(iv.size + cipherBytes.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+        val combined = encryptBytesWithKey(plainText.toByteArray(StandardCharsets.UTF_8), key)
         return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
     fun decryptWithKey(encodedPayload: String, key: SecretKey): String {
         val combined = Base64.decode(encodedPayload, Base64.NO_WRAP)
-        require(combined.size > GCM_IV_LENGTH) { "Invalid encrypted payload" }
-        val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
-        val cipherBytes = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
+        val plainBytes = decryptBytesWithKey(combined, key)
+        return String(plainBytes, StandardCharsets.UTF_8)
+    }
+
+    fun encryptBytesWithKey(plainBytes: ByteArray, key: SecretKey): ByteArray {
+        val iv = ByteArray(GCM_IV_LENGTH)
+        secureRandom.nextBytes(iv)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val cipherBytes = cipher.doFinal(plainBytes)
+        val combined = ByteArray(iv.size + cipherBytes.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+        return combined
+    }
+
+    fun decryptBytesWithKey(combinedPayload: ByteArray, key: SecretKey): ByteArray {
+        require(combinedPayload.size > GCM_IV_LENGTH) { "Invalid encrypted payload" }
+        val iv = combinedPayload.copyOfRange(0, GCM_IV_LENGTH)
+        val cipherBytes = combinedPayload.copyOfRange(GCM_IV_LENGTH, combinedPayload.size)
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        val plainBytes = cipher.doFinal(cipherBytes)
-        return String(plainBytes, StandardCharsets.UTF_8)
+        return cipher.doFinal(cipherBytes)
     }
 
     fun encryptSecretForStorage(plainText: String): String {

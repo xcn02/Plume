@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,14 +32,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -46,6 +52,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -74,6 +81,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,21 +92,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.NoteColor
+import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
 import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
 import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.ColorPickerSheet
+import com.example.ui.components.InNoteSearchHelper
 import com.example.ui.components.InteractiveChecklistEditor
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
@@ -112,6 +127,7 @@ import com.example.ui.components.SimpleRichTextVisualTransformation
 import com.example.ui.components.SmartColorAdvisor
 import com.example.ui.components.SmartPasteHelper
 import com.example.ui.components.SmartPasteResult
+import com.example.ui.components.TemplateEditorDialog
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPlumeStrings
@@ -121,6 +137,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -154,6 +171,7 @@ fun NoteEditorScreen(
     onSaveCopyToPlume: () -> Unit = {},
     onSaveExternalAs: (Uri) -> Unit = {},
     onToggleKeepExternalOpen: () -> Unit = {},
+    onSaveAsTemplate: (NoteTemplate) -> Unit = {},
     onClearStatus: () -> Unit
 ) {
     val strings = LocalPlumeStrings.current
@@ -194,6 +212,7 @@ fun NoteEditorScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
 
     BackHandler {
         onBack()
@@ -229,6 +248,31 @@ fun NoteEditorScreen(
             }
             var activeSimpleStyle by remember(note.id) {
                 mutableStateOf(RichTextStyleState())
+            }
+            var showFindBar by remember(note.id) { mutableStateOf(false) }
+            var findQuery by remember(note.id) { mutableStateOf("") }
+            var activeMatchIdx by remember(note.id) { mutableIntStateOf(0) }
+            val editorScrollState = rememberScrollState()
+            var bodyTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
+            var bodyTopY by remember(note.id) { mutableFloatStateOf(0f) }
+
+            val searchMatches = remember(note.content, findQuery, showFindBar) {
+                if (showFindBar) InNoteSearchHelper.findMatches(note.content, findQuery) else emptyList()
+            }
+            LaunchedEffect(searchMatches.size) {
+                activeMatchIdx = if (searchMatches.isEmpty()) 0 else activeMatchIdx.coerceIn(0, searchMatches.lastIndex)
+            }
+            fun jumpToMatch(targetIndex: Int) {
+                if (searchMatches.isEmpty()) return
+                val wrapped = ((targetIndex % searchMatches.size) + searchMatches.size) % searchMatches.size
+                activeMatchIdx = wrapped
+                val layout = bodyTextLayout
+                if (layout != null && !uiState.isPreviewMode && !uiState.isChecklistMode) {
+                    val charOffset = searchMatches[wrapped].first.coerceIn(0, layout.layoutInput.text.length)
+                    val rect = layout.getCursorRect(charOffset)
+                    val targetScroll = (bodyTopY + rect.top - 120f).toInt().coerceAtLeast(0)
+                    scope.launch { editorScrollState.animateScrollTo(targetScroll) }
+                }
             }
 
             // Keep TextFieldValue and rich spans synced when checkboxes or external updates modify content
@@ -482,6 +526,23 @@ fun NoteEditorScreen(
                                     )
                                 }
                             }
+                            IconButton(
+                                onClick = {
+                                    if (showFindBar) {
+                                        showFindBar = false
+                                        findQuery = ""
+                                    } else {
+                                        showFindBar = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("editor_find_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = strings.findInNoteLabel,
+                                    tint = if (showFindBar) note.color.accent else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                             Box {
                                 IconButton(
                                     onClick = { showOverflowMenu = true },
@@ -493,6 +554,15 @@ fun NoteEditorScreen(
                                     expanded = showOverflowMenu,
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text(strings.findInNoteLabel) },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showFindBar = true
+                                        },
+                                        modifier = Modifier.testTag("editor_find_menu")
+                                    )
                                     if (uiState.isExternalFile) {
                                         DropdownMenuItem(
                                             text = {
@@ -579,6 +649,15 @@ fun NoteEditorScreen(
                                                 showOverflowMenu = false
                                                 onMoveVault(!note.isVaulted)
                                             }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.saveAsTemplateAction) },
+                                            leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showSaveTemplateDialog = true
+                                            },
+                                            modifier = Modifier.testTag("editor_save_as_template_menu")
                                         )
                                         DropdownMenuItem(
                                             text = { Text(strings.exportShare) },
@@ -747,8 +826,79 @@ fun NoteEditorScreen(
                                 Modifier
                             }
                         )
+                ) {
+                    AnimatedVisibility(visible = showFindBar) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = findQuery,
+                                    onValueChange = { findQuery = it },
+                                    placeholder = { Text(strings.findPlaceholder) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { jumpToMatch(activeMatchIdx + 1) }),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("editor_find_input")
+                                )
+                                val countText = when {
+                                    findQuery.isBlank() -> ""
+                                    searchMatches.isEmpty() -> strings.findNoMatches
+                                    else -> "${activeMatchIdx + 1}/${searchMatches.size}"
+                                }
+                                if (countText.isNotEmpty()) {
+                                    Text(
+                                        text = countText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { jumpToMatch(activeMatchIdx - 1) },
+                                    enabled = searchMatches.isNotEmpty(),
+                                    modifier = Modifier.testTag("editor_find_prev")
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = strings.findPrevLabel)
+                                }
+                                IconButton(
+                                    onClick = { jumpToMatch(activeMatchIdx + 1) },
+                                    enabled = searchMatches.isNotEmpty(),
+                                    modifier = Modifier.testTag("editor_find_next")
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = strings.findNextLabel)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showFindBar = false
+                                        findQuery = ""
+                                    },
+                                    modifier = Modifier.testTag("editor_find_close")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = strings.cancel)
+                                }
+                            }
+                        }
+                    }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                         .widthIn(max = 780.dp)
-                        .verticalScroll(rememberScrollState())
+                        .align(Alignment.CenterHorizontally)
+                        .verticalScroll(editorScrollState)
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
                     if (uiState.isExternalFile) {
@@ -942,6 +1092,7 @@ fun NoteEditorScreen(
                             richSpans = if (note.type == NoteType.SIMPLE) richSpans else emptyList(),
                             baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
                             isDark = isDark,
+                            searchQuery = if (showFindBar) findQuery else "",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 220.dp)
@@ -965,13 +1116,16 @@ fun NoteEditorScreen(
                                 .padding(bottom = 16.dp)
                         )
                     } else {
+                        val activeSearch = if (showFindBar) findQuery else ""
                         val visualTransformation = remember(
                             note.type,
                             richSpans,
                             effectiveFontSize,
                             isDark,
                             note.color.accent,
-                            effectiveFont
+                            effectiveFont,
+                            activeSearch,
+                            activeMatchIdx
                         ) {
                             if (note.type == NoteType.MARKDOWN) {
                                 MarkdownLiveVisualTransformation(
@@ -982,7 +1136,9 @@ fun NoteEditorScreen(
                                     codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
                                     highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
                                     mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
-                                    bodyFontFamily = effectiveFont
+                                    bodyFontFamily = effectiveFont,
+                                    searchQuery = activeSearch,
+                                    activeMatchIndex = activeMatchIdx
                                 )
                             } else {
                                 SimpleRichTextVisualTransformation(
@@ -991,7 +1147,9 @@ fun NoteEditorScreen(
                                     isDark = isDark,
                                     accentColor = note.color.accent,
                                     linkColor = note.color.accent,
-                                    mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B)
+                                    mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
+                                    searchQuery = activeSearch,
+                                    activeMatchIndex = activeMatchIdx
                                 )
                             }
                         }
@@ -1002,9 +1160,11 @@ fun NoteEditorScreen(
                             textStyle = bodyTextStyle,
                             visualTransformation = visualTransformation,
                             cursorBrush = SolidColor(note.color.accent),
+                            onTextLayout = { bodyTextLayout = it },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 320.dp)
+                                .onGloballyPositioned { bodyTopY = it.positionInParent().y }
                                 .testTag("editor_body_input"),
                             decorationBox = { inner ->
                                 if (bodyFieldValue.text.isEmpty()) {
@@ -1043,6 +1203,7 @@ fun NoteEditorScreen(
                         modifier = Modifier.padding(bottom = 28.dp)
                     )
                 }
+                }
             }
 
             if (showColorSheet) {
@@ -1053,6 +1214,7 @@ fun NoteEditorScreen(
                     selectedColor = note.color,
                     suggestedColor = suggestedColor,
                     language = uiPrefs.language,
+                    customColorLabels = uiPrefs.customColorLabels,
                     onSelectColor = onSelectColor,
                     onDismiss = { showColorSheet = false }
                 )
@@ -1062,6 +1224,7 @@ fun NoteEditorScreen(
                 NotePropertiesSheet(
                     note = note,
                     language = uiPrefs.language,
+                    customColorLabels = uiPrefs.customColorLabels,
                     onSetType = onSetType,
                     onSelectColor = onSelectColor,
                     onSetFontStyle = onSetFontStyleOverride,
@@ -1126,6 +1289,28 @@ fun NoteEditorScreen(
                     dismissButton = {
                         TextButton(onClick = { showAddTagDialog = false }) { Text(strings.cancel) }
                     }
+                )
+            }
+
+            if (showSaveTemplateDialog) {
+                TemplateEditorDialog(
+                    initial = NoteTemplate(
+                        id = "custom_${UUID.randomUUID()}",
+                        name = note.title.ifBlank { strings.untitledNote },
+                        description = "",
+                        titlePattern = note.title,
+                        content = note.content,
+                        type = note.type,
+                        color = note.color,
+                        tags = note.tags,
+                        isBuiltIn = false
+                    ),
+                    uiPrefs = uiPrefs,
+                    onSave = { tpl ->
+                        onSaveAsTemplate(tpl)
+                        showSaveTemplateDialog = false
+                    },
+                    onDismiss = { showSaveTemplateDialog = false }
                 )
             }
         }

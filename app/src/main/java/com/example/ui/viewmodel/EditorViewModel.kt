@@ -7,11 +7,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.PreferencesRepository
+import com.example.data.model.BuiltInTemplates
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.Note
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteRevision
+import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
@@ -124,38 +126,73 @@ class EditorViewModel(
         noteId: String?,
         initialType: NoteType,
         initialVaulted: Boolean,
-        initialChecklist: Boolean = false
+        initialChecklist: Boolean = false,
+        templateId: String? = null
     ) {
         viewModelScope.launch {
             val hasPwd = notesRepository.hasVaultPassword()
             val unlocked = notesRepository.vaultUnlocked.value
+            val prefs = prefsRepository.uiPreferences.first()
 
             val note = if (noteId != null) {
                 notesRepository.getNoteById(noteId)
             } else {
                 val now = System.currentTimeMillis()
                 val newId = UUID.randomUUID().toString()
-                val seedContent = if (initialChecklist) {
-                    if (initialType == NoteType.MARKDOWN) "- [ ] " else "☐ "
-                } else {
-                    ""
+                val tpl = templateId?.takeIf { it.isNotBlank() }?.let { id ->
+                    BuiltInTemplates.findById(id, prefs.language, prefs.customTemplates)
                 }
-                Note(
-                    id = newId,
-                    title = "",
-                    content = seedContent,
-                    type = initialType,
-                    color = if (initialChecklist) NoteColor.SAGE else NoteColor.PAPER,
-                    tags = emptyList(),
-                    isPinned = false,
-                    isVaulted = initialVaulted && unlocked,
-                    isDeleted = false,
-                    createdAt = now,
-                    updatedAt = now,
-                    remoteFilename = NotesRepository.buildRemoteFilename("", newId, initialType, initialVaulted && unlocked),
-                    remoteEtag = null,
-                    syncStatus = SyncStatus.PENDING
-                )
+                if (tpl != null) {
+                    val resolvedTitle = BuiltInTemplates.resolvePlaceholders(
+                        tpl.titlePattern,
+                        now,
+                        prefs.language
+                    )
+                    val resolvedContent = BuiltInTemplates.resolvePlaceholders(
+                        tpl.content,
+                        now,
+                        prefs.language
+                    )
+                    val isVault = initialVaulted && unlocked
+                    Note(
+                        id = newId,
+                        title = resolvedTitle,
+                        content = resolvedContent,
+                        type = tpl.type,
+                        color = tpl.color,
+                        tags = tpl.tags,
+                        isPinned = false,
+                        isVaulted = isVault,
+                        isDeleted = false,
+                        createdAt = now,
+                        updatedAt = now,
+                        remoteFilename = NotesRepository.buildRemoteFilename(resolvedTitle, newId, tpl.type, isVault),
+                        remoteEtag = null,
+                        syncStatus = SyncStatus.PENDING
+                    )
+                } else {
+                    val seedContent = if (initialChecklist) {
+                        if (initialType == NoteType.MARKDOWN) "- [ ] " else "☐ "
+                    } else {
+                        ""
+                    }
+                    Note(
+                        id = newId,
+                        title = "",
+                        content = seedContent,
+                        type = initialType,
+                        color = if (initialChecklist) NoteColor.SAGE else NoteColor.PAPER,
+                        tags = emptyList(),
+                        isPinned = false,
+                        isVaulted = initialVaulted && unlocked,
+                        isDeleted = false,
+                        createdAt = now,
+                        updatedAt = now,
+                        remoteFilename = NotesRepository.buildRemoteFilename("", newId, initialType, initialVaulted && unlocked),
+                        remoteEtag = null,
+                        syncStatus = SyncStatus.PENDING
+                    )
+                }
             }
 
             if (note == null) {
@@ -448,6 +485,14 @@ class EditorViewModel(
             _uiState.value = latest.copy(
                 statusMessage = if (res.isSuccess) successMsg else errorMsg
             )
+        }
+    }
+
+    fun saveAsCustomTemplate(template: NoteTemplate, successMsg: String) {
+        viewModelScope.launch {
+            prefsRepository.saveCustomTemplate(template.copy(isBuiltIn = false))
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            _uiState.value = latest.copy(statusMessage = successMsg)
         }
     }
 

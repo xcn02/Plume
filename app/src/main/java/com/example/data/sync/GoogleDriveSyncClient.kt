@@ -86,6 +86,38 @@ class GoogleDriveSyncClient(
             }
         }
 
+    suspend fun getOrCreateSubfolderId(
+        accessToken: String,
+        parentFolderId: String,
+        subfolderName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val escapedName = subfolderName.replace("\\", "\\\\").replace("'", "\\'")
+            val matches = listFiles(
+                accessToken,
+                "'$parentFolderId' in parents and name='$escapedName' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+            )
+            matches.firstOrNull()?.id ?: run {
+                val metadata = JSONObject()
+                    .put("name", subfolderName)
+                    .put("mimeType", "application/vnd.google-apps.folder")
+                    .put("parents", org.json.JSONArray().put(parentFolderId))
+                    .toString()
+                val createRequest = Request.Builder()
+                    .url("https://www.googleapis.com/drive/v3/files?fields=id")
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(metadata.toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(createRequest).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException(driveError("création du sous-dossier", resp.code))
+                    }
+                    JSONObject(resp.body?.string().orEmpty()).getString("id")
+                }
+            }
+        }
+    }
+
     suspend fun listFilesInFolder(accessToken: String, folderId: String): Result<List<DriveFileItem>> =
         withContext(Dispatchers.IO) {
             runCatching { listFiles(accessToken, "'$folderId' in parents and trashed=false") }
@@ -138,12 +170,45 @@ class GoogleDriveSyncClient(
             }
         }
 
+    suspend fun downloadBinaryFile(accessToken: String, fileId: String): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(driveError("lecture binaire", response.code))
+                    }
+                    response.body?.bytes() ?: ByteArray(0)
+                }
+            }
+        }
+
     suspend fun uploadOrUpdateFile(
         accessToken: String,
         folderId: String,
         existingFileId: String?,
         filename: String,
         content: String
+    ): Result<Unit> = uploadOrUpdateBinaryFile(
+        accessToken = accessToken,
+        folderId = folderId,
+        existingFileId = existingFileId,
+        filename = filename,
+        bytes = content.toByteArray(Charsets.UTF_8),
+        mimeType = "text/plain; charset=utf-8"
+    )
+
+    suspend fun uploadOrUpdateBinaryFile(
+        accessToken: String,
+        folderId: String,
+        existingFileId: String?,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream"
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val metadataJson = JSONObject().apply {
@@ -156,7 +221,7 @@ class GoogleDriveSyncClient(
             val multipart = MultipartBody.Builder()
                 .setType("multipart/related".toMediaType())
                 .addPart(metadataJson.toRequestBody(jsonMediaType))
-                .addPart(content.toRequestBody(textMediaType))
+                .addPart(bytes.toRequestBody(mimeType.toMediaType()))
                 .build()
 
             val requestBuilder = Request.Builder()

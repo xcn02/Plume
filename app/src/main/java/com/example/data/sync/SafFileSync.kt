@@ -8,7 +8,10 @@ import com.example.data.model.SyncStatus
 import com.example.data.model.NoteType
 import java.util.UUID
 
-internal class SafFileSync(private val dao: NoteDao, private val files: SafDocumentStore) {
+internal class SafFileSync(
+    private val dao: NoteDao,
+    private val files: SafDocumentStore
+) {
     suspend fun conflicts(settings: SyncSettings): List<SafConflictLabel> {
         if (!settings.saf.enabled) return emptyList()
         return dao.getSafSyncRecords(settings.saf.folderUri)

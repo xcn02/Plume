@@ -377,13 +377,32 @@ object RichSpanEngine {
     }
 }
 
+object InNoteSearchHelper {
+    fun findMatches(text: String, query: String): List<IntRange> {
+        val needle = query.trim()
+        if (needle.isEmpty() || text.isEmpty()) return emptyList()
+        val matches = mutableListOf<IntRange>()
+        var startIdx = 0
+        while (startIdx <= text.length - needle.length) {
+            val found = text.indexOf(needle, startIndex = startIdx, ignoreCase = true)
+            if (found < 0) break
+            val endInclusive = found + needle.length - 1
+            matches.add(found..endInclusive)
+            startIdx = found + needle.length
+        }
+        return matches
+    }
+}
+
 class SimpleRichTextVisualTransformation(
     private val spans: List<RichSpan>,
     private val baseFontSize: TextUnit,
     private val isDark: Boolean,
     private val accentColor: Color,
     private val linkColor: Color,
-    private val mutedColor: Color
+    private val mutedColor: Color,
+    private val searchQuery: String = "",
+    private val activeMatchIndex: Int = 0
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
@@ -515,6 +534,24 @@ class SimpleRichTextVisualTransformation(
                     )
                 }
             }
+
+            // In-note search match highlights
+            val searchMatches = InNoteSearchHelper.findMatches(raw, searchQuery)
+            val normalMatchBg = if (isDark) Color(0xFF6B5312) else Color(0xFFFFE082)
+            val activeMatchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFA726)
+            val activeMatchFg = if (isDark) Color.White else Color(0xFF1E1D1B)
+            searchMatches.forEachIndexed { idx, range ->
+                val isCurrent = idx == activeMatchIndex.coerceIn(0, (searchMatches.size - 1).coerceAtLeast(0))
+                addStyle(
+                    SpanStyle(
+                        background = if (isCurrent) activeMatchBg else normalMatchBg,
+                        color = if (isCurrent) activeMatchFg else Color.Unspecified,
+                        fontWeight = if (isCurrent) FontWeight.Bold else null
+                    ),
+                    range.first,
+                    range.last + 1
+                )
+            }
         }
         return TransformedText(styled, OffsetMapping.Identity)
     }
@@ -528,7 +565,9 @@ class MarkdownLiveVisualTransformation(
     private val codeBg: Color,
     private val highlightBg: Color,
     private val mutedSyntaxColor: Color,
-    private val bodyFontFamily: FontFamily
+    private val bodyFontFamily: FontFamily,
+    private val searchQuery: String = "",
+    private val activeMatchIndex: Int = 0
 ) : VisualTransformation {
 
     override fun filter(text: AnnotatedString): TransformedText {
@@ -766,6 +805,24 @@ class MarkdownLiveVisualTransformation(
                     SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
                     m.range.first,
                     m.range.last + 1
+                )
+            }
+
+            // 3. In-note search match highlights
+            val searchMatches = InNoteSearchHelper.findMatches(raw, searchQuery)
+            val normalMatchBg = if (isDark) Color(0xFF6B5312) else Color(0xFFFFE082)
+            val activeMatchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFA726)
+            val activeMatchFg = if (isDark) Color.White else Color(0xFF1E1D1B)
+            searchMatches.forEachIndexed { idx, range ->
+                val isCurrent = idx == activeMatchIndex.coerceIn(0, (searchMatches.size - 1).coerceAtLeast(0))
+                addStyle(
+                    SpanStyle(
+                        background = if (isCurrent) activeMatchBg else normalMatchBg,
+                        color = if (isCurrent) activeMatchFg else Color.Unspecified,
+                        fontWeight = if (isCurrent) FontWeight.Bold else null
+                    ),
+                    range.first,
+                    range.last + 1
                 )
             }
         }
