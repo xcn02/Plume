@@ -420,6 +420,14 @@ private fun buildRichSimpleAnnotated(
     searchQuery: String = ""
 ): AnnotatedString = buildAnnotatedString {
     append(line)
+    val trimmedStart = line.indexOfFirst { !it.isWhitespace() }
+    if (trimmedStart >= 0 && line.substring(trimmedStart).startsWith("• ")) {
+        addStyle(
+            SpanStyle(color = linkColor, fontWeight = FontWeight.Bold),
+            trimmedStart,
+            (trimmedStart + 1).coerceAtMost(line.length)
+        )
+    }
     Regex("https?://\\S+").findAll(line).forEach { m ->
         addStyle(
             SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
@@ -435,14 +443,21 @@ private fun buildRichSimpleAnnotated(
                 if (span.underline) add(TextDecoration.Underline)
                 if (span.strikethrough) add(TextDecoration.LineThrough)
             }
+            val scale = span.fontScale
+            val family = if (span.bold && scale != null && scale >= 1.15f) {
+                FrauncesFontFamily
+            } else {
+                null
+            }
             addStyle(
                 SpanStyle(
+                    fontFamily = family,
                     fontWeight = if (span.bold) FontWeight.Bold else null,
                     fontStyle = if (span.italic) FontStyle.Italic else null,
                     textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
                     color = RichTextCodec.parseHexColor(span.textColorHex, isDark) ?: Color.Unspecified,
                     background = RichTextCodec.parseHighlightColor(span.highlightHex, isDark) ?: Color.Unspecified,
-                    fontSize = span.fontScale?.takeIf { it != 1.0f }?.let { (baseFontSizeSp * it).sp }
+                    fontSize = scale?.takeIf { it != 1.0f }?.let { (baseFontSizeSp * it).sp }
                         ?: androidx.compose.ui.unit.TextUnit.Unspecified
                 ),
                 s,
@@ -563,7 +578,7 @@ private fun buildInlineMarkdown(
     searchQuery: String = ""
 ): AnnotatedString {
     val tokenRegex = Regex(
-        """(<span style="color:(#[0-9A-Fa-f]{6})">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6})">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
+        """(<span style="color:(#[0-9A-Fa-f]{6});?">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
     )
     return buildAnnotatedString {
         var lastIndex = 0

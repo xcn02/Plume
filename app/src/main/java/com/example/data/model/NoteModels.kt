@@ -43,6 +43,7 @@ data class NoteTemplate(
     val description: String = "",
     val titlePattern: String,
     val content: String,
+    val formattingJson: String = "",
     val type: NoteType = NoteType.MARKDOWN,
     val color: NoteColor = NoteColor.PAPER,
     val tags: List<String> = emptyList(),

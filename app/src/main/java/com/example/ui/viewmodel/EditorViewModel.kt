@@ -20,6 +20,7 @@ import com.example.data.model.SyncStatus
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.NoteExportFormat
+import com.example.ui.components.RichTextCodec
 import com.example.widget.PlumeWidgetUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,7 +55,8 @@ sealed interface EditorUiState {
 
 private data class EditorSnapshot(
     val content: String,
-    val formattingJson: String
+    val formattingJson: String,
+    val type: NoteType? = null
 )
 
 class EditorViewModel(
@@ -153,6 +155,18 @@ class EditorViewModel(
                         now,
                         prefs.language
                     )
+                    val resolvedFormatting = if (tpl.type == NoteType.SIMPLE && tpl.formattingJson.isNotBlank()) {
+                        val initialSpans = RichTextCodec.decodeSpans(tpl.formattingJson)
+                        val adjusted = com.example.ui.components.RichSpanEngine.adjustSpansForTextChange(
+                            spans = initialSpans,
+                            oldText = tpl.content,
+                            newText = resolvedContent,
+                            activeStyle = com.example.ui.components.RichTextStyleState()
+                        )
+                        RichTextCodec.encodeSpans(adjusted)
+                    } else {
+                        ""
+                    }
                     val isVault = initialVaulted && unlocked
                     Note(
                         id = newId,
@@ -168,7 +182,8 @@ class EditorViewModel(
                         updatedAt = now,
                         remoteFilename = NotesRepository.buildRemoteFilename(resolvedTitle, newId, tpl.type, isVault),
                         remoteEtag = null,
-                        syncStatus = SyncStatus.PENDING
+                        syncStatus = SyncStatus.PENDING,
+                        formattingJson = resolvedFormatting
                     )
                 } else {
                     val seedContent = if (initialChecklist) {
@@ -265,7 +280,7 @@ class EditorViewModel(
             nextContent.endsWith('\n') ||
             nextContent.endsWith(' ')
         if (shouldPush) {
-            val snap = EditorSnapshot(note.content, note.formattingJson)
+            val snap = EditorSnapshot(note.content, note.formattingJson, note.type)
             if (undoStack.lastOrNull() != snap) {
                 undoStack.addLast(snap)
                 if (undoStack.size > 35) undoStack.removeFirst()
@@ -278,10 +293,14 @@ class EditorViewModel(
     fun undo() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson))
+        redoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson, current.note.type))
         if (redoStack.size > 35) redoStack.removeFirst()
         _uiState.value = current.copy(
-            note = current.note.copy(content = prev.content, formattingJson = prev.formattingJson),
+            note = current.note.copy(
+                content = prev.content,
+                formattingJson = prev.formattingJson,
+                type = prev.type ?: current.note.type
+            ),
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -291,10 +310,14 @@ class EditorViewModel(
     fun redo() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson))
+        undoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson, current.note.type))
         if (undoStack.size > 35) undoStack.removeFirst()
         _uiState.value = current.copy(
-            note = current.note.copy(content = next.content, formattingJson = next.formattingJson),
+            note = current.note.copy(
+                content = next.content,
+                formattingJson = next.formattingJson,
+                type = next.type ?: current.note.type
+            ),
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -318,11 +341,38 @@ class EditorViewModel(
     }
 
     fun setType(newType: NoteType) {
-        updateCurrentNote { it.copy(type = newType) }
         val current = (_uiState.value as? EditorUiState.Ready) ?: return
-        if (newType == NoteType.SIMPLE && current.isPreviewMode) {
-            _uiState.value = current.copy(isPreviewMode = false)
+        val note = current.note
+        if (note.type == newType) return
+
+        recordUndoSnapshotIfNeeded(note, force = true, nextContent = note.content)
+        val updatedNote = when {
+            note.type == NoteType.MARKDOWN && newType == NoteType.SIMPLE -> {
+                val (cleanText, richSpans) = RichTextCodec.markdownToSimpleRich(note.content)
+                note.copy(
+                    type = NoteType.SIMPLE,
+                    content = cleanText,
+                    formattingJson = RichTextCodec.encodeSpans(richSpans)
+                )
+            }
+            note.type == NoteType.SIMPLE && newType == NoteType.MARKDOWN -> {
+                val spans = RichTextCodec.decodeSpans(note.formattingJson)
+                val mdText = RichTextCodec.simpleRichToMarkdown(note.content, spans)
+                note.copy(
+                    type = NoteType.MARKDOWN,
+                    content = mdText,
+                    formattingJson = ""
+                )
+            }
+            else -> note.copy(type = newType)
         }
+        _uiState.value = current.copy(
+            note = updatedNote,
+            isPreviewMode = if (newType == NoteType.SIMPLE) false else current.isPreviewMode,
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty()
+        )
+        scheduleAutosave()
     }
 
     fun setColor(color: NoteColor) {

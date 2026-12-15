@@ -93,6 +93,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -802,7 +803,7 @@ fun NotesHomeScreen(
                         }
                     }
 
-                    // External .md/.txt file + Linked Markdown Workspace folder menu
+                    // Open local external file or link workspace folder
                     Box {
                         IconButton(
                             onClick = { filesMenuExpanded = true },
@@ -811,7 +812,11 @@ fun NotesHomeScreen(
                             Icon(
                                 imageVector = Icons.Outlined.FolderOpen,
                                 contentDescription = strings.openExternalFile,
-                                tint = if (hasLinkedFolder) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                tint = if (hasLinkedFolder) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
                             )
                         }
                         DropdownMenu(
@@ -875,66 +880,66 @@ fun NotesHomeScreen(
                         )
                     }
 
-                    // 4-mode View Switcher (Grid, List, Compact, Vertical Tabs)
+                    // View mode switcher (Grid, List, Compact, Vertical Tabs)
                     Box {
                         IconButton(
                             onClick = { viewModeMenuExpanded = true },
-                    modifier = Modifier.testTag("toggle_layout_button")
-                ) {
-                    Icon(
-                        imageVector = when (uiState.uiPreferences.viewMode) {
-                            HomeViewMode.GRID -> Icons.Default.GridView
-                            HomeViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
-                            HomeViewMode.COMPACT -> Icons.Default.ViewHeadline
-                            HomeViewMode.VERTICAL_TABS -> Icons.Default.ViewSidebar
-                        },
-                        contentDescription = strings.viewModeLabel
-                    )
-                }
-                DropdownMenu(
-                    expanded = viewModeMenuExpanded,
-                    onDismissRequest = { viewModeMenuExpanded = false }
-                ) {
-                    val currentMode = uiState.uiPreferences.viewMode
-                    val modes = listOf(
-                        Triple(HomeViewMode.GRID, strings.gridView, Icons.Default.GridView),
-                        Triple(HomeViewMode.LIST, strings.listView, Icons.AutoMirrored.Filled.ViewList),
-                        Triple(HomeViewMode.COMPACT, strings.compactView, Icons.Default.ViewHeadline),
-                        Triple(HomeViewMode.VERTICAL_TABS, strings.verticalTabsView, Icons.Default.ViewSidebar)
-                    )
-                    modes.forEach { (mode, label, icon) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            leadingIcon = { Icon(icon, contentDescription = null) },
-                            trailingIcon = if (currentMode == mode) {
-                                {
-                                    Icon(
-                                        Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else null,
-                            onClick = {
-                                viewModeMenuExpanded = false
-                                onSelectViewMode(mode)
-                            },
-                            modifier = Modifier.testTag("view_mode_${mode.name}")
+                            modifier = Modifier.testTag("toggle_layout_button")
+                        ) {
+                            Icon(
+                                imageVector = when (uiState.uiPreferences.viewMode) {
+                                    HomeViewMode.GRID -> Icons.Default.GridView
+                                    HomeViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                    HomeViewMode.COMPACT -> Icons.Default.ViewHeadline
+                                    HomeViewMode.VERTICAL_TABS -> Icons.Default.ViewSidebar
+                                },
+                                contentDescription = strings.viewModeLabel
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = viewModeMenuExpanded,
+                            onDismissRequest = { viewModeMenuExpanded = false }
+                        ) {
+                            val currentMode = uiState.uiPreferences.viewMode
+                            val modes = listOf(
+                                Triple(HomeViewMode.GRID, strings.gridView, Icons.Default.GridView),
+                                Triple(HomeViewMode.LIST, strings.listView, Icons.AutoMirrored.Filled.ViewList),
+                                Triple(HomeViewMode.COMPACT, strings.compactView, Icons.Default.ViewHeadline),
+                                Triple(HomeViewMode.VERTICAL_TABS, strings.verticalTabsView, Icons.Default.ViewSidebar)
+                            )
+                            modes.forEach { (mode, label, icon) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { Icon(icon, contentDescription = null) },
+                                    trailingIcon = if (currentMode == mode) {
+                                        {
+                                            Icon(
+                                                Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        viewModeMenuExpanded = false
+                                        onSelectViewMode(mode)
+                                    },
+                                    modifier = Modifier.testTag("view_mode_${mode.name}")
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("home_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = strings.settingsTitle
                         )
                     }
-                }
-            }
-
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("home_settings_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = strings.settingsTitle
-                )
-            }
-        },
+                },
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.background
         )
@@ -1051,13 +1056,31 @@ fun NotesHomeScreen(
                 uiState.externalOpenFiles.isEmpty() &&
                 !hasLinkedFolder
 
+            val hasActiveFilters = uiState.colorFilter != null ||
+                uiState.tagFilter != null ||
+                uiState.searchQuery.isNotBlank() ||
+                uiState.typeFilter != NoteFilterType.ALL
+
             if (allEmpty && !uiState.isLoading) {
-                EmptyNotesState(
-                    onCreateSimple = { onCreateNote(NoteType.SIMPLE) },
-                    onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) },
-                    onCreateChecklist = onCreateChecklist,
-                    onCreateFromTemplate = { showTemplatesSheet = true }
-                )
+                if (hasActiveFilters) {
+                    FilteredEmptyState(
+                        onResetFilters = {
+                            onSelectFilterType(NoteFilterType.ALL)
+                            val colorF = uiState.colorFilter
+                            if (colorF != null) onToggleColorFilter(colorF)
+                            val tagF = uiState.tagFilter
+                            if (tagF != null) onToggleTagFilter(tagF)
+                            onSearchChange("")
+                        }
+                    )
+                } else {
+                    EmptyNotesState(
+                        onCreateSimple = { onCreateNote(NoteType.SIMPLE) },
+                        onCreateMarkdown = { onCreateNote(NoteType.MARKDOWN) },
+                        onCreateChecklist = onCreateChecklist,
+                        onCreateFromTemplate = { showTemplatesSheet = true }
+                    )
+                }
             } else {
                 when (uiState.uiPreferences.viewMode) {
                     HomeViewMode.VERTICAL_TABS -> {
@@ -1699,3 +1722,51 @@ private fun EmptyNotesState(
         }
     }
 }
+
+@Composable
+private fun FilteredEmptyState(onResetFilters: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.size(72.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "Aucune note ne correspond",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Aucune note ne correspond aux filtres ou à la recherche active.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 300.dp)
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(
+            onClick = onResetFilters,
+            modifier = Modifier.testTag("reset_filters_button")
+        ) {
+            Text("Réinitialiser les filtres")
+        }
+    }
+}
+

@@ -386,7 +386,29 @@ class NotesViewModel(
     }
 
     fun setInlineNoteType(noteId: String, type: NoteType) {
-        updateInlineNoteProperty(noteId) { it.copy(type = type) }
+        updateInlineNoteProperty(noteId) { note ->
+            when {
+                note.type == type -> note
+                note.type == NoteType.MARKDOWN && type == NoteType.SIMPLE -> {
+                    val (cleanText, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(note.content)
+                    note.copy(
+                        type = NoteType.SIMPLE,
+                        content = cleanText,
+                        formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(spans)
+                    )
+                }
+                note.type == NoteType.SIMPLE && type == NoteType.MARKDOWN -> {
+                    val spans = com.example.ui.components.RichTextCodec.decodeSpans(note.formattingJson)
+                    val mdText = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(note.content, spans)
+                    note.copy(
+                        type = NoteType.MARKDOWN,
+                        content = mdText,
+                        formattingJson = ""
+                    )
+                }
+                else -> note.copy(type = type)
+            }
+        }
     }
 
     fun setInlineNoteColor(noteId: String, color: NoteColor) {

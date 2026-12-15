@@ -537,6 +537,126 @@ class PlumeUnitTest {
     }
 
     @Test
+    fun `markdownToSimpleRich converts headings, lists, checklists and multiple inline styles with exact spans`() {
+        val md = """
+            # Grand Titre
+            ## Sous-titre
+            ### Section
+            > Citation importante
+            - **Terme** : *Définition* et ***les deux***
+            - ~~barré~~, <u>souligné</u>, ==jaune== et <span style="color:#C14E22">terracotta</span>
+            - [ ] À faire
+            - [x] Fait
+            ---
+        """.trimIndent()
+
+        val (plain, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(md)
+        val lines = plain.lines()
+        assertEquals("Grand Titre", lines[0])
+        assertEquals("Sous-titre", lines[1])
+        assertEquals("Section", lines[2])
+        assertEquals("Citation importante", lines[3])
+        assertEquals("• Terme : Définition et les deux", lines[4])
+        assertEquals("• barré, souligné, jaune et terracotta", lines[5])
+        assertEquals("☐ À faire", lines[6])
+        assertEquals("☑ Fait", lines[7])
+        assertEquals("──────────", lines[8])
+
+        fun spanText(s: com.example.ui.components.RichSpan) = plain.substring(s.start, s.end)
+
+        assertEquals(true, spans.any { spanText(it) == "Grand Titre" && it.bold && it.fontScale == 1.5f })
+        assertEquals(true, spans.any { spanText(it) == "Sous-titre" && it.bold && it.fontScale == 1.25f })
+        assertEquals(true, spans.any { spanText(it) == "Section" && it.bold && it.fontScale == 1.15f })
+        assertEquals(true, spans.any { spanText(it) == "Citation importante" && it.italic })
+        assertEquals(true, spans.any { spanText(it) == "Terme" && it.bold && !it.italic })
+        assertEquals(true, spans.any { spanText(it) == "Définition" && it.italic && !it.bold })
+        assertEquals(true, spans.any { spanText(it) == "les deux" && it.bold && it.italic })
+        assertEquals(true, spans.any { spanText(it) == "barré" && it.strikethrough })
+        assertEquals(true, spans.any { spanText(it) == "souligné" && it.underline })
+        assertEquals(true, spans.any { spanText(it) == "jaune" && it.highlightHex == "#FFF176" })
+        assertEquals(true, spans.any { spanText(it) == "terracotta" && it.textColorHex == "#C14E22" })
+    }
+
+    @Test
+    fun `simpleRichToMarkdown roundtrips headings, checklists, bullets, dividers and inline formatting`() {
+        val originalMd = """
+            # Titre Principal
+            ## Section
+            - **Mot clé** et *note*
+            - [ ] Tâche ouverte
+            - [x] Tâche terminée
+            ---
+            Texte ==surligné== et <span style="color:#1E5BB8">bleu</span>
+        """.trimIndent()
+
+        val (plain, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(originalMd)
+        val roundtripped = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(plain, spans)
+        assertEquals(originalMd, roundtripped)
+    }
+
+    @Test
+    fun `editorViewModel setType converts markdown to simple even from preview mode and undo restores format`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val created = app.notesRepository.createNote(NoteType.MARKDOWN).copy(
+                title = "Note test",
+                content = "## Ordre du jour\n- **Point** important\n- [ ] Action"
+            )
+            app.notesRepository.saveNote(created)
+
+            val vm = com.example.ui.viewmodel.EditorViewModel(
+                appContext = app,
+                notesRepository = app.notesRepository,
+                backupManager = app.backupManager,
+                prefsRepository = app.preferencesRepository
+            )
+            vm.loadNote(
+                noteId = created.id,
+                initialType = NoteType.MARKDOWN,
+                initialVaulted = false
+            )
+            // Wait until Ready state loads
+            var attempts = 0
+            while (vm.uiState.value !is com.example.ui.viewmodel.EditorUiState.Ready && attempts < 80) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                kotlinx.coroutines.delay(25)
+                attempts++
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(NoteType.MARKDOWN, ready.note.type)
+
+            // Turn on preview mode first, then switch to SIMPLE
+            vm.togglePreviewMode()
+            vm.setType(NoteType.SIMPLE)
+
+            val afterSimple = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(NoteType.SIMPLE, afterSimple.note.type)
+            assertEquals(false, afterSimple.isPreviewMode)
+            assertEquals("Ordre du jour\n• Point important\n☐ Action", afterSimple.note.content)
+            val convertedSpans = com.example.ui.components.RichTextCodec.decodeSpans(afterSimple.note.formattingJson)
+            assertEquals(true, convertedSpans.any { afterSimple.note.content.substring(it.start, it.end) == "Ordre du jour" && it.bold && it.fontScale == 1.25f })
+            assertEquals(true, convertedSpans.any { afterSimple.note.content.substring(it.start, it.end) == "Point" && it.bold })
+
+            // Switch back to MARKDOWN
+            vm.setType(NoteType.MARKDOWN)
+            val afterBackToMd = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(NoteType.MARKDOWN, afterBackToMd.note.type)
+            assertEquals("## Ordre du jour\n- **Point** important\n- [ ] Action", afterBackToMd.note.content)
+            assertEquals("", afterBackToMd.note.formattingJson)
+
+            // Undo restores SIMPLE with formattingJson
+            vm.undo()
+            val afterUndo = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(NoteType.SIMPLE, afterUndo.note.type)
+            assertEquals("Ordre du jour\n• Point important\n☐ Action", afterUndo.note.content)
+            assertNotEquals("", afterUndo.note.formattingJson)
+
+            app.notesRepository.hardDeleteNote(created.id)
+        }
+    }
+
+    @Test
     fun `main activity launches and renders home screen cleanly`() {
         val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java)
         val activity = controller.setup().get()

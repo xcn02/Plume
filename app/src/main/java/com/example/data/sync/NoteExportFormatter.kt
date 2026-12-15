@@ -184,61 +184,8 @@ object NoteExportFormatter {
 """.trimIndent()
     }
 
-    internal fun simpleRichTextToMarkdown(text: String, spans: List<RichSpan>, includeHtml: Boolean = true): String {
-        if (text.isEmpty()) return ""
-        val sb = StringBuilder()
-        var index = 0
-        val lines = text.split('\n')
-        for ((lineIdx, line) in lines.withIndex()) {
-            val lineStart = index
-            val lineEnd = lineStart + line.length
-            val lineSpans = spans.filter { it.start < lineEnd && it.end > lineStart }
-            val maxScale = lineSpans.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f
-            when {
-                maxScale >= 1.45f && line.isNotBlank() -> sb.append("# ")
-                maxScale >= 1.20f && line.isNotBlank() -> sb.append("## ")
-            }
-
-            if (line.isNotEmpty()) {
-                val cuts = sortedSetOf(lineStart, lineEnd)
-                for (sp in lineSpans) {
-                    cuts.add(sp.start.coerceIn(lineStart, lineEnd))
-                    cuts.add(sp.end.coerceIn(lineStart, lineEnd))
-                }
-                val points = cuts.toList()
-                for (i in 0 until points.size - 1) {
-                    val segStart = points[i]
-                    val segEnd = points[i + 1]
-                    if (segEnd <= segStart) continue
-                    var seg = text.substring(segStart, segEnd)
-                    val active = lineSpans.filter { it.start <= segStart && it.end >= segEnd }
-                    if (active.isNotEmpty()) {
-                        val isBold = active.any { it.bold }
-                        val isItalic = active.any { it.italic }
-                        val isStrike = active.any { it.strikethrough }
-                        val isUnderline = active.any { it.underline }
-                        val colorHex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
-                        val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
-
-                        if (isBold) seg = "**$seg**"
-                        if (isItalic) seg = "*$seg*"
-                        if (isStrike) seg = "~~$seg~~"
-                        if (includeHtml && isUnderline) seg = "<u>$seg</u>"
-                        if (includeHtml && !hlHex.isNullOrBlank()) {
-                            seg = "<mark style=\"background-color:$hlHex;\">$seg</mark>"
-                        }
-                        if (includeHtml && !colorHex.isNullOrBlank()) {
-                            seg = "<span style=\"color:$colorHex;\">$seg</span>"
-                        }
-                    }
-                    sb.append(seg)
-                }
-            }
-            if (lineIdx < lines.lastIndex) sb.append('\n')
-            index = lineEnd + 1
-        }
-        return sb.toString()
-    }
+    internal fun simpleRichTextToMarkdown(text: String, spans: List<RichSpan>, includeHtml: Boolean = true): String =
+        RichTextCodec.simpleRichToMarkdown(text, spans, includeHtml)
 
     private fun simpleRichTextToHtml(text: String, spans: List<RichSpan>): String {
         if (text.isEmpty()) return "<p></p>"

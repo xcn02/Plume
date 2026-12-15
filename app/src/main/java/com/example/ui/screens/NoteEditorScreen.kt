@@ -275,10 +275,17 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Keep TextFieldValue and rich spans synced when checkboxes or external updates modify content
+            // Keep TextFieldValue and rich spans synced when checkboxes, mode conversion or external updates modify content
             LaunchedEffect(note.content, note.formattingJson) {
                 if (bodyFieldValue.text != note.content) {
-                    bodyFieldValue = bodyFieldValue.copy(text = note.content)
+                    val maxLen = note.content.length
+                    bodyFieldValue = bodyFieldValue.copy(
+                        text = note.content,
+                        selection = TextRange(
+                            bodyFieldValue.selection.start.coerceIn(0, maxLen),
+                            bodyFieldValue.selection.end.coerceIn(0, maxLen)
+                        )
+                    )
                 }
                 val decoded = RichTextCodec.decodeSpans(note.formattingJson)
                 if (decoded != richSpans) {
@@ -287,7 +294,7 @@ fun NoteEditorScreen(
             }
 
             // Update active typing style indicator whenever cursor/selection moves
-            LaunchedEffect(bodyFieldValue.selection, richSpans) {
+            LaunchedEffect(bodyFieldValue.selection, richSpans, note.type) {
                 if (note.type == NoteType.SIMPLE) {
                     activeSimpleStyle = RichSpanEngine.styleAt(
                         richSpans,
@@ -463,13 +470,25 @@ fun NoteEditorScreen(
                                 FilterChip(
                                     selected = note.type == NoteType.SIMPLE,
                                     onClick = { onSetType(NoteType.SIMPLE) },
-                                    label = { Text(strings.simpleNote) },
+                                    label = {
+                                        Text(
+                                            text = strings.simpleNote,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
                                     modifier = Modifier.testTag("editor_mode_simple")
                                 )
                                 FilterChip(
                                     selected = note.type == NoteType.MARKDOWN,
                                     onClick = { onSetType(NoteType.MARKDOWN) },
-                                    label = { Text("MD") },
+                                    label = {
+                                        Text(
+                                            text = "MD",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
                                     modifier = Modifier.testTag("editor_mode_markdown")
                                 )
                             }
@@ -497,52 +516,6 @@ fun NoteEditorScreen(
                                     tint = if (uiState.isPreviewMode) note.color.accent else MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            IconButton(
-                                onClick = { showPropertiesSheet = true },
-                                modifier = Modifier.testTag("editor_properties_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = strings.propertiesTitle
-                                )
-                            }
-                            IconButton(
-                                onClick = { showColorSheet = true },
-                                modifier = Modifier.testTag("editor_color_button")
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(note.color.accent)
-                                        .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Palette,
-                                        contentDescription = strings.colorLabel,
-                                        tint = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (showFindBar) {
-                                        showFindBar = false
-                                        findQuery = ""
-                                    } else {
-                                        showFindBar = true
-                                    }
-                                },
-                                modifier = Modifier.testTag("editor_find_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = strings.findInNoteLabel,
-                                    tint = if (showFindBar) note.color.accent else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
                             Box {
                                 IconButton(
                                     onClick = { showOverflowMenu = true },
@@ -559,7 +532,12 @@ fun NoteEditorScreen(
                                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            showFindBar = true
+                                            if (showFindBar) {
+                                                showFindBar = false
+                                                findQuery = ""
+                                            } else {
+                                                showFindBar = true
+                                            }
                                         },
                                         modifier = Modifier.testTag("editor_find_menu")
                                     )
@@ -615,6 +593,40 @@ fun NoteEditorScreen(
                                         )
                                     } else {
                                         DropdownMenuItem(
+                                            text = { Text("${strings.colorLabel} : ${uiPrefs.colorLabel(note.color)}") },
+                                            leadingIcon = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(note.color.accent)
+                                                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f), CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Palette,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.surface,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showColorSheet = true
+                                            },
+                                            modifier = Modifier.testTag("editor_color_menu")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.propertiesTitle) },
+                                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showPropertiesSheet = true
+                                            },
+                                            modifier = Modifier.testTag("editor_properties_menu")
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text(if (note.isPinned) strings.unpinAction else strings.pinAction) },
                                             leadingIcon = {
                                                 Icon(
@@ -625,14 +637,6 @@ fun NoteEditorScreen(
                                             onClick = {
                                                 showOverflowMenu = false
                                                 onTogglePin()
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(strings.propertiesTitle) },
-                                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showPropertiesSheet = true
                                             }
                                         )
                                         DropdownMenuItem(
@@ -1300,6 +1304,7 @@ fun NoteEditorScreen(
                         description = "",
                         titlePattern = note.title,
                         content = note.content,
+                        formattingJson = note.formattingJson,
                         type = note.type,
                         color = note.color,
                         tags = note.tags,

@@ -392,6 +392,7 @@ fun TemplateEditorDialog(
     var description by remember(initial.id) { mutableStateOf(initial.description) }
     var titlePattern by remember(initial.id) { mutableStateOf(initial.titlePattern) }
     var content by remember(initial.id) { mutableStateOf(initial.content) }
+    var formattingJson by remember(initial.id) { mutableStateOf(initial.formattingJson) }
     var type by remember(initial.id) { mutableStateOf(initial.type) }
     var color by remember(initial.id) { mutableStateOf(initial.color) }
 
@@ -432,12 +433,26 @@ fun TemplateEditorDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = type == NoteType.SIMPLE,
-                        onClick = { type = NoteType.SIMPLE },
+                        onClick = {
+                            if (type == NoteType.MARKDOWN) {
+                                val (plain, spans) = RichTextCodec.markdownToSimpleRich(content)
+                                content = plain
+                                formattingJson = RichTextCodec.encodeSpans(spans)
+                            }
+                            type = NoteType.SIMPLE
+                        },
                         label = { Text(strings.simpleNote) }
                     )
                     FilterChip(
                         selected = type == NoteType.MARKDOWN,
-                        onClick = { type = NoteType.MARKDOWN },
+                        onClick = {
+                            if (type == NoteType.SIMPLE) {
+                                val spans = RichTextCodec.decodeSpans(formattingJson)
+                                content = RichTextCodec.simpleRichToMarkdown(content, spans)
+                                formattingJson = ""
+                            }
+                            type = NoteType.MARKDOWN
+                        },
                         label = { Text(strings.markdownNote) }
                     )
                 }
@@ -512,6 +527,7 @@ fun TemplateEditorDialog(
                             description = description.trim(),
                             titlePattern = titlePattern,
                             content = content,
+                            formattingJson = if (type == NoteType.SIMPLE) formattingJson else "",
                             type = type,
                             color = color,
                             isBuiltIn = false

@@ -138,6 +138,369 @@ object RichTextCodec {
             alpha = color.alpha
         )
     }
+
+    private data class StyledChar(
+        val ch: Char,
+        val style: RichTextStyleState
+    )
+
+    private val inlineMarkdownRegex = Regex(
+        """(<span\s+style="color:(#[0-9A-Fa-f]{6});?">([^\n]*?)</span>|<mark\s+style="background-color:(#[0-9A-Fa-f]{6});?">([^\n]*?)</mark>|<u>([^\n]*?)</u>|<small>([^\n]*?)</small>|<big>([^\n]*?)</big>|\[([^\]\n]+)\]\(([^)\n]+)\)|`([^`\n]+)`|\*\*\*(?!\s)([^\n]+?)(?<!\s)\*\*\*(?!\*)|\*\*(?!\s)([^\n]+?)(?<!\s)\*\*(?!\*)|==([^\n=]+?)==|~~([^\n~]+?)~~|(?<!\*)\*(?!\s)([^\n*]+?)(?<!\s)\*(?!\*))"""
+    )
+
+    fun convertMarkdownContentToSimpleRich(md: String): Pair<String, List<RichSpan>> =
+        markdownToSimpleRich(md)
+
+    fun markdownToSimpleRich(md: String): Pair<String, List<RichSpan>> {
+        if (md.isEmpty()) return "" to emptyList()
+
+        val allChars = mutableListOf<StyledChar>()
+        val lines = md.split('\n')
+        var inCodeBlock = false
+        var firstEmittedLine = true
+
+        fun appendPlain(str: String, style: RichTextStyleState = RichTextStyleState()) {
+            str.forEach { ch -> allChars.add(StyledChar(ch, style)) }
+        }
+
+        fun parseInlineStyled(input: String, currentStyle: RichTextStyleState) {
+            if (input.isEmpty()) return
+            var pos = 0
+            for (match in inlineMarkdownRegex.findAll(input)) {
+                if (match.range.first > pos) {
+                    appendPlain(input.substring(pos, match.range.first), currentStyle)
+                }
+                val colorHex = match.groups[2]?.value
+                val colorBody = match.groups[3]?.value
+                val markHex = match.groups[4]?.value
+                val markBody = match.groups[5]?.value
+                val underlineBody = match.groups[6]?.value
+                val smallBody = match.groups[7]?.value
+                val bigBody = match.groups[8]?.value
+                val linkLabel = match.groups[9]?.value
+                val linkUrl = match.groups[10]?.value
+                val codeBody = match.groups[11]?.value
+                val boldItalicBody = match.groups[12]?.value
+                val boldBody = match.groups[13]?.value
+                val highlightBody = match.groups[14]?.value
+                val strikeBody = match.groups[15]?.value
+                val italicBody = match.groups[16]?.value
+
+                when {
+                    colorHex != null && colorBody != null -> {
+                        parseInlineStyled(colorBody, currentStyle.copy(textColorHex = colorHex.uppercase()))
+                    }
+                    markHex != null && markBody != null -> {
+                        parseInlineStyled(markBody, currentStyle.copy(highlightHex = markHex.uppercase()))
+                    }
+                    underlineBody != null -> {
+                        parseInlineStyled(underlineBody, currentStyle.copy(underline = true))
+                    }
+                    smallBody != null -> {
+                        parseInlineStyled(smallBody, currentStyle.copy(fontScale = 0.85f))
+                    }
+                    bigBody != null -> {
+                        parseInlineStyled(bigBody, currentStyle.copy(fontScale = 1.25f))
+                    }
+                    linkLabel != null && linkUrl != null -> {
+                        if (linkLabel.equals(linkUrl, ignoreCase = true) || !linkUrl.startsWith("http", ignoreCase = true)) {
+                            appendPlain(linkLabel, currentStyle)
+                        } else {
+                            appendPlain("$linkLabel ($linkUrl)", currentStyle)
+                        }
+                    }
+                    codeBody != null -> {
+                        appendPlain(codeBody, currentStyle)
+                    }
+                    boldItalicBody != null -> {
+                        parseInlineStyled(boldItalicBody, currentStyle.copy(bold = true, italic = true))
+                    }
+                    boldBody != null -> {
+                        parseInlineStyled(boldBody, currentStyle.copy(bold = true))
+                    }
+                    highlightBody != null -> {
+                        parseInlineStyled(highlightBody, currentStyle.copy(highlightHex = "#FFF176"))
+                    }
+                    strikeBody != null -> {
+                        parseInlineStyled(strikeBody, currentStyle.copy(strikethrough = true))
+                    }
+                    italicBody != null -> {
+                        parseInlineStyled(italicBody, currentStyle.copy(italic = true))
+                    }
+                }
+                pos = match.range.last + 1
+            }
+            if (pos < input.length) {
+                appendPlain(input.substring(pos), currentStyle)
+            }
+        }
+
+        for (line in lines) {
+            val indentLen = line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) line.length else it }
+            val indent = line.substring(0, indentLen)
+            val trimmed = line.substring(indentLen)
+
+            if (trimmed.startsWith("```")) {
+                inCodeBlock = !inCodeBlock
+                continue
+            }
+
+            if (!firstEmittedLine) {
+                allChars.add(StyledChar('\n', RichTextStyleState()))
+            }
+            firstEmittedLine = false
+
+            if (inCodeBlock) {
+                appendPlain(line)
+                continue
+            }
+
+            when {
+                trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
+                    appendPlain("──────────")
+                }
+                trimmed.matches(Regex("^#{3,6}\\s+.*")) -> {
+                    val body = trimmed.replaceFirst(Regex("^#{3,6}\\s+"), "")
+                    parseInlineStyled(body, RichTextStyleState(bold = true, fontScale = 1.15f))
+                }
+                trimmed.startsWith("## ") -> {
+                    parseInlineStyled(trimmed.removePrefix("## "), RichTextStyleState(bold = true, fontScale = 1.25f))
+                }
+                trimmed.startsWith("# ") -> {
+                    parseInlineStyled(trimmed.removePrefix("# "), RichTextStyleState(bold = true, fontScale = 1.5f))
+                }
+                trimmed == "#" || trimmed == "##" || trimmed == "###" -> {
+                    // Empty heading marker line -> blank line
+                }
+                trimmed.startsWith("> ") -> {
+                    parseInlineStyled(trimmed.removePrefix("> "), RichTextStyleState(italic = true))
+                }
+                trimmed == ">" -> {
+                    // Empty quote marker
+                }
+                trimmed.startsWith("- [ ] ") -> {
+                    appendPlain("$indent☐ ")
+                    parseInlineStyled(trimmed.removePrefix("- [ ] "), RichTextStyleState())
+                }
+                trimmed == "- [ ]" -> {
+                    appendPlain("$indent☐ ")
+                }
+                trimmed.startsWith("- [x] ", ignoreCase = true) -> {
+                    appendPlain("$indent☑ ")
+                    parseInlineStyled(trimmed.drop(6), RichTextStyleState())
+                }
+                trimmed.equals("- [x]", ignoreCase = true) -> {
+                    appendPlain("$indent☑ ")
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                    appendPlain("$indent• ")
+                    parseInlineStyled(trimmed.drop(2), RichTextStyleState())
+                }
+                trimmed == "-" || trimmed == "*" -> {
+                    appendPlain("$indent• ")
+                }
+                trimmed.startsWith("☐ ") || trimmed.startsWith("☑ ") || trimmed.startsWith("• ") -> {
+                    appendPlain("$indent${trimmed.take(2)}")
+                    parseInlineStyled(trimmed.drop(2), RichTextStyleState())
+                }
+                else -> {
+                    parseInlineStyled(line, RichTextStyleState())
+                }
+            }
+        }
+
+        val plainBuilder = StringBuilder(allChars.size)
+        val spans = mutableListOf<RichSpan>()
+        var runStart = -1
+        var runStyle: RichTextStyleState? = null
+
+        allChars.forEachIndexed { idx, sc ->
+            plainBuilder.append(sc.ch)
+            if (sc.style.hasAnyFormatting()) {
+                if (runStyle == sc.style && runStart >= 0) {
+                    // Continue current span
+                } else {
+                    val prevStyle = runStyle
+                    if (prevStyle != null && runStart >= 0 && idx > runStart) {
+                        spans.add(prevStyle.toSpan(runStart, idx))
+                    }
+                    runStart = idx
+                    runStyle = sc.style
+                }
+            } else {
+                val prevStyle = runStyle
+                if (prevStyle != null && runStart >= 0 && idx > runStart) {
+                    spans.add(prevStyle.toSpan(runStart, idx))
+                }
+                runStart = -1
+                runStyle = null
+            }
+        }
+        val lastStyle = runStyle
+        if (lastStyle != null && runStart >= 0 && allChars.size > runStart) {
+            spans.add(lastStyle.toSpan(runStart, allChars.size))
+        }
+
+        return plainBuilder.toString() to spans.filter { it.end > it.start && it.hasAnyFormatting() }
+    }
+
+    fun simpleRichToMarkdown(
+        plainText: String,
+        spans: List<RichSpan>,
+        includeHtml: Boolean = true
+    ): String {
+        if (plainText.isEmpty()) return ""
+        val sb = StringBuilder()
+        var index = 0
+        val lines = plainText.split('\n')
+        for ((lineIdx, line) in lines.withIndex()) {
+            val lineStart = index
+            val lineEnd = lineStart + line.length
+            val indentLen = line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) line.length else it }
+            val indent = line.substring(0, indentLen)
+            val trimmed = line.substring(indentLen)
+
+            if (trimmed == "──────────") {
+                sb.append("---")
+                if (lineIdx < lines.lastIndex) sb.append('\n')
+                index = lineEnd + 1
+                continue
+            }
+
+            val prefix: String
+            val bodyStart: Int
+            when {
+                trimmed.startsWith("☐ ") -> {
+                    prefix = "$indent- [ ] "
+                    bodyStart = lineStart + indentLen + 2
+                }
+                trimmed == "☐" -> {
+                    prefix = "$indent- [ ] "
+                    bodyStart = lineEnd
+                }
+                trimmed.startsWith("☑ ") -> {
+                    prefix = "$indent- [x] "
+                    bodyStart = lineStart + indentLen + 2
+                }
+                trimmed == "☑" -> {
+                    prefix = "$indent- [x] "
+                    bodyStart = lineEnd
+                }
+                trimmed.startsWith("• ") -> {
+                    prefix = "$indent- "
+                    bodyStart = lineStart + indentLen + 2
+                }
+                trimmed == "•" -> {
+                    prefix = "$indent- "
+                    bodyStart = lineEnd
+                }
+                else -> {
+                    prefix = ""
+                    bodyStart = lineStart
+                }
+            }
+
+            val lineSpans = spans.filter { it.start < lineEnd && it.end > bodyStart }
+            var headingPrefix = ""
+            var suppressLineBold = false
+
+            if (prefix.isEmpty() && bodyStart < lineEnd && line.isNotBlank()) {
+                val cuts = sortedSetOf(bodyStart, lineEnd)
+                lineSpans.forEach { sp ->
+                    cuts.add(sp.start.coerceIn(bodyStart, lineEnd))
+                    cuts.add(sp.end.coerceIn(bodyStart, lineEnd))
+                }
+                val pts = cuts.toList()
+                val segScales = mutableListOf<Float?>()
+                var allBold = true
+                for (i in 0 until pts.lastIndex) {
+                    val s = pts[i]
+                    val e = pts[i + 1]
+                    if (e <= s) continue
+                    val active = lineSpans.filter { it.start <= s && it.end >= e }
+                    segScales.add(active.lastOrNull { it.fontScale != null }?.fontScale)
+                    if (active.none { it.bold }) allBold = false
+                }
+                val firstScale = segScales.firstOrNull()
+                if (firstScale != null && firstScale >= 1.12f && segScales.all { it == firstScale }) {
+                    headingPrefix = when {
+                        firstScale >= 1.45f -> "# "
+                        firstScale >= 1.20f -> "## "
+                        else -> "### "
+                    }
+                    suppressLineBold = allBold
+                }
+            }
+
+            sb.append(prefix).append(headingPrefix)
+
+            if (bodyStart < lineEnd) {
+                val cuts = sortedSetOf(bodyStart, lineEnd)
+                for (sp in lineSpans) {
+                    cuts.add(sp.start.coerceIn(bodyStart, lineEnd))
+                    cuts.add(sp.end.coerceIn(bodyStart, lineEnd))
+                }
+                val points = cuts.toList()
+                for (i in 0 until points.size - 1) {
+                    val segStart = points[i]
+                    val segEnd = points[i + 1]
+                    if (segEnd <= segStart) continue
+                    val rawSeg = plainText.substring(segStart, segEnd)
+                    val active = lineSpans.filter { it.start <= segStart && it.end >= segEnd }
+                    if (active.isEmpty() || rawSeg.isBlank()) {
+                        sb.append(rawSeg)
+                    } else {
+                        val leadingLen = rawSeg.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+                        val trailingIdx = rawSeg.indexOfLast { !it.isWhitespace() }
+                        val leadingWs = rawSeg.substring(0, leadingLen)
+                        val trailingWs = rawSeg.substring(trailingIdx + 1)
+                        var core = rawSeg.substring(leadingLen, trailingIdx + 1)
+
+                        val isBold = !suppressLineBold && active.any { it.bold }
+                        val isItalic = active.any { it.italic }
+                        val isStrike = active.any { it.strikethrough }
+                        val isUnderline = active.any { it.underline }
+                        val inlineScale = if (headingPrefix.isEmpty()) {
+                            active.lastOrNull { it.fontScale != null && it.fontScale != 1.0f }?.fontScale
+                        } else null
+                        val colorHex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
+                        val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
+
+                        if (isBold && isItalic) {
+                            core = "***$core***"
+                        } else if (isBold) {
+                            core = "**$core**"
+                        } else if (isItalic) {
+                            core = "*$core*"
+                        }
+                        if (isStrike) core = "~~$core~~"
+                        if (includeHtml && isUnderline) core = "<u>$core</u>"
+                        if (includeHtml && inlineScale != null) {
+                            core = when {
+                                inlineScale <= 0.90f -> "<small>$core</small>"
+                                inlineScale >= 1.12f -> "<big>$core</big>"
+                                else -> core
+                            }
+                        }
+                        if (!hlHex.isNullOrBlank()) {
+                            if (hlHex.equals("#FFF176", ignoreCase = true)) {
+                                core = "==$core=="
+                            } else if (includeHtml) {
+                                core = "<mark style=\"background-color:$hlHex\">$core</mark>"
+                            }
+                        }
+                        if (includeHtml && !colorHex.isNullOrBlank()) {
+                            core = "<span style=\"color:$colorHex\">$core</span>"
+                        }
+                        sb.append(leadingWs).append(core).append(trailingWs)
+                    }
+                }
+            }
+            if (lineIdx < lines.lastIndex) sb.append('\n')
+            index = lineEnd + 1
+        }
+        return sb.toString()
+    }
 }
 
 object RichSpanEngine {
@@ -520,8 +883,15 @@ class SimpleRichTextVisualTransformation(
                         TextUnit.Unspecified
                     }
 
+                    val family = if (span.bold && scale != null && scale >= 1.15f) {
+                        FrauncesFontFamily
+                    } else {
+                        null
+                    }
+
                     addStyle(
                         SpanStyle(
+                            fontFamily = family,
                             fontWeight = if (span.bold) FontWeight.Bold else null,
                             fontStyle = if (span.italic) FontStyle.Italic else null,
                             textDecoration = textDecoration,
@@ -753,7 +1123,7 @@ class MarkdownLiveVisualTransformation(
                 addStyle(SpanStyle(color = mutedSyntaxColor.copy(alpha = 0.55f), fontSize = (baseFontSize.value * 0.7f).sp), e - 6, e)
             }
             // <span style="color:#HEX">text</span>
-            Regex("""<span style="color:(#[0-9A-Fa-f]{6})">([^<\n]+)</span>""").findAll(raw).forEach { m ->
+            Regex("""<span style="color:(#[0-9A-Fa-f]{6});?">([^<\n]+)</span>""").findAll(raw).forEach { m ->
                 val hex = m.groupValues[1]
                 val bodyGroup = m.groups[2] ?: return@forEach
                 val color = RichTextCodec.parseHexColor(hex, isDark) ?: return@forEach
@@ -770,7 +1140,7 @@ class MarkdownLiveVisualTransformation(
                 )
             }
             // <mark style="background-color:#HEX">text</mark>
-            Regex("""<mark style="background-color:(#[0-9A-Fa-f]{6})">([^<\n]+)</mark>""").findAll(raw).forEach { m ->
+            Regex("""<mark style="background-color:(#[0-9A-Fa-f]{6});?">([^<\n]+)</mark>""").findAll(raw).forEach { m ->
                 val hex = m.groupValues[1]
                 val bodyGroup = m.groups[2] ?: return@forEach
                 val bg = RichTextCodec.parseHighlightColor(hex, isDark) ?: return@forEach

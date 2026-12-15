@@ -452,7 +452,14 @@ fun VerticalTabsWorkspace(
             // Sync if underlying note changes externally (e.g., from Sync, Properties or EditorRoute)
             LaunchedEffect(activeEntry.tabKey, sourceContent, sourceFormattingJson) {
                 if (fieldValue.text != sourceContent) {
-                    fieldValue = fieldValue.copy(text = sourceContent)
+                    val maxLen = sourceContent.length
+                    fieldValue = fieldValue.copy(
+                        text = sourceContent,
+                        selection = TextRange(
+                            fieldValue.selection.start.coerceIn(0, maxLen),
+                            fieldValue.selection.end.coerceIn(0, maxLen)
+                        )
+                    )
                 }
                 val decoded = RichTextCodec.decodeSpans(sourceFormattingJson)
                 if (decoded != richSpans) {
@@ -709,7 +716,7 @@ fun VerticalTabsWorkspace(
                                         }
                                     }
                                 },
-                                richSpans = richSpans,
+                                richSpans = if (activeEntry.noteType == NoteType.SIMPLE) richSpans else emptyList(),
                                 baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
                                 isDark = isDark,
                                 modifier = Modifier.fillMaxWidth()
