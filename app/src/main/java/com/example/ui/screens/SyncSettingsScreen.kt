@@ -885,6 +885,8 @@ fun SyncSettingsScreen(
                     }
                 }
 
+                StickyNotesPanel(french = uiState.uiPreferences.language == AppLanguage.FR)
+
                 // 9. Appearance & Language
                 Card(
                     shape = RoundedCornerShape(20.dp),
