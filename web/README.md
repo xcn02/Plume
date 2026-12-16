@@ -74,3 +74,11 @@ Les mots de passe WebDAV et jetons Google restent en mémoire pendant la session
 et GitHub Pages servent le code de Plume. Si un serveur bloque les requêtes du navigateur,
 un site statique ne peut pas forcer l’accès à ce serveur. Les notes chiffrées du coffre
 sont exclues de ce parcours.
+
+Les notes Web peuvent conserver des images JPEG, PNG, WebP et GIF dans le
+stockage du navigateur. Les dossiers Plume locaux et WebDAV synchronisent les
+fichiers dans `.plume-assets` et leurs références dans `.plume-index.json`.
+Dans une note Markdown, le bouton d’insertion ajoute une référence compatible
+avec Android et l’aperçu affiche l’image du dossier Plume. L’export texte ou
+Markdown contient le texte et les références éventuelles. Le transfert des
+fichiers d’images par Google Drive reste à ajouter.

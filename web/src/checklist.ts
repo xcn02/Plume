@@ -1,4 +1,4 @@
-import { markdownHtml } from './notes'
+import { escapeHtml, markdownHtml } from './notes'
 
 function taskMarkers(content: string): number[] {
   const result: number[] = []
@@ -18,20 +18,34 @@ function taskMarkers(content: string): number[] {
   return result
 }
 
-export function previewMarkdown(content: string): string {
-  const html = markdownHtml(content)
-  if (/<input\b/i.test(content)) return html
+export function previewMarkdown(content: string, imageUrls: Record<string, string> = {}, readOnly = false): string {
+  const marker = `PLUMEIMAGE${crypto.randomUUID().replaceAll('-', '')}`
+  const images: string[] = []
+  const markedContent = content.replace(/^(!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\))$/gm,
+    (line, _syntax, filename: string) => {
+      if (!Object.hasOwn(imageUrls, filename)) return line
+      return `${marker}${images.push(filename) - 1}END`
+    })
   const template = document.createElement('template')
-  template.innerHTML = html
-  const inputs = template.content.querySelectorAll<HTMLInputElement>('input[type=checkbox]')
-  const markers = taskMarkers(content)
-  if (inputs.length !== markers.length) return html
-  inputs.forEach((element, index) => {
-    element.disabled = false
-    element.dataset.task = String(index)
-    element.setAttribute('aria-label', `Tâche ${index + 1}`)
-  })
-  return template.innerHTML
+  template.innerHTML = markdownHtml(markedContent)
+  for (const paragraph of template.content.querySelectorAll('p')) {
+    if (!paragraph.textContent?.startsWith(marker)) continue
+    const index = paragraph.textContent.slice(marker.length).match(/^(\d+)END$/)?.[1]
+    if (index === undefined) continue
+    const filename = images[Number(index)]
+    paragraph.innerHTML = `<img class="inline-note-image" src="${escapeHtml(imageUrls[filename])}" alt="Image de la note">`
+  }
+  if (!readOnly && !/<input\b/i.test(content)) {
+    const inputs = template.content.querySelectorAll<HTMLInputElement>('input[type=checkbox]')
+    const markers = taskMarkers(content)
+    if (inputs.length === markers.length) inputs.forEach((element, index) => {
+      element.disabled = false
+      element.dataset.task = String(index)
+      element.setAttribute('aria-label', `Tâche ${index + 1}`)
+    })
+  }
+  return template.innerHTML.replace(new RegExp(`${marker}(\\d+)END`, 'g'), (_value, index) =>
+    escapeHtml(`![Image](.plume-assets/${images[Number(index)]})`))
 }
 
 export function changeMarkdownTask(content: string, index: number, checked: boolean): string {

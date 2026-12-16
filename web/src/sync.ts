@@ -1,4 +1,5 @@
-import { androidFormatting, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
+import { imageMetadata, mergedImageMetadata, withoutBlob } from './images'
+import { androidColor, androidFormatting, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
 import { indexName, isNoteFile, type RemoteFile, type StorageProvider } from './providers'
 
 interface Snapshot {
@@ -10,9 +11,11 @@ interface Snapshot {
   uuid?: string
 }
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
-const fingerprint = (note: Note) => hash(JSON.stringify([
-  note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize,
-]))
+const fingerprint = (note: Note) => {
+  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize]
+  if (note.images?.length || note.readOnly) fields.push(note.images?.map(withoutBlob) ?? [], note.readOnly === true)
+  return hash(JSON.stringify(fields))
+}
 const entryHash = (entry?: IndexedNote) => hash(JSON.stringify(Object.entries(entry ?? {}).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))))
 
 async function snapshots(provider: StorageProvider) {
@@ -55,6 +58,15 @@ function serialize(note: Note, name: string) {
   if (!title) return body
   if (markdown && note.type === 'MARKDOWN' && body.trimStart().startsWith('# ')) return body
   return `${markdown ? '# ' : ''}${title}\n\n${body}`
+}
+
+async function loadAssets(provider: StorageProvider, note: Note, previous?: Note): Promise<Note> {
+  if (!note.images?.length) return note
+  const images = await Promise.all(note.images.map(async image => {
+    const cached = previous?.images?.find(old => old.filename === image.filename)
+    return { ...image, blob: image.blob ?? cached?.blob ?? await provider.readAsset?.(image.filename) }
+  }))
+  return { ...note, images }
 }
 
 async function fromRemote(snapshot: Snapshot, existing: Note[]) {
@@ -124,13 +136,21 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
           const previous = item?.entry
           const visual = note.type === 'SIMPLE' && note.html !== null
           published = { ...previous, id: item?.uuid ?? binding.uuid ?? note.id, filename: name, title: note.title,
-            type: note.type, color: note.color, tagsCsv: note.tags.join(','), isPinned: note.pinned, isVaulted: false,
-            createdAt: note.createdAt, updatedAt: note.updatedAt,
+            type: note.type, color: androidColor(note.color), tagsCsv: note.tags.join(','), isPinned: note.pinned, isVaulted: false,
+            createdAt: note.createdAt, updatedAt: note.updatedAt, isReadOnly: note.readOnly === true,
+            attachmentsJson: note.images === undefined ? previous?.attachmentsJson :
+              mergedImageMetadata(note.images, previous?.attachmentsJson),
             webTextSize: note.paperSize, fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
               note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
             webVisualHtml: visual ? note.html ?? undefined : undefined,
             formattingJson: androidFormatting(note), formattedMarkdownHash: visual ? digest : undefined,
             formattedMarkdownPlainText: visual ? note.content : undefined }
+          const existingNames = new Set(imageMetadata(previous?.attachmentsJson).map(image => image.filename))
+          for (const image of note.images ?? []) {
+            if (existingNames.has(image.filename)) continue
+            if (!provider.writeAsset || !image.blob) throw new Error('Image indisponible pour ce stockage.')
+            await provider.writeAsset(image.filename, image.blob)
+          }
           const target = item?.text === text ? item.file : await provider.write(name, text,
             item ? { file: item.file, text: item.text } : undefined)
           item = { file: target, text, digest, entry: published, metadataHash: await entryHash(published), uuid: published.id }
@@ -139,7 +159,7 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Ce TXT contient')) issue = error.message
+      if (error instanceof Error && (error.message.startsWith('Ce TXT contient') || error.message === 'Image indisponible pour ce stockage.')) issue = error.message
       else throw error
     }
     if (issue) {
@@ -149,7 +169,7 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
     }
     if (!item) continue
     const pulled = !localChanged && remoteChanged
-    const next = pulled ? { ...await fromRemote(item, []), id: note.id } : note
+    const next = await loadAssets(provider, pulled ? { ...await fromRemote(item, []), id: note.id } : note, note)
     if (pulled) received++
     const connection: NoteConnection = {
       storage: provider.key, remoteId: item.file.id, filename: item.file.name, uuid: item.uuid ?? binding.uuid,
@@ -161,7 +181,7 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
   if (resolution && !resolved) throw new Error('Ce conflit n’est plus disponible.')
   if (!resolution) for (const item of remote) {
     if (claimed.has(item.file.id) || (unmatchedMissing && !item.uuid)) continue
-    const note = await fromRemote(item, [...notes, ...updated])
+    const note = await loadAssets(provider, await fromRemote(item, [...notes, ...updated]))
     updated.push({ ...note, connection: { storage: provider.key, remoteId: item.file.id, filename: item.file.name,
       uuid: item.uuid, contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(note) } })
     received++

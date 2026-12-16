@@ -1,3 +1,4 @@
+import { assetFolder, imageMetadata, maxImageBytes, type NoteImage } from './images'
 import DOMPurify from 'dompurify'
 import { openDB, type DBSchema } from 'idb'
 import { marked } from 'marked'
@@ -16,6 +17,16 @@ export const colors = {
 } as const
 export type NoteColor = keyof typeof colors
 
+const androidColors = { HONEY: 'OCHRE', SKY: 'MIST_BLUE', ROSE: 'ROSE_CLAY' } as const
+type AndroidColor = typeof androidColors[keyof typeof androidColors]
+export function androidColor(color: NoteColor) {
+  return androidColors[color as keyof typeof androidColors] ?? color
+}
+function webColor(color?: string): NoteColor {
+  return (Object.entries(androidColors).find(([, value]) => value === color)?.[0] ??
+    (color && Object.hasOwn(colors, color) ? color : 'PAPER')) as NoteColor
+}
+
 export interface Note {
   id: string
   title: string
@@ -30,6 +41,8 @@ export interface Note {
   updatedAt: number
   source?: string
   importedHash?: string
+  readOnly?: boolean
+  images?: NoteImage[]
   paperSize?: number
   connection?: NoteConnection
 }
@@ -109,8 +122,9 @@ export const htmlToMarkdown = (html: string) => turndown.turndown(sanitize(html)
 export function noteMarkdown(note: Note): string { return note.html === null ? note.content : htmlToMarkdown(note.html) }
 
 export type IndexedNote = {
-  id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor
+  id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor | AndroidColor
   tagsCsv?: string; isPinned?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
+  isReadOnly?: boolean; attachmentsJson?: string
   webTextSize?: number; fontSizeOverride?: string; webVisualHtml?: string
   formattedMarkdownHash?: string; formattedMarkdownPlainText?: string; formattingJson?: string
 }
@@ -192,10 +206,13 @@ export async function readFiles(files: File[], existing: Note[]) {
       if (entry?.filename) index.set(entry.filename, entry)
     })
   }
+  const assets = new Map(files.filter(file =>
+    file.webkitRelativePath.split('/').at(-2) === assetFolder && file.size <= maxImageBytes
+  ).map(file => [file.name, file]))
   const created: Note[] = []
   let conflicts = 0
   for (const file of files) {
-    if (!/\.(md|markdown|txt)$/i.test(file.name)) continue
+    if (!/\.(md|markdown|txt)$/i.test(file.name) || file.webkitRelativePath.split('/').at(-2) === assetFolder) continue
     const metadata = index.get(file.name)
     if (metadata?.isVaulted) continue
     const raw = await file.text()
@@ -226,7 +243,8 @@ export async function readFiles(files: File[], existing: Note[]) {
     if (collision) conflicts++
     created.push({ ...note, id: (!collision && (metadata?.id || uuid)) || note.id, source, importedHash: signature,
       title: collision ? `${title} (version importée)` : title, content, html,
-      color: metadata?.color && Object.hasOwn(colors, metadata.color) ? metadata.color : note.color,
+      color: webColor(metadata?.color), readOnly: metadata?.isReadOnly === true,
+      images: imageMetadata(metadata?.attachmentsJson).map(image => ({ ...image, blob: assets.get(image.filename) })),
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
       pinned: metadata?.isPinned === true, paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
         ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],

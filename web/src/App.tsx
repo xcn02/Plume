@@ -1,3 +1,6 @@
+import { NoteImages } from './NoteImages'
+import { assetFolder, imageMarker, type NoteImage } from './images'
+import { templates } from './templates'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArrowLeft, Bold, Check, Clock3, Code, Download, EllipsisVertical, Eraser, Eye, FileText, FolderOpen, Grid2X2, Heading, Highlighter, IndentDecrease, IndentIncrease, Italic, Link, List, ListChecks, ListOrdered, Quote, ListFilter, Minus, NotebookPen, PanelLeft, Palette, Pin, Plus, Redo2, RefreshCw, Search, Settings, Strikethrough, Table2, Trash2, Type, Underline, Undo2, X } from 'lucide-react'
 import { colors, downloadNote, escapeHtml, htmlToText, loadNotes, markdownHtml, newNote, noteMarkdown, readFiles, sanitize, saveNote, saveNotes, type Note, type NoteColor, type NoteType } from './notes'
@@ -9,6 +12,17 @@ import { previewStorageConflict, syncStorage, type ConflictChoice } from './sync
 
 type Layout = 'grid' | 'list' | 'compact' | 'tabs'
 type Theme = 'paper' | 'dark' | 'system'
+const sortLabels = {
+  updated: 'Dernière modification', oldest: 'Modification la plus ancienne', newest: 'Création récente',
+  created: 'Création ancienne', title: 'Titre A à Z', reverse: 'Titre Z à A', color: 'Couleur',
+} as const
+const noteSort: Record<keyof typeof sortLabels, (a: Note, b: Note) => number> = {
+  updated: (a, b) => b.updatedAt - a.updatedAt, oldest: (a, b) => a.updatedAt - b.updatedAt,
+  newest: (a, b) => b.createdAt - a.createdAt, created: (a, b) => a.createdAt - b.createdAt,
+  title: (a, b) => a.title.localeCompare(b.title, 'fr'), reverse: (a, b) => b.title.localeCompare(a.title, 'fr'),
+  color: (a, b) => colors[a.color][0].localeCompare(colors[b.color][0], 'fr'),
+}
+
 type Page = 'notes' | 'settings' | 'trash'
 type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }
 
@@ -40,6 +54,8 @@ export function App() {
   const [tag, setTag] = useState('')
   const [layout, setLayout] = useState(() => preference<Layout>('plume-layout', ['grid', 'list', 'compact', 'tabs'], 'grid'))
   const [theme, setTheme] = useState(() => preference<Theme>('plume-theme', ['paper', 'dark', 'system'], 'paper'))
+  const [sort, setSort] = useState(() => preference('plume-sort', Object.keys(sortLabels) as (keyof typeof sortLabels)[], 'updated'))
+  const templateDialog = useRef<HTMLDialogElement>(null)
   const [menu, setMenu] = useState<'new' | 'layout' | null>(null)
   const [message, setMessage] = useState('')
   const [storageError, setStorageError] = useState('')
@@ -68,6 +84,7 @@ export function App() {
     localStorage.setItem('plume-theme', theme)
   }, [theme])
   useEffect(() => { localStorage.setItem('plume-layout', layout) }, [layout])
+  useEffect(() => { localStorage.setItem('plume-sort', sort) }, [sort])
   useEffect(() => { localStorage.setItem('plume-active-storage', storageKey) }, [storageKey])
   useEffect(() => {
     const listener = (event: Event) => { event.preventDefault(); setInstall(event as InstallPrompt) }
@@ -126,9 +143,15 @@ export function App() {
     void previewStorageConflict(provider, note).then(result => setComparison({ note, ...result }))
       .catch(error => setMessage(error instanceof Error ? error.message : 'Comparaison impossible.'))
   }
-  function create(type: NoteType) {
+  function create(type: NoteType, template?: typeof templates[number]) {
     if (!ready || syncing || importing) return
     const note = newNote(type)
+    if (template) {
+      const now = new Date()
+      const fill = (text: string) => text.replaceAll('{{date}}', now.toLocaleDateString('fr-FR'))
+        .replaceAll('{{time}}', now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))
+      Object.assign(note, { title: fill(template.title), content: fill(template.content), tags: template.tags, color: template.color })
+    }
     if (storageKey) note.connection = { storage: storageKey }
     apply(note)
     setMenu(null)
@@ -160,15 +183,22 @@ export function App() {
   const words = query.trim().toLocaleLowerCase('fr')
   const shown = live.filter(note => (filter === 'all' || filter === note.type) && (!tag || note.tags.includes(tag)) &&
     (!words || [note.title, note.content, ...note.tags].join(' ').toLocaleLowerCase('fr').includes(words)))
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || noteSort[sort](a, b))
 
   return <>
+    <dialog ref={templateDialog} className="setting-card templates-dialog" aria-label="Modèles de notes">
+      <div className="setting-actions"><h2>Modèles de notes</h2><button className="chip" onClick={() => templateDialog.current?.close()}>Fermer</button></div>
+      <div className="template-list">{templates.map(template =>
+        <button key={template.id} className="chip" onClick={() => { templateDialog.current?.close(); create('MARKDOWN', template) }}>{template.name}</button>
+      )}</div>
+    </dialog>
     <input ref={importInput} type="file" multiple hidden accept=".txt,.md,.markdown,.json" onChange={event => {
       void importFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = ''
     }} />
     <input ref={node => { folderInput.current = node; node?.setAttribute('webkitdirectory', '') }} type="file" multiple hidden onChange={event => {
       const selection = Array.from(event.currentTarget.files ?? [])
-      const rootFiles = selection.filter(file => file.webkitRelativePath.split('/').length === 2)
+      const rootFiles = selection.filter(file => file.webkitRelativePath.split('/').length === 2 ||
+        (file.webkitRelativePath.split('/').length === 3 && file.webkitRelativePath.split('/')[1] === assetFolder))
       void importFiles(rootFiles); event.currentTarget.value = ''
     }} />
 
@@ -178,7 +208,15 @@ export function App() {
         {shown.map(note => <button key={note.id} aria-current={active.id === note.id ? 'page' : undefined}
           onClick={() => setOpened(note.id)}>{note.title || 'Sans titre'}</button>)}
       </nav>}
-      <Editor key={active.id} note={active} onBack={() => setOpened(null)}
+      <Editor key={active.id} note={active} onError={setMessage} onDuplicate={() => {
+        if (syncLock.current) return
+        const base = newNote(active.type)
+        apply({ ...active, id: base.id, title: `${active.title || 'Sans titre'} (copie)`,
+          createdAt: base.createdAt, updatedAt: base.updatedAt, readOnly: false,
+          source: undefined, importedHash: undefined,
+          connection: active.connection && { storage: active.connection.storage } })
+        setOpened(base.id)
+      }} onBack={() => setOpened(null)}
       onCopyToStorage={!active.connection && provider ? () => {
         apply({ ...active, id: crypto.randomUUID(), connection: { storage: provider.key },
           source: undefined, importedHash: undefined, updatedAt: Date.now() })
@@ -238,6 +276,7 @@ export function App() {
         </div>
         <div className="fab-area">
           {menu === 'new' && <div className="fab-options">
+            <button className="soft-button secondary" onClick={() => templateDialog.current?.showModal()}><FileText size={18} />À partir d’un modèle</button>
             <button className="soft-button" onClick={() => create('SIMPLE')}><NotebookPen size={18} />Nouvelle note simple</button>
             <button className="soft-button secondary" onClick={() => create('MARKDOWN')}><Code size={20} />Nouvelle note Markdown</button>
           </div>}
@@ -281,6 +320,9 @@ export function App() {
         </section>
         <section className="setting-card">
           <h2>Apparence</h2>
+          <label className="sort-field">Tri des notes <select value={sort} onChange={event => setSort(event.target.value as keyof typeof sortLabels)}>
+            {Object.entries(sortLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
           <div className="chips">
             {([['paper', 'Papier chaud'], ['dark', 'Encre nocturne'], ['system', 'Système']] as const).map(([value, name]) =>
               <button key={value} className={`chip ${theme === value ? 'selected' : ''}`} aria-pressed={theme === value} onClick={() => setTheme(value)}>{name}</button>)}
@@ -336,7 +378,14 @@ function NoteCard({ note, compact, onOpen, onPin }: { note: Note; compact: boole
   </article>
 }
 
-function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: Note; onBack: () => void; onChange: (changes: Partial<Note>) => void; onTrash: () => void; onCopyToStorage?: () => void }) {
+function Editor({ note, onBack, onChange, onTrash, onCopyToStorage, onError, onDuplicate }: { note: Note; onBack: () => void; onChange: (changes: Partial<Note>) => void; onTrash: () => void; onCopyToStorage?: () => void; onError: (message: string) => void; onDuplicate: () => void }) {
+  const [imageUrls, setImageUrls] = useState<Record<string, string>>({})
+  useEffect(() => {
+    const urls = Object.fromEntries((note.images ?? []).flatMap(image =>
+      image.blob ? [[image.filename, URL.createObjectURL(image.blob)]] : []))
+    setImageUrls(urls)
+    return () => Object.values(urls).forEach(url => URL.revokeObjectURL(url))
+  }, [note.images])
   const [preview, setPreview] = useState(false)
   const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
   const [tagDraft, setTagDraft] = useState<string | null>(null)
@@ -345,14 +394,14 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const selection = useRef<Range | null>(null)
   const markdownSelection = useRef<[number, number] | null>(null)
-  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize'>
+  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize' | 'images'>
   const revision = (item: Note): Revision => ({ title: item.title, content: item.content,
-    html: item.html, type: item.type, paperSize: item.paperSize })
+    html: item.html, type: item.type, paperSize: item.paperSize, images: item.images })
   const currentRevision = useRef(revision(note))
   const history = useRef<{ undo: Revision[]; redo: Revision[] }>({ undo: [], redo: [] })
   function update(changes: Partial<Revision>) {
     const next = { ...currentRevision.current, ...changes }
-    if (JSON.stringify(next) === JSON.stringify(currentRevision.current)) return
+    if (Object.entries(next).every(([key, value]) => Object.is(value, currentRevision.current[key as keyof Revision]))) return
     const saved = history.current
     saved.undo.push(currentRevision.current)
     if (saved.undo.length > 50) saved.undo.shift()
@@ -371,7 +420,8 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
       rich.current.innerHTML = next.html ?? escapeHtml(next.content).replaceAll('\n', '<br>')
     }
   }
-  const editing = note.type === 'SIMPLE' && !preview
+  const viewing = preview || note.readOnly
+  const editing = note.type === 'SIMPLE' && !viewing
   useEffect(() => {
     if (editing && rich.current) rich.current.innerHTML = note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')
     // Only initialise when mounting a fresh editable surface to preserve the cursor on input.
@@ -438,13 +488,22 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
       update({ type, content: htmlToText(html), html })
     }
   }
+  function deleteImage(image: NoteImage) {
+    const images = note.images?.filter(item => item.filename !== image.filename)
+    if (note.type === 'SIMPLE') { update({ images }); return }
+    const content = note.content.split('\n').filter(line => {
+      const target = line.trim().match(/^!\[[^\]]*\]\(\.?plume-assets\/([^\s)]+)\)$/)?.[1]
+      return target !== image.filename
+    }).join('\n')
+    update({ images, content })
+  }
   function addTag() {
     const tag = tagDraft?.trim().replace(/^#/, '').trim()
     if (tag && !note.tags.includes(tag)) onChange({ tags: [...note.tags, tag] })
     setTagDraft(null)
   }
   return <main className="editor" style={noteStyle(note)} onKeyDown={event => {
-    if (!(event.metaKey || event.ctrlKey) || (event.key.toLowerCase() !== 'z' && event.key.toLowerCase() !== 'y')) return
+    if (note.readOnly || !(event.metaKey || event.ctrlKey) || (event.key.toLowerCase() !== 'z' && event.key.toLowerCase() !== 'y')) return
     if (event.target !== markdown.current && event.target !== rich.current && !(event.target instanceof HTMLInputElement && event.target.className === 'note-title')) return
     event.preventDefault()
     restore(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo')
@@ -452,11 +511,11 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
     <header className="topbar editor-bar">
       <IconButton label="Retour aux notes" onClick={onBack}><ArrowLeft /></IconButton>
       <div className="type-toggle" aria-label="Type de note">
-        <button className={`chip ${note.type === 'SIMPLE' ? 'selected' : ''}`} onClick={() => setType('SIMPLE')} aria-pressed={note.type === 'SIMPLE'}>Simple</button>
-        <button className={`chip ${note.type === 'MARKDOWN' ? 'selected' : ''}`} onClick={() => setType('MARKDOWN')} aria-pressed={note.type === 'MARKDOWN'}>MD</button>
+        <button className={`chip ${note.type === 'SIMPLE' ? 'selected' : ''}`} disabled={note.readOnly} onClick={() => setType('SIMPLE')} aria-pressed={note.type === 'SIMPLE'}>Simple</button>
+        <button className={`chip ${note.type === 'MARKDOWN' ? 'selected' : ''}`} disabled={note.readOnly} onClick={() => setType('MARKDOWN')} aria-pressed={note.type === 'MARKDOWN'}>MD</button>
       </div>
       <div className="toolbar">
-        <IconButton label={preview ? 'Modifier' : 'Aperçu'} active={preview} onClick={() => setPreview(!preview)}>{preview ? <NotebookPen /> : <Eye />}</IconButton>
+        {!note.readOnly && <IconButton label={preview ? 'Modifier' : 'Aperçu'} active={preview} onClick={() => setPreview(!preview)}>{preview ? <NotebookPen /> : <Eye />}</IconButton>}
         <div className="menu-anchor">
           <IconButton label="Couleur de la note" active={panel === 'colors'} onClick={() => setPanel(panel === 'colors' ? null : 'colors')}><Palette /></IconButton>
           {panel === 'colors' && <div className="dropdown swatches" aria-label="Couleurs">{(Object.keys(colors) as NoteColor[]).map(color =>
@@ -469,6 +528,8 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
           <IconButton label="Options de la note" onClick={() => setPanel(panel === 'menu' ? null : 'menu')}><EllipsisVertical /></IconButton>
           {panel === 'menu' && <div className="dropdown">
             <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? 'Désépingler' : 'Épingler'}</button>
+            <button onClick={() => { onChange({ readOnly: !note.readOnly }); setPanel(null) }}>{note.readOnly ? "Autoriser la modification" : "Protéger la note en lecture seule"}</button>
+            <button onClick={onDuplicate}><FileText size={17} />Dupliquer la note</button>
             <button onClick={() => { downloadNote(note); setPanel(null) }}><Download size={18} />Exporter</button>
             {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setPanel(null) }}><FolderOpen size={18} />Copier vers le dossier synchronisé</button>}
             <button className="danger" onClick={onTrash}><Trash2 size={18} />Supprimer la note</button>
@@ -477,19 +538,19 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
       </div>
     </header>
     <div className="editor-sheet" style={{ '--text-size': `${note.paperSize ?? 16}px` } as CSSProperties}>
-      <input className="note-title" aria-label="Titre" placeholder="Titre" value={note.title} onChange={event => update({ title: event.target.value })} />
+      <input className="note-title" aria-label="Titre" placeholder="Titre" value={note.title} readOnly={note.readOnly} onChange={event => update({ title: event.target.value })} />
       <div className="chips editor-tags">
-        {note.tags.map(tag => <button key={tag} className="chip" aria-label={`Retirer le tag ${tag}`} onClick={() => onChange({ tags: note.tags.filter(value => value !== tag) })}>#{tag}<X size={13} /></button>)}
-        {tagDraft === null ? <button className="chip" onClick={() => setTagDraft('')}><Plus size={14} />tag</button> :
+        {note.tags.map(tag => <button key={tag} className="chip" aria-label={`Retirer le tag ${tag}`} disabled={note.readOnly} onClick={() => onChange({ tags: note.tags.filter(value => value !== tag) })}>#{tag}<X size={13} /></button>)}
+        {!note.readOnly && (tagDraft === null ? <button className="chip" onClick={() => setTagDraft('')}><Plus size={14} />tag</button> :
           <form onSubmit={event => { event.preventDefault(); addTag() }}>
             <input autoFocus aria-label="Nouveau tag" value={tagDraft} onChange={event => setTagDraft(event.target.value)} onBlur={addTag} />
-          </form>}
+          </form>)}
       </div>
-      {preview ? <div className="note-body markdown-preview" aria-label="Aperçu de la note" onClick={event => {
-        if (note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
+      {viewing ? <div className="note-body markdown-preview" aria-label="Aperçu de la note" onClick={event => {
+        if (note.readOnly || note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
         update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
       }} dangerouslySetInnerHTML={{ __html:
-        note.type === 'MARKDOWN' ? previewMarkdown(note.content) : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>'))
+        note.type === 'MARKDOWN' ? previewMarkdown(note.content, imageUrls, note.readOnly) : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>'))
       }} /> : note.type === 'MARKDOWN' ?
         <textarea ref={markdown} className="note-body markdown-editor" aria-label="Contenu Markdown" placeholder="Écrivez votre note…" value={note.content} onChange={event => update({ content: event.target.value })} /> :
         <div ref={rich} className="note-body rich-editor" role="textbox" aria-label="Contenu de la note" aria-multiline="true"
@@ -503,8 +564,12 @@ function Editor({ note, onBack, onChange, onTrash, onCopyToStorage }: { note: No
             document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
             recordRichText()
           }} />}
+      {(!note.readOnly || !!note.images?.length) && <NoteImages images={note.images ?? []} onError={onError}
+        onAdd={note.readOnly ? undefined : added => update({ images: [...(currentRevision.current.images ?? []), ...added] })}
+        onDelete={note.readOnly ? undefined : deleteImage}
+        onInsert={note.type === 'MARKDOWN' && !viewing ? image => insertMarkdown(value => `${value}\n\n${imageMarker(image.filename)}\n\n`) : undefined} />}
     </div>
-    {!preview && <div className="format-toolbar" aria-label="Mise en forme">
+    {!viewing && <div className="format-toolbar" aria-label="Mise en forme">
       <button aria-label="Annuler la modification" title="Annuler" disabled={!history.current.undo.length} onClick={() => restore('undo')}><Undo2 size={19} /></button>
       <button aria-label="Rétablir la modification" title="Rétablir" disabled={!history.current.redo.length} onClick={() => restore('redo')}><Redo2 size={19} /></button>
       {([

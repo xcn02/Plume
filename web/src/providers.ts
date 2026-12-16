@@ -1,7 +1,11 @@
+import { assetFolder, imageType, maxImageBytes } from './images'
+
 export type RemoteFile = { id: string; name: string; version?: string; etag?: string }
 export interface StorageProvider {
   key: string
   label: string
+  readAsset?(name: string): Promise<Blob | undefined>
+  writeAsset?(name: string, blob: Blob): Promise<void>
   list(): Promise<RemoteFile[]>
   read(file: RemoteFile): Promise<string>
   write(name: string, text: string, expected?: { file: RemoteFile; text: string }): Promise<RemoteFile>
@@ -18,10 +22,44 @@ export const isNoteFile = (name: string) => /\.(md|markdown|txt)$/i.test(name)
 export const indexName = '.plume-index.json'
 const changed = 'Le fichier distant a changé. Relance la synchronisation.'
 
+const missingFile = (error: unknown) => error instanceof DOMException && error.name === 'NotFoundError'
+
+async function checkedAsset(name: string, blob: Blob) {
+  const mime = imageType(name)
+  if (!mime || !blob.size || blob.size > maxImageBytes) throw new Error('Image distante invalide ou trop volumineuse.')
+  return blob.slice(0, blob.size, mime)
+}
+
+async function ensureSameAsset(current: Blob, next: Blob) {
+  if (current.size !== next.size) throw new Error(changed)
+  const [a, b] = await Promise.all([current.arrayBuffer(), next.arrayBuffer()])
+  const right = new Uint8Array(b)
+  if (new Uint8Array(a).some((value, index) => value !== right[index])) throw new Error(changed)
+}
+
 export function directoryProvider(directory: Directory, key: string): StorageProvider {
   const read = async (file: RemoteFile) => (await (await directory.getFileHandle(file.name)).getFile()).text()
   return {
     key, label: directory.name,
+    async readAsset(name) {
+      if (!imageType(name)) return
+      try {
+        const assets = await directory.getDirectoryHandle(assetFolder)
+        return checkedAsset(name, await (await assets.getFileHandle(name)).getFile())
+      } catch (error) { if (!missingFile(error)) throw error }
+    },
+    async writeAsset(name, blob) {
+      await checkedAsset(name, blob)
+      const current = await this.readAsset!(name)
+      if (current) { await ensureSameAsset(current, blob); return }
+      const assets = await directory.getDirectoryHandle(assetFolder, { create: true })
+      const handle = await assets.getFileHandle(name, { create: true })
+      const existing = await handle.getFile()
+      if (existing.size) { await ensureSameAsset(existing, blob); return }
+      const writer = await handle.createWritable()
+      try { await writer.write(blob); await writer.close() }
+      catch (error) { await writer.abort().catch(() => undefined); throw error }
+    },
     async list() {
       const result = []
       for await (const entry of directory.values()) {
@@ -72,17 +110,37 @@ export function webDavProvider(address: string, username: string, password: stri
   }
   base.pathname = base.pathname.replace(/\/*$/, '/')
   const authorization = `Basic ${btoa(Array.from(new TextEncoder().encode(`${username}:${password}`), byte => String.fromCharCode(byte)).join(''))}`
-  const request = async (url: URL, init: RequestInit = {}) => {
+  const request = async (url: URL, init: RequestInit = {}, allowed: number[] = []) => {
     const headers = new Headers(init.headers)
     headers.set('Authorization', authorization)
     let response: Response
     try { response = await fetch(url, { ...init, headers, cache: 'no-store', redirect: 'error' }) }
     catch { throw new Error('WebDAV est inaccessible depuis ce navigateur. Vérifie l’URL, HTTPS et les autorisations CORS du serveur.') }
-    return ensureOk(response, 'WebDAV')
+    return allowed.includes(response.status) ? response : ensureOk(response, 'WebDAV')
   }
   const url = (name: string) => new URL(encodeURIComponent(name), base)
+  const assets = new URL(`${assetFolder}/`, base)
+  const assetUrl = (name: string) => new URL(encodeURIComponent(name), assets)
   return {
     key: `dav:${base.href}:${username}`, label: `WebDAV · ${base.hostname}`,
+    async readAsset(name) {
+      if (!imageType(name)) return
+      const response = await request(assetUrl(name), {}, [404])
+      if (response.status !== 404) return checkedAsset(name, await response.blob())
+    },
+    async writeAsset(name, blob) {
+      const body = await checkedAsset(name, blob)
+      const current = await this.readAsset!(name)
+      if (current) { await ensureSameAsset(current, body); return }
+      await request(assets, { method: 'MKCOL' }, [405])
+      const result = await request(assetUrl(name), { method: 'PUT',
+        headers: { 'If-None-Match': '*', 'Content-Type': body.type }, body }, [412])
+      if (result.status === 412) {
+        const concurrent = await this.readAsset!(name)
+        if (!concurrent) throw new Error(changed)
+        await ensureSameAsset(concurrent, body)
+      }
+    },
     async list() {
       const response = await request(base, { method: 'PROPFIND', headers: { Depth: '1', 'Content-Type': 'application/xml' },
         body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>' })
