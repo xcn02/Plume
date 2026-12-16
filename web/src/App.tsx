@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import {
   ArrowLeft, ArrowUpDown, Check, CheckCircle2, Code, FileText, FolderOpen,
   Grid2X2, List, ListChecks, ListFilter, Lock, NotebookPen, PanelLeft, Pin,
-  Plus, RefreshCw, Search, Settings, StickyNote, X,
+  Plus, RefreshCw, Search, Settings, X,
 } from 'lucide-react'
 import { EditorView } from './EditorView'
 import { SettingsView, TrashView } from './SettingsView'
@@ -765,8 +765,8 @@ export function App() {
                 </div>
               )}
 
-              <div className="folder-shortcut">
-                {!provider && <>
+              {!provider && (
+                <div className="folder-shortcut">
                   <button
                     className="soft-button secondary"
                     disabled={!ready || importing || syncing}
@@ -782,11 +782,8 @@ export function App() {
                       {tr('Changer de dossier')}
                     </button>
                   )}
-                </>}
-                <button type="button" className="chip" onClick={() => stickyDatabaseInput.current?.click()}>
-                  <StickyNote size={17} />{tr('Ouvrir Notes.db (Simple Sticky Notes)')}
-                </button>
-              </div>
+                </div>
+              )}
 
               <div className="search">
                 <Search size={20} />
