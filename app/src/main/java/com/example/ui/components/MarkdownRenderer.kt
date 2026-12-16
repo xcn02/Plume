@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +24,10 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.ui.layout.ContentScale
+import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.NoteAttachment
+import javax.crypto.SecretKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +59,7 @@ private sealed interface MdBlock {
     data class BulletItem(val text: String) : MdBlock
     data class NumberedItem(val number: String, val text: String) : MdBlock
     data class TableBlock(val rows: List<List<String>>) : MdBlock
+    data class ImageRef(val alt: String, val path: String) : MdBlock
     data object Divider : MdBlock
     data class Paragraph(val text: String) : MdBlock
 }
@@ -65,7 +72,11 @@ fun MarkdownRenderer(
     richSpans: List<RichSpan> = emptyList(),
     baseFontSizeSp: Float = 16f,
     isDark: Boolean = false,
-    searchQuery: String = ""
+    searchQuery: String = "",
+    attachments: List<NoteAttachment> = emptyList(),
+    imageAttachmentManager: ImageAttachmentManager? = null,
+    vaultKey: SecretKey? = null,
+    onClickAttachment: ((Int) -> Unit)? = null
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val uriHandler = LocalUriHandler.current
@@ -91,7 +102,41 @@ fun MarkdownRenderer(
                     if (e > s) span.copy(start = s, end = e) else null
                 }
                 val trimmed = line.trimStart()
+                val imgMatch = InlineNoteMediaHelper.imageMarkerLineRegex.matchEntire(trimmed.trim())
+                val matchedAttIdx = if (imgMatch != null && imageAttachmentManager != null) {
+                    val targetName = imgMatch.groupValues[3]
+                    attachments.indexOfFirst {
+                        it.filename == targetName || it.storageFilename() == targetName
+                    }
+                } else -1
                 when {
+                    matchedAttIdx >= 0 && imageAttachmentManager != null -> {
+                        val att = attachments[matchedAttIdx]
+                        val widthFrac = (att.displayWidthPercent.coerceIn(25, 100) / 100f)
+                        val aspect = if (att.width > 0 && att.height > 0) {
+                            (att.width.toFloat() / att.height.toFloat()).coerceIn(0.55f, 2.4f)
+                        } else 1.33f
+                        AttachmentThumbnailImage(
+                            attachment = att,
+                            imageAttachmentManager = imageAttachmentManager,
+                            vaultKey = vaultKey,
+                            maxDecodePx = 1400,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth(widthFrac)
+                                .heightIn(min = 64.dp, max = 400.dp)
+                                .aspectRatio(aspect)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = onClickAttachment != null) {
+                                    onClickAttachment?.invoke(matchedAttIdx)
+                                }
+                        )
+                    }
                     trimmed == "──────────" || trimmed == "---" -> {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 4.dp),
@@ -363,6 +408,46 @@ fun MarkdownRenderer(
                     }
                 }
 
+                is MdBlock.ImageRef -> {
+                    val targetFilename = block.path.substringAfterLast('/')
+                    val matchIndex = attachments.indexOfFirst {
+                        it.filename == targetFilename || it.storageFilename() == targetFilename
+                    }
+                    if (matchIndex >= 0 && imageAttachmentManager != null) {
+                        val att = attachments[matchIndex]
+                        val widthFrac = (att.displayWidthPercent.coerceIn(25, 100) / 100f)
+                        val aspect = if (att.width > 0 && att.height > 0) {
+                            (att.width.toFloat() / att.height.toFloat()).coerceIn(0.55f, 2.4f)
+                        } else 1.33f
+                        AttachmentThumbnailImage(
+                            attachment = att,
+                            imageAttachmentManager = imageAttachmentManager,
+                            vaultKey = vaultKey,
+                            maxDecodePx = 1400,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth(widthFrac)
+                                .heightIn(min = 64.dp, max = 400.dp)
+                                .aspectRatio(aspect)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = onClickAttachment != null) {
+                                    onClickAttachment?.invoke(matchIndex)
+                                }
+                        )
+                    } else if (block.alt.isNotBlank()) {
+                        Text(
+                            text = "[${block.alt}]",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 MdBlock.Divider -> {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 4.dp),
@@ -556,6 +641,10 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             trimmed.startsWith("- ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("- ")))
             trimmed.startsWith("* ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("* ")))
             trimmed.startsWith("• ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("• ")))
+            Regex("""^!\[([^\]]*)\]\(([^)]+)\)$""").matches(trimmed) -> {
+                val m = Regex("""^!\[([^\]]*)\]\(([^)]+)\)$""").matchEntire(trimmed)!!
+                blocks.add(MdBlock.ImageRef(m.groupValues[1], m.groupValues[2]))
+            }
             Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
                 val num = trimmed.substringBefore(".")
                 val body = trimmed.substringAfter(". ").trimStart()

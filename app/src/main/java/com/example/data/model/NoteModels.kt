@@ -171,6 +171,40 @@ enum class NoteColor(
     fun containerColor(isDark: Boolean): Color = if (isDark) darkBg else lightBg
 }
 
+@Serializable
+data class NoteAttachment(
+    val id: String,
+    val filename: String,
+    val mimeType: String = "image/jpeg",
+    val width: Int = 0,
+    val height: Int = 0,
+    val byteSize: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val isEncrypted: Boolean = false,
+    val displayWidthPercent: Int = 92
+) {
+    fun storageFilename(): String = if (isEncrypted) "$filename.enc" else filename
+}
+
+object NoteAttachmentCodec {
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    fun decode(raw: String): List<NoteAttachment> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<NoteAttachment>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun encode(list: List<NoteAttachment>): String {
+        if (list.isEmpty()) return ""
+        return json.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(NoteAttachment.serializer()),
+            list
+        )
+    }
+}
+
 data class Note(
     val id: String,
     val title: String,
@@ -189,7 +223,8 @@ data class Note(
     val formattingJson: String = "",
     val fontStyleOverride: EditorFontStyle? = null,
     val fontSizeOverride: EditorFontSize? = null,
-    val isReadOnly: Boolean = false
+    val isReadOnly: Boolean = false,
+    val attachments: List<NoteAttachment> = emptyList()
 )
 
 @Serializable

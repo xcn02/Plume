@@ -256,6 +256,9 @@ object RichTextCodec {
             }
 
             when {
+                InlineNoteMediaHelper.isImageMarkerLine(trimmed) -> {
+                    appendPlain(line)
+                }
                 trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
                     appendPlain("──────────")
                 }
@@ -359,6 +362,13 @@ object RichTextCodec {
             val indentLen = line.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) line.length else it }
             val indent = line.substring(0, indentLen)
             val trimmed = line.substring(indentLen)
+
+            if (InlineNoteMediaHelper.isImageMarkerLine(trimmed)) {
+                sb.append(line)
+                if (lineIdx < lines.lastIndex) sb.append('\n')
+                index = lineEnd + 1
+                continue
+            }
 
             if (trimmed == "──────────") {
                 sb.append("---")

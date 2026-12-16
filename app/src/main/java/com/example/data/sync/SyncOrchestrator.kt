@@ -3,6 +3,8 @@ package com.example.data.sync
 import android.content.Context
 import com.example.data.local.NoteDao
 import com.example.data.local.PreferencesRepository
+import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteEntity
 import com.example.data.model.SyncLogEntry
 import com.example.data.model.SyncSettings
@@ -28,11 +30,12 @@ sealed interface SyncState {
 class SyncOrchestrator(
     private val context: Context,
     private val noteDao: NoteDao,
-    private val prefsRepo: PreferencesRepository
+    private val prefsRepo: PreferencesRepository,
+    private val imageAttachmentManager: ImageAttachmentManager? = null
 ) {
     private val webDavClient = WebDavSyncClient()
     private val calDavClient = CalDavSyncClient()
-    private val safSync = SafFileSync(noteDao, SafSyncManager(context))
+    private val safSync = SafFileSync(noteDao, SafSyncManager(context), imageAttachmentManager)
     private val syncMutex = Mutex()
     private val driveClient = GoogleDriveSyncClient()
 
@@ -295,7 +298,84 @@ class SyncOrchestrator(
             webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, newIndex, indexItem).getOrThrow()
         }
 
+        // 4. Sync .plume-assets image attachments
+        syncWebDavAssets(config, settings, latest)
+
         "$uploaded↑ $downloaded↓ $deleted×"
+    }
+
+    private suspend fun syncWebDavAssets(
+        config: com.example.data.model.WebDavConfig,
+        settings: SyncSettings,
+        activeNotes: List<NoteEntity>
+    ) {
+        val manager = imageAttachmentManager ?: return
+        val hasPublicAttachments = activeNotes.any { !it.isVaulted && it.attachmentsJson.isNotBlank() }
+        val hasEncryptedFiles = settings.syncVaultEncryptedFiles &&
+            manager.listAllStoredFiles().any { it.name.endsWith(".enc", ignoreCase = true) }
+
+        val existingSubfolderFiles = webDavClient.listSubfolderFiles(
+            config, ImageAttachmentManager.ASSETS_SUBFOLDER
+        ).getOrElse { emptyList() }
+
+        if (!hasPublicAttachments && !hasEncryptedFiles && existingSubfolderFiles.isEmpty()) return
+
+        webDavClient.ensureSubfolder(config, ImageAttachmentManager.ASSETS_SUBFOLDER).getOrNull() ?: return
+        val remoteAssetNames = webDavClient.listSubfolderFiles(config, ImageAttachmentManager.ASSETS_SUBFOLDER)
+            .getOrElse { existingSubfolderFiles }
+            .map { it.filename }
+            .toMutableSet()
+
+        for (note in activeNotes) {
+            if (note.isVaulted) continue
+            val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
+            for (att in attachments) {
+                val storageName = att.storageFilename()
+                if (storageName !in remoteAssetNames && manager.hasLocalFile(att)) {
+                    val bytes = manager.readStoredBytes(att) ?: continue
+                    webDavClient.uploadBinaryFile(
+                        config,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        storageName,
+                        bytes,
+                        att.mimeType.ifBlank { "image/jpeg" }
+                    ).onSuccess { remoteAssetNames.add(storageName) }
+                } else if (storageName in remoteAssetNames && !manager.hasLocalFile(att)) {
+                    webDavClient.downloadBinaryFile(
+                        config,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        storageName
+                    ).onSuccess { bytes ->
+                        manager.writeSyncedBytes(storageName, bytes)
+                    }
+                }
+            }
+        }
+
+        if (settings.syncVaultEncryptedFiles) {
+            for (file in manager.listAllStoredFiles()) {
+                if (file.name.endsWith(".enc", ignoreCase = true) && file.name !in remoteAssetNames) {
+                    webDavClient.uploadBinaryFile(
+                        config,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        file.name,
+                        file.readBytes(),
+                        "application/octet-stream"
+                    ).onSuccess { remoteAssetNames.add(file.name) }
+                }
+            }
+            for (remoteName in remoteAssetNames) {
+                if (remoteName.endsWith(".enc", ignoreCase = true) && !manager.hasLocalStorageFile(remoteName)) {
+                    webDavClient.downloadBinaryFile(
+                        config,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        remoteName
+                    ).onSuccess { bytes ->
+                        manager.writeSyncedBytes(remoteName, bytes)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun syncCalDav(settings: SyncSettings): Result<String> = runCatching {
@@ -410,8 +490,82 @@ class SyncOrchestrator(
                 content = NoteFileCodec.encodeIndex(latest)
             ).getOrThrow()
 
+            syncGoogleDriveAssets(accessToken, folderId, settings, latest)
+
             "$uploaded↑ $downloaded↓"
         }
+
+    private suspend fun syncGoogleDriveAssets(
+        accessToken: String,
+        parentFolderId: String,
+        settings: SyncSettings,
+        activeNotes: List<NoteEntity>
+    ) {
+        val manager = imageAttachmentManager ?: return
+        val hasPublicAttachments = activeNotes.any { !it.isVaulted && it.attachmentsJson.isNotBlank() }
+        val hasEncryptedFiles = settings.syncVaultEncryptedFiles &&
+            manager.listAllStoredFiles().any { it.name.endsWith(".enc", ignoreCase = true) }
+        if (!hasPublicAttachments && !hasEncryptedFiles) {
+            // Still check if remote assets subfolder exists when pulling new notes with attachments
+            val anyRemoteAssetsPossible = activeNotes.any { it.isVaulted && settings.syncVaultEncryptedFiles }
+            if (!anyRemoteAssetsPossible) return
+        }
+
+        val assetsFolderId = driveClient.getOrCreateSubfolderId(
+            accessToken, parentFolderId, ImageAttachmentManager.ASSETS_SUBFOLDER
+        ).getOrNull() ?: return
+        val remoteAssets = driveClient.listFilesInFolder(accessToken, assetsFolderId)
+            .getOrElse { emptyList() }
+        val remoteByName = remoteAssets.associateBy { it.name }
+
+        for (note in activeNotes) {
+            if (note.isVaulted) continue
+            val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
+            for (att in attachments) {
+                val storageName = att.storageFilename()
+                val remoteItem = remoteByName[storageName]
+                if (remoteItem == null && manager.hasLocalFile(att)) {
+                    val bytes = manager.readStoredBytes(att) ?: continue
+                    driveClient.uploadOrUpdateBinaryFile(
+                        accessToken = accessToken,
+                        folderId = assetsFolderId,
+                        existingFileId = null,
+                        filename = storageName,
+                        bytes = bytes,
+                        mimeType = att.mimeType.ifBlank { "image/jpeg" }
+                    )
+                } else if (remoteItem != null && !manager.hasLocalFile(att)) {
+                    driveClient.downloadBinaryFile(accessToken, remoteItem.id).onSuccess { bytes ->
+                        manager.writeSyncedBytes(storageName, bytes)
+                    }
+                }
+            }
+        }
+
+        if (settings.syncVaultEncryptedFiles) {
+            for (file in manager.listAllStoredFiles()) {
+                if (file.name.endsWith(".enc", ignoreCase = true) && file.name !in remoteByName) {
+                    driveClient.uploadOrUpdateBinaryFile(
+                        accessToken = accessToken,
+                        folderId = assetsFolderId,
+                        existingFileId = null,
+                        filename = file.name,
+                        bytes = file.readBytes(),
+                        mimeType = "application/octet-stream"
+                    )
+                }
+            }
+            for (remoteItem in remoteAssets) {
+                if (remoteItem.name.endsWith(".enc", ignoreCase = true) &&
+                    !manager.hasLocalStorageFile(remoteItem.name)
+                ) {
+                    driveClient.downloadBinaryFile(accessToken, remoteItem.id).onSuccess { bytes ->
+                        manager.writeSyncedBytes(remoteItem.name, bytes)
+                    }
+                }
+            }
+        }
+    }
 
     private suspend fun saveConflictCopy(
         filename: String,

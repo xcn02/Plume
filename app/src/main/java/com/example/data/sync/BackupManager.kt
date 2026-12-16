@@ -8,7 +8,9 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.NoteDao
+import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.Note
+import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
@@ -42,7 +44,8 @@ data class ExternalWorkspaceFile(
 
 class BackupManager(
     private val context: Context,
-    private val noteDao: NoteDao
+    private val noteDao: NoteDao,
+    private val imageAttachmentManager: ImageAttachmentManager? = null
 ) {
     suspend fun exportAllToZip(destUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
@@ -68,6 +71,32 @@ class BackupManager(
                             zip.write(content.toByteArray(Charsets.UTF_8))
                             zip.closeEntry()
                         }
+                        if (!note.isVaulted && imageAttachmentManager != null && note.attachmentsJson.isNotBlank()) {
+                            val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
+                            for (att in attachments) {
+                                val entryName = "${ImageAttachmentManager.ASSETS_SUBFOLDER}/${att.storageFilename()}"
+                                val bytes = imageAttachmentManager.readStoredBytes(att) ?: continue
+                                if (writtenZipEntries.add(entryName)) {
+                                    zip.putNextEntry(ZipEntry(entryName))
+                                    zip.write(bytes)
+                                    zip.closeEntry()
+                                }
+                            }
+                        }
+                    }
+
+                    // Also include encrypted vault image attachments (.enc) if vaulted notes exist
+                    if (imageAttachmentManager != null && notes.any { it.isVaulted }) {
+                        for (file in imageAttachmentManager.listAllStoredFiles()) {
+                            if (file.name.endsWith(".enc", ignoreCase = true)) {
+                                val entryName = "${ImageAttachmentManager.ASSETS_SUBFOLDER}/${file.name}"
+                                if (writtenZipEntries.add(entryName)) {
+                                    zip.putNextEntry(ZipEntry(entryName))
+                                    zip.write(file.readBytes())
+                                    zip.closeEntry()
+                                }
+                            }
+                        }
                     }
                 }
             } ?: throw IllegalStateException("Impossible d'écrire l'archive ZIP")
@@ -78,20 +107,36 @@ class BackupManager(
     suspend fun importFromZip(sourceUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val noteEntries = mutableMapOf<String, String>()
+            val assetEntries = mutableMapOf<String, ByteArray>()
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 ZipInputStream(input).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
                         if (!entry.isDirectory) {
-                            val name = entry.name.substringAfterLast('/')
-                            val text = zip.readBytes().toString(Charsets.UTF_8)
-                            noteEntries[name] = text
+                            val rawName = entry.name
+                            val name = rawName.substringAfterLast('/')
+                            val bytes = zip.readBytes()
+                            if (rawName.contains("${ImageAttachmentManager.ASSETS_SUBFOLDER}/") ||
+                                rawName.startsWith("note_images/")
+                            ) {
+                                if (name.isNotBlank()) {
+                                    assetEntries[name] = bytes
+                                }
+                            } else {
+                                noteEntries[name] = bytes.toString(Charsets.UTF_8)
+                            }
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry
                     }
                 }
             } ?: throw IllegalStateException("Impossible de lire l'archive ZIP")
+
+            if (imageAttachmentManager != null) {
+                for ((assetName, assetBytes) in assetEntries) {
+                    imageAttachmentManager.writeSyncedBytes(assetName, assetBytes)
+                }
+            }
 
             val indexMap = noteEntries[NoteFileCodec.INDEX_FILENAME]
                 ?.let { NoteFileCodec.decodeIndex(it) }

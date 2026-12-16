@@ -235,7 +235,21 @@ data class EditorRichStrings(
     val checklistItemHint: String,
     val checkedItemsSection: String,
     val uncheckAllAction: String,
-    val deleteCheckedAction: String
+    val deleteCheckedAction: String,
+    val addImageAction: String,
+    val pickFromGalleryAction: String,
+    val takePhotoAction: String,
+    val cameraPermissionDenied: String,
+    val imageAddedToast: String,
+    val imageRemovedToast: String,
+    val imageImportError: String,
+    val attachmentsLabel: String,
+    val insertInMarkdownAction: String,
+    val shareImageAction: String,
+    val deleteImageAction: String,
+    val vaultLockedImageNotice: String,
+    val shiftImageDownAction: String,
+    val fullscreenImageAction: String
 )
 
 @Immutable
@@ -592,6 +606,20 @@ class PlumeStrings(
     val findPrevLabel: String get() = editor.findPrevLabel
     val findNextLabel: String get() = editor.findNextLabel
     val findNoMatches: String get() = editor.findNoMatches
+    val addImageAction: String get() = editor.addImageAction
+    val pickFromGalleryAction: String get() = editor.pickFromGalleryAction
+    val takePhotoAction: String get() = editor.takePhotoAction
+    val cameraPermissionDenied: String get() = editor.cameraPermissionDenied
+    val imageAddedToast: String get() = editor.imageAddedToast
+    val imageRemovedToast: String get() = editor.imageRemovedToast
+    val imageImportError: String get() = editor.imageImportError
+    val attachmentsLabel: String get() = editor.attachmentsLabel
+    val insertInMarkdownAction: String get() = editor.insertInMarkdownAction
+    val shareImageAction: String get() = editor.shareImageAction
+    val deleteImageAction: String get() = editor.deleteImageAction
+    val vaultLockedImageNotice: String get() = editor.vaultLockedImageNotice
+    val shiftImageDownAction: String get() = editor.shiftImageDownAction
+    val fullscreenImageAction: String get() = editor.fullscreenImageAction
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -838,7 +866,21 @@ val FrenchStrings = PlumeStrings(
         checklistItemHint = "Nouvel élément…",
         checkedItemsSection = "Cochés",
         uncheckAllAction = "Tout décocher",
-        deleteCheckedAction = "Supprimer les cochés"
+        deleteCheckedAction = "Supprimer les cochés",
+        addImageAction = "Ajouter une image",
+        pickFromGalleryAction = "Choisir dans la galerie",
+        takePhotoAction = "Prendre une photo",
+        cameraPermissionDenied = "Autorisation caméra refusée",
+        imageAddedToast = "Image ajoutée",
+        imageRemovedToast = "Image supprimée",
+        imageImportError = "Impossible d'importer l'image",
+        attachmentsLabel = "Images jointes",
+        insertInMarkdownAction = "Insérer dans la note",
+        shareImageAction = "Partager l'image",
+        deleteImageAction = "Supprimer l'image",
+        vaultLockedImageNotice = "Déverrouillez le coffre pour afficher cette image",
+        shiftImageDownAction = "Ligne avant",
+        fullscreenImageAction = "Plein écran"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1129,7 +1171,21 @@ val EnglishStrings = PlumeStrings(
         checklistItemHint = "New item…",
         checkedItemsSection = "Checked",
         uncheckAllAction = "Uncheck all",
-        deleteCheckedAction = "Delete checked"
+        deleteCheckedAction = "Delete checked",
+        addImageAction = "Add image",
+        pickFromGalleryAction = "Choose from gallery",
+        takePhotoAction = "Take photo",
+        cameraPermissionDenied = "Camera permission denied",
+        imageAddedToast = "Image added",
+        imageRemovedToast = "Image removed",
+        imageImportError = "Failed to import image",
+        attachmentsLabel = "Attached images",
+        insertInMarkdownAction = "Insert in note",
+        shareImageAction = "Share image",
+        deleteImageAction = "Delete image",
+        vaultLockedImageNotice = "Unlock the vault to view this image",
+        shiftImageDownAction = "Line before",
+        fullscreenImageAction = "Fullscreen"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",

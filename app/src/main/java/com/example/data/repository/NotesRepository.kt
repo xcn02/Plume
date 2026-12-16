@@ -3,7 +3,10 @@ package com.example.data.repository
 import com.example.data.crypto.CryptoManager
 import com.example.data.local.NoteDao
 import com.example.data.local.PreferencesRepository
+import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.Note
+import com.example.data.model.NoteAttachment
+import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteRevision
@@ -23,13 +26,15 @@ import javax.crypto.SecretKey
 
 class NotesRepository(
     private val noteDao: NoteDao,
-    private val prefsRepo: PreferencesRepository
+    private val prefsRepo: PreferencesRepository,
+    private val imageAttachmentManager: ImageAttachmentManager? = null
 ) {
     private val _vaultKeyFlow = MutableStateFlow<SecretKey?>(null)
     private val _vaultUnlockedState = MutableStateFlow(false)
     val vaultUnlocked: StateFlow<Boolean> = _vaultUnlockedState.asStateFlow()
 
     fun getActiveVaultKey(): SecretKey? = _vaultKeyFlow.value
+    val activeVaultKeyFlow: StateFlow<SecretKey?> = _vaultKeyFlow.asStateFlow()
 
     fun observePublicNotes(): Flow<List<Note>> {
         return noteDao.observePublicNotes().map { list ->
@@ -47,7 +52,8 @@ class NotesRepository(
                         entity.copy(
                             title = CryptoManager.decryptWithKey(entity.title, key),
                             content = CryptoManager.decryptWithKey(entity.content, key),
-                            formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
+                            formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                            attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
                         ).toDomain()
                     }.getOrNull()
                 }
@@ -63,7 +69,8 @@ class NotesRepository(
             entity.copy(
                 title = CryptoManager.decryptWithKey(entity.title, key),
                 content = CryptoManager.decryptWithKey(entity.content, key),
-                formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
+                formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
             ).toDomain()
         }.getOrNull()
     }
@@ -106,6 +113,7 @@ class NotesRepository(
         val entity = if (updated.isVaulted) {
             val key = _vaultKeyFlow.value
                 ?: throw IllegalStateException("Vault is locked")
+            val rawAttachmentsJson = NoteAttachmentCodec.encode(updated.attachments)
             NoteEntity(
                 id = updated.id,
                 title = CryptoManager.encryptWithKey(updated.title, key),
@@ -128,7 +136,12 @@ class NotesRepository(
                 },
                 fontStyleOverride = updated.fontStyleOverride,
                 fontSizeOverride = updated.fontSizeOverride,
-                isReadOnly = updated.isReadOnly
+                isReadOnly = updated.isReadOnly,
+                attachmentsJson = if (rawAttachmentsJson.isNotBlank()) {
+                    CryptoManager.encryptWithKey(rawAttachmentsJson, key)
+                } else {
+                    ""
+                }
             )
         } else {
             updated.toEntity()
@@ -233,14 +246,25 @@ class NotesRepository(
                 entity.copy(
                     title = CryptoManager.decryptWithKey(entity.title, key),
                     content = CryptoManager.decryptWithKey(entity.content, key),
-                    formattingJson = decryptOptionalWithKey(entity.formattingJson, key)
+                    formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                    attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
                 ).toDomain()
             }.getOrNull() ?: return false
         } else {
             entity.toDomain()
         }
 
-        saveNote(plainNote.copy(isVaulted = moveToVault))
+        val migratedAttachments = plainNote.attachments.map { att ->
+            if (imageAttachmentManager == null) {
+                att.copy(isEncrypted = moveToVault)
+            } else if (moveToVault) {
+                imageAttachmentManager.encryptAttachmentForVault(att, key)
+            } else {
+                imageAttachmentManager.decryptAttachmentFromVault(att, key)
+            }
+        }
+
+        saveNote(plainNote.copy(isVaulted = moveToVault, attachments = migratedAttachments))
         return true
     }
 
@@ -261,11 +285,38 @@ class NotesRepository(
     }
 
     suspend fun hardDeleteNote(id: String): Int {
-        return noteDao.hardDeleteNote(id, prefsRepo.syncSettings.first().saf.folderUri)
+        val existing = noteDao.getNoteById(id)
+        val count = noteDao.hardDeleteNote(id, prefsRepo.syncSettings.first().saf.folderUri)
+        if (count > 0 && existing != null && imageAttachmentManager != null) {
+            val rawAttachmentsJson = if (existing.isVaulted) {
+                val key = _vaultKeyFlow.value
+                if (key != null && existing.attachmentsJson.isNotBlank()) {
+                    decryptOptionalWithKey(existing.attachmentsJson, key)
+                } else {
+                    ""
+                }
+            } else {
+                existing.attachmentsJson
+            }
+            NoteAttachmentCodec.decode(rawAttachmentsJson).forEach { att ->
+                imageAttachmentManager.deleteAttachmentFile(att)
+            }
+        }
+        return count
     }
 
     suspend fun emptyTrash(): Int {
-        return noteDao.emptyTrash(prefsRepo.syncSettings.first().saf.folderUri)
+        val trashNotes = noteDao.getAllNotesIncludingDeleted().filter { it.isDeleted && !it.isVaulted }
+        val count = noteDao.emptyTrash(prefsRepo.syncSettings.first().saf.folderUri)
+        if (count > 0 && imageAttachmentManager != null) {
+            val remainingIds = noteDao.getAllNotesIncludingDeleted().map { it.id }.toSet()
+            trashNotes.filter { it.id !in remainingIds }.forEach { deleted ->
+                NoteAttachmentCodec.decode(deleted.attachmentsJson).forEach { att ->
+                    imageAttachmentManager.deleteAttachmentFile(att)
+                }
+            }
+        }
+        return count
     }
 
     suspend fun hasVaultPassword(): Boolean {
@@ -297,11 +348,22 @@ class NotesRepository(
                 val formatting = if (entity.formattingJson.isBlank()) "" else {
                     CryptoManager.decryptWithKey(entity.formattingJson, oldKey)
                 }
+                val attachmentsRaw = if (entity.attachmentsJson.isBlank()) "" else {
+                    CryptoManager.decryptWithKey(entity.attachmentsJson, oldKey)
+                }
+                if (attachmentsRaw.isNotBlank() && imageAttachmentManager != null) {
+                    NoteAttachmentCodec.decode(attachmentsRaw).forEach { att ->
+                        imageAttachmentManager.reEncryptAttachment(att, oldKey, newKey)
+                    }
+                }
                 entity.copy(
                     title = CryptoManager.encryptWithKey(title, newKey),
                     content = CryptoManager.encryptWithKey(content, newKey),
                     formattingJson = if (formatting.isBlank()) "" else {
                         CryptoManager.encryptWithKey(formatting, newKey)
+                    },
+                    attachmentsJson = if (attachmentsRaw.isBlank()) "" else {
+                        CryptoManager.encryptWithKey(attachmentsRaw, newKey)
                     },
                     updatedAt = System.currentTimeMillis(),
                     syncStatus = SyncStatus.PENDING
@@ -388,7 +450,8 @@ fun NoteEntity.toDomain(): Note = Note(
     formattingJson = formattingJson,
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
-    isReadOnly = isReadOnly
+    isReadOnly = isReadOnly,
+    attachments = NoteAttachmentCodec.decode(attachmentsJson)
 )
 
 fun Note.toEntity(): NoteEntity = NoteEntity(
@@ -409,5 +472,6 @@ fun Note.toEntity(): NoteEntity = NoteEntity(
     formattingJson = formattingJson,
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
-    isReadOnly = isReadOnly
+    isReadOnly = isReadOnly,
+    attachmentsJson = NoteAttachmentCodec.encode(attachments)
 )

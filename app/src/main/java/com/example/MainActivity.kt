@@ -348,6 +348,7 @@ private fun PlumeRootNavigation(
 
                         composable<VaultRoute> {
                             val vaultState by vaultVm.uiState.collectAsStateWithLifecycle()
+                            val activeVaultKey by app.notesRepository.activeVaultKeyFlow.collectAsStateWithLifecycle()
                             VaultScreen(
                                 uiState = vaultState,
                                 onSetupPassword = vaultVm::setupPassword,
@@ -363,7 +364,8 @@ private fun PlumeRootNavigation(
                                     )
                                 },
                                 onClearError = vaultVm::clearError,
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                vaultKey = activeVaultKey
                             )
                         }
 
@@ -438,7 +440,8 @@ private fun PlumeRootNavigation(
                                     context = app,
                                     notesRepository = app.notesRepository,
                                     backupManager = app.backupManager,
-                                    prefsRepository = app.preferencesRepository
+                                    prefsRepository = app.preferencesRepository,
+                                    imageAttachmentManager = app.imageAttachmentManager
                                 )
                             )
                             LaunchedEffect(route) {
@@ -457,6 +460,7 @@ private fun PlumeRootNavigation(
                                 }
                             }
                             val editorState by editorVm.uiState.collectAsStateWithLifecycle()
+                            val activeVaultKey by app.notesRepository.activeVaultKeyFlow.collectAsStateWithLifecycle()
                             val strings = com.example.ui.theme.LocalPlumeStrings.current
 
                             NoteEditorScreen(
@@ -523,7 +527,32 @@ private fun PlumeRootNavigation(
                                 onSaveAsTemplate = { tpl ->
                                     editorVm.saveAsCustomTemplate(tpl, strings.templateSavedToast)
                                 },
-                                onClearStatus = editorVm::clearStatusMessage
+                                onClearStatus = editorVm::clearStatusMessage,
+                                imageAttachmentManager = app.imageAttachmentManager,
+                                vaultKey = activeVaultKey,
+                                onAddImagesFromUris = { uris, cursorOffset ->
+                                    editorVm.addImagesFromUris(
+                                        uris = uris,
+                                        addedMsg = strings.imageAddedToast,
+                                        errorMsg = strings.imageImportError,
+                                        insertAtCursor = cursorOffset
+                                    )
+                                },
+                                onCreateCameraCaptureTarget = editorVm::createCameraCaptureTarget,
+                                onAddCapturedPhotoFile = { file, cursorOffset ->
+                                    editorVm.addCapturedPhotoFile(
+                                        file = file,
+                                        addedMsg = strings.imageAddedToast,
+                                        errorMsg = strings.imageImportError,
+                                        insertAtCursor = cursorOffset
+                                    )
+                                },
+                                onRemoveAttachment = { attId ->
+                                    editorVm.removeAttachment(attId, strings.imageRemovedToast)
+                                },
+                                onResizeAttachment = editorVm::resizeAttachment,
+                                onInsertNewlineBeforeOffset = editorVm::insertNewlineAtOffset,
+                                onShareAttachment = editorVm::prepareShareAttachmentIntent
                             )
                         }
             }

@@ -331,8 +331,9 @@ fun NotePropertiesSheet(
             }
 
             // Stats & Metadata
-            val wordCount = note.content.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-            val lineCount = if (note.content.isEmpty()) 0 else note.content.lines().size
+            val statsText = InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+            val wordCount = statsText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            val lineCount = if (statsText.isEmpty()) 0 else statsText.lines().size
             val dateFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -351,8 +352,13 @@ fun NotePropertiesSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val attSuffix = if (note.attachments.isNotEmpty()) {
+                        " • ${note.attachments.size} ${strings.attachmentsLabel.lowercase()}"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = "$wordCount ${strings.wordsCount} • ${note.content.length} ${strings.charsCount} • $lineCount ${strings.linesCount}",
+                        text = "$wordCount ${strings.wordsCount} • ${statsText.length} ${strings.charsCount} • $lineCount ${strings.linesCount}$attSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

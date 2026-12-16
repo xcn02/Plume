@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -118,13 +119,37 @@ fun CompactNoteRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (note.content.isNotBlank()) {
+                val compactPreview = InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+                if (compactPreview.isNotBlank()) {
                     Text(
-                        text = note.content.replace("\n", " ").trim(),
+                        text = compactPreview.replace("\n", " ").trim(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (note.attachments.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = strings.attachmentsLabel,
+                        tint = accent,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = note.attachments.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
                     )
                 }
             }
@@ -719,6 +744,8 @@ fun VerticalTabsWorkspace(
                                 richSpans = if (activeEntry.noteType == NoteType.SIMPLE) richSpans else emptyList(),
                                 baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
                                 isDark = isDark,
+                                attachments = (activeEntry as? TabEntry.DbNote)?.note?.attachments.orEmpty(),
+                                imageAttachmentManager = rememberImageAttachmentManager(),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

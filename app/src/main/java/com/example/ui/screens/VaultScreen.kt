@@ -82,7 +82,8 @@ fun VaultScreen(
     onCreateVaultNote: (NoteType) -> Unit,
     onClearError: () -> Unit,
     onBack: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vaultKey: javax.crypto.SecretKey? = null
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
@@ -236,7 +237,8 @@ fun VaultScreen(
                             NoteCard(
                                 note = note,
                                 onClick = { onOpenNote(note.id) },
-                                onTogglePin = {}
+                                onTogglePin = {},
+                                vaultKey = vaultKey
                             )
                         }
                     }

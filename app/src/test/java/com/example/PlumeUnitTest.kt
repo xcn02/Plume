@@ -673,4 +673,312 @@ class PlumeUnitTest {
             app.notesRepository.hardDeleteNote(created.id)
         }
     }
+
+    @Test
+    fun `image attachment manager downscales oversized images and preserves valid JPEG`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val manager = app.imageAttachmentManager
+            val bmp = android.graphics.Bitmap.createBitmap(2400, 1800, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.rgb(42, 128, 190))
+            val pngBytes = java.io.ByteArrayOutputStream().use { baos ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
+                baos.toByteArray()
+            }
+            bmp.recycle()
+
+            val att = manager.importRawImageBytes(pngBytes, vaultKey = null)
+            assertEquals("image/jpeg", att.mimeType)
+            assertEquals(false, att.isEncrypted)
+            assertEquals(1600, att.width)
+            assertEquals(1200, att.height)
+            assertEquals(true, manager.hasLocalFile(att))
+
+            val decoded = manager.loadBitmap(att, vaultKey = null, maxDimensionPx = 800)
+            assertNotNull(decoded)
+            assertEquals(true, decoded!!.width > 0 && decoded.height > 0)
+
+            manager.deleteAttachmentFile(att)
+            assertEquals(false, manager.hasLocalFile(att))
+        }
+    }
+
+    @Test
+    fun `vault note attachment files encrypt on vault move and re-encrypt on password change`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val repo = app.notesRepository
+            val manager = app.imageAttachmentManager
+
+            repo.setupVaultPassword("vaultPass123", enableBiometric = false)
+            assertEquals(true, repo.unlockVault("vaultPass123"))
+
+            val bmp = android.graphics.Bitmap.createBitmap(400, 300, android.graphics.Bitmap.Config.ARGB_8888)
+            val pngBytes = java.io.ByteArrayOutputStream().use {
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+            bmp.recycle()
+
+            val plainAtt = manager.importRawImageBytes(pngBytes, vaultKey = null)
+            val note = repo.createNote(NoteType.MARKDOWN).copy(
+                title = "Note avec photo",
+                content = "Texte privé",
+                attachments = listOf(plainAtt)
+            )
+            repo.saveNote(note)
+
+            // Move note into vault -> file must become encrypted (.enc) and unreadable without key
+            assertEquals(true, repo.moveNoteVaultState(note.id, moveToVault = true))
+            val vaultedNote = repo.getNoteById(note.id)!!
+            assertEquals(true, vaultedNote.isVaulted)
+            assertEquals(true, vaultedNote.attachments.single().isEncrypted)
+            val encAtt = vaultedNote.attachments.single()
+            assertEquals(true, manager.hasLocalFile(encAtt))
+            assertNull(manager.loadBitmap(encAtt, vaultKey = null))
+            assertNotNull(manager.loadBitmap(encAtt, vaultKey = repo.getActiveVaultKey()))
+
+            // Change master password -> attachment re-encrypted cleanly with new key
+            assertEquals(true, repo.changeMasterPassword("vaultPass123", "newVaultPass456"))
+            val afterPwdChange = repo.getNoteById(note.id)!!
+            assertNotNull(manager.loadBitmap(afterPwdChange.attachments.single(), vaultKey = repo.getActiveVaultKey()))
+
+            // Move back out of vault -> decrypted to plain .jpg
+            assertEquals(true, repo.moveNoteVaultState(note.id, moveToVault = false))
+            val publicAgain = repo.getNoteById(note.id)!!
+            assertEquals(false, publicAgain.isVaulted)
+            assertEquals(false, publicAgain.attachments.single().isEncrypted)
+            assertNotNull(manager.loadBitmap(publicAgain.attachments.single(), vaultKey = null))
+
+            repo.softDeleteNote(note.id)
+            assertEquals(1, repo.hardDeleteNote(note.id))
+            assertEquals(false, manager.hasLocalFile(publicAgain.attachments.single()))
+        }
+    }
+
+    @Test
+    fun `noteFileCodec and backupManager zip roundtrip preserve note attachments`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val repo = app.notesRepository
+            val manager = app.imageAttachmentManager
+
+            val bmp = android.graphics.Bitmap.createBitmap(320, 240, android.graphics.Bitmap.Config.ARGB_8888)
+            val pngBytes = java.io.ByteArrayOutputStream().use {
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                it.toByteArray()
+            }
+            bmp.recycle()
+
+            val att = manager.importRawImageBytes(pngBytes, vaultKey = null)
+            val note = repo.createNote(NoteType.MARKDOWN).copy(
+                title = "Photo ZIP",
+                content = "![Image](.plume-assets/${att.filename})",
+                attachments = listOf(att)
+            )
+            repo.saveNote(note)
+
+            // Verify NoteFileCodec index roundtrip
+            val entity = app.database.noteDao().getNoteById(note.id)!!
+            val indexJson = NoteFileCodec.encodeIndex(listOf(entity))
+            val decodedIndex = NoteFileCodec.decodeIndex(indexJson)
+            val parsedEntity = NoteFileCodec.parseImportedNote(
+                filename = entity.remoteFilename,
+                rawText = NoteFileCodec.serializePublicNoteContent(entity),
+                indexEntry = decodedIndex[entity.remoteFilename],
+                lastModified = entity.updatedAt
+            )
+            val parsedAttachments = com.example.data.model.NoteAttachmentCodec.decode(parsedEntity.attachmentsJson)
+            assertEquals(1, parsedAttachments.size)
+            assertEquals(att.filename, parsedAttachments[0].filename)
+
+            // Export all to ZIP
+            val zipFile = java.io.File(app.cacheDir, "test_backup_assets.zip")
+            val zipUri = android.net.Uri.fromFile(zipFile)
+            val exportedCount = app.backupManager.exportAllToZip(zipUri).getOrThrow()
+            assertEquals(true, exportedCount >= 1)
+
+            // Delete local note + image, then restore from ZIP
+            repo.softDeleteNote(note.id)
+            assertEquals(1, repo.hardDeleteNote(note.id))
+            assertEquals(false, manager.hasLocalFile(att))
+
+            val importedCount = app.backupManager.importFromZip(zipUri).getOrThrow()
+            assertEquals(true, importedCount >= 1)
+
+            val restoredNote = repo.getNoteById(note.id)
+            assertNotNull(restoredNote)
+            assertEquals(1, restoredNote!!.attachments.size)
+            assertEquals(att.filename, restoredNote.attachments[0].filename)
+            assertEquals(true, manager.hasLocalFile(restoredNote.attachments[0]))
+            assertNotNull(manager.loadBitmap(restoredNote.attachments[0], vaultKey = null))
+
+            repo.softDeleteNote(note.id)
+            repo.hardDeleteNote(note.id)
+            zipFile.delete()
+        }
+    }
+
+    @Test
+    fun `inline note media helper splits segments, inserts at cursor, and strips markers cleanly`() {
+        val att1 = com.example.data.model.NoteAttachment(id = "a1", filename = "img_1.jpg")
+        val att2 = com.example.data.model.NoteAttachment(id = "a2", filename = "img_2.jpg")
+        val initial = "Voici un selfie\nFin"
+
+        val (withImg, cursorAfter) = com.example.ui.components.InlineNoteMediaHelper.insertImageMarkersAtCursor(
+            content = initial,
+            cursorOffset = "Voici un selfie".length,
+            filenames = listOf(att1.filename)
+        )
+        assertEquals("Voici un selfie\n![Image](.plume-assets/img_1.jpg)\nFin", withImg)
+        assertEquals("Voici un selfie\n![Image](.plume-assets/img_1.jpg)\n".length, cursorAfter)
+
+        val segments = com.example.ui.components.InlineNoteMediaHelper.splitContentSegments(
+            content = withImg,
+            attachments = listOf(att1, att2)
+        )
+        assertEquals(3, segments.size)
+        val txt0 = segments[0] as com.example.ui.components.NoteContentSegment.Text
+        val img1 = segments[1] as com.example.ui.components.NoteContentSegment.Image
+        val txt2 = segments[2] as com.example.ui.components.NoteContentSegment.Text
+        assertEquals("Voici un selfie", txt0.text)
+        assertEquals("img_1.jpg", img1.filename)
+        assertEquals("Fin", txt2.text)
+
+        val unplaced = com.example.ui.components.InlineNoteMediaHelper.unreferencedAttachments(
+            content = withImg,
+            attachments = listOf(att1, att2)
+        )
+        assertEquals(listOf(att2), unplaced)
+
+        assertEquals(
+            "Voici un selfie\nFin",
+            com.example.ui.components.InlineNoteMediaHelper.stripInlineImageMarkers(withImg)
+        )
+        assertEquals(
+            "Voici un selfie\nFin",
+            com.example.ui.components.InlineNoteMediaHelper.removeAttachmentMarkers(withImg, att1.filename)
+        )
+    }
+
+    @Test
+    fun `simple and markdown conversion preserves inline image markers verbatim`() {
+        val md = "## Selfie\n\nVoici un **selfie**\n![Image](.plume-assets/img_selfie.jpg)\nFin"
+        val (simpleText, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(md)
+        assertEquals(true, simpleText.contains("![Image](.plume-assets/img_selfie.jpg)"))
+        assertEquals(true, spans.any { simpleText.substring(it.start, it.end) == "selfie" && it.bold })
+
+        val backToMd = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(simpleText, spans)
+        assertEquals(md, backToMd)
+    }
+
+    @Test
+    fun `noteAttachmentCodec preserves custom displayWidthPercent and defaults legacy entries to 92`() {
+        val legacyJson = """[{"id":"old-1","filename":"legacy.jpg","mimeType":"image/jpeg"}]"""
+        val decodedLegacy = com.example.data.model.NoteAttachmentCodec.decode(legacyJson)
+        assertEquals(1, decodedLegacy.size)
+        assertEquals(92, decodedLegacy[0].displayWidthPercent)
+
+        val resized = decodedLegacy[0].copy(displayWidthPercent = 55)
+        val encoded = com.example.data.model.NoteAttachmentCodec.encode(listOf(resized))
+        val roundtrip = com.example.data.model.NoteAttachmentCodec.decode(encoded)
+        assertEquals(1, roundtrip.size)
+        assertEquals(55, roundtrip[0].displayWidthPercent)
+    }
+
+    @Test
+    fun `editorViewModel resizeAttachment and insertNewlineAtOffset work like Word and adjust Simple spans`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val att = com.example.data.model.NoteAttachment(
+                id = "att-resize-1",
+                filename = "img_resize.jpg",
+                width = 800,
+                height = 600
+            )
+            val initialContent = "![Image](.plume-assets/img_resize.jpg)\nTexte important"
+            val initialSpans = listOf(
+                com.example.ui.components.RichSpan(
+                    start = "![Image](.plume-assets/img_resize.jpg)\nTexte ".length,
+                    end = initialContent.length,
+                    bold = true
+                )
+            )
+            val created = app.notesRepository.createNote(NoteType.SIMPLE).copy(
+                title = "Image Word",
+                content = initialContent,
+                formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(initialSpans),
+                attachments = listOf(att)
+            )
+            app.notesRepository.saveNote(created)
+
+            val vm = com.example.ui.viewmodel.EditorViewModel(
+                appContext = app,
+                notesRepository = app.notesRepository,
+                backupManager = app.backupManager,
+                prefsRepository = app.preferencesRepository
+            )
+            vm.loadNote(
+                noteId = created.id,
+                initialType = NoteType.SIMPLE,
+                initialVaulted = false
+            )
+            var attempts = 0
+            while (vm.uiState.value !is com.example.ui.viewmodel.EditorUiState.Ready && attempts < 80) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                kotlinx.coroutines.delay(25)
+                attempts++
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            // Resize attachment (including clamping bounds)
+            vm.resizeAttachment(att.id, 10)
+            var ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(25, ready.note.attachments.single().displayWidthPercent)
+
+            vm.resizeAttachment(att.id, 140)
+            ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(100, ready.note.attachments.single().displayWidthPercent)
+
+            vm.resizeAttachment(att.id, 62)
+            ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(62, ready.note.attachments.single().displayWidthPercent)
+
+            // Press Enter / shift image down when image is at offset 0 -> inserts blank line above image
+            vm.insertNewlineAtOffset(0)
+            ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals("\n![Image](.plume-assets/img_resize.jpg)\nTexte important", ready.note.content)
+
+            val shiftedSpans = com.example.ui.components.RichTextCodec.decodeSpans(ready.note.formattingJson)
+            assertEquals(
+                "important",
+                ready.note.content.substring(shiftedSpans.single().start, shiftedSpans.single().end)
+            )
+
+            // Split segments still recognizes blank editable line before image
+            val segments = com.example.ui.components.InlineNoteMediaHelper.splitContentSegments(
+                content = ready.note.content,
+                attachments = ready.note.attachments
+            )
+            assertEquals(3, segments.size)
+            assertEquals("", (segments[0] as com.example.ui.components.NoteContentSegment.Text).text)
+            assertEquals("img_resize.jpg", (segments[1] as com.example.ui.components.NoteContentSegment.Image).filename)
+            assertEquals("Texte important", (segments[2] as com.example.ui.components.NoteContentSegment.Text).text)
+
+            // Undo reverts newline while preserving span alignment
+            vm.undo()
+            ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(initialContent, ready.note.content)
+
+            vm.saveNowOnExit()
+            kotlinx.coroutines.delay(50)
+            val saved = app.notesRepository.getNoteById(created.id)!!
+            assertEquals(62, saved.attachments.single().displayWidthPercent)
+
+            app.notesRepository.hardDeleteNote(created.id)
+        }
+    }
 }
+
+

@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -90,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -103,8 +109,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.NoteAttachment
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
@@ -112,11 +120,17 @@ import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
 import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.ColorPickerSheet
+import com.example.ui.components.FullscreenImageViewerDialog
+import com.example.ui.components.ImageSourcePickerSheet
 import com.example.ui.components.InNoteSearchHelper
+import com.example.ui.components.InlineNoteImageBlock
+import com.example.ui.components.InlineNoteMediaHelper
 import com.example.ui.components.InteractiveChecklistEditor
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.MarkdownToolbar
+import com.example.ui.components.NoteAttachmentsStrip
+import com.example.ui.components.NoteContentSegment
 import com.example.ui.components.NoteExportDialog
 import com.example.ui.components.NotePropertiesSheet
 import com.example.ui.components.RichSpan
@@ -128,16 +142,19 @@ import com.example.ui.components.SmartColorAdvisor
 import com.example.ui.components.SmartPasteHelper
 import com.example.ui.components.SmartPasteResult
 import com.example.ui.components.TemplateEditorDialog
+import com.example.ui.components.rememberImageAttachmentManager
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalPlumeStrings
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.viewmodel.EditorUiState
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import javax.crypto.SecretKey
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -172,7 +189,16 @@ fun NoteEditorScreen(
     onSaveExternalAs: (Uri) -> Unit = {},
     onToggleKeepExternalOpen: () -> Unit = {},
     onSaveAsTemplate: (NoteTemplate) -> Unit = {},
-    onClearStatus: () -> Unit
+    onClearStatus: () -> Unit,
+    imageAttachmentManager: ImageAttachmentManager = rememberImageAttachmentManager(),
+    vaultKey: SecretKey? = null,
+    onAddImagesFromUris: (List<Uri>, Int?) -> Unit = { _, _ -> },
+    onCreateCameraCaptureTarget: (() -> Pair<File, Uri>)? = null,
+    onAddCapturedPhotoFile: (File, Int?) -> Unit = { _, _ -> },
+    onRemoveAttachment: (String) -> Unit = {},
+    onResizeAttachment: (String, Int) -> Unit = { _, _ -> },
+    onInsertNewlineBeforeOffset: (Int) -> Unit = {},
+    onShareAttachment: suspend (NoteAttachment) -> Intent? = { null }
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
@@ -213,6 +239,56 @@ fun NoteEditorScreen(
     var showAddTagDialog by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
     var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var showImageSourceSheet by remember { mutableStateOf(false) }
+    var viewerAttachmentIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var pendingInsertCursorOffset by remember { mutableStateOf<Int?>(null) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(5)
+    ) { uris ->
+        val cursorOffset = pendingInsertCursorOffset
+        pendingInsertCursorOffset = null
+        if (uris.isNotEmpty()) {
+            onAddImagesFromUris(uris, cursorOffset)
+        }
+    }
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val captured = pendingCameraFile
+        val cursorOffset = pendingInsertCursorOffset
+        pendingCameraFile = null
+        pendingInsertCursorOffset = null
+        if (saved && captured != null) {
+            onAddCapturedPhotoFile(captured, cursorOffset)
+        }
+    }
+    fun launchCameraCapture() {
+        val target = onCreateCameraCaptureTarget?.invoke() ?: imageAttachmentManager.createCameraCaptureTempUri()
+        pendingCameraFile = target.first
+        takePictureLauncher.launch(target.second)
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(strings.cameraPermissionDenied) }
+        }
+    }
+    fun requestCameraWithPermission() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
 
     BackHandler {
         onBack()
@@ -243,6 +319,8 @@ fun NoteEditorScreen(
             var bodyFieldValue by remember(note.id) {
                 mutableStateOf(TextFieldValue(note.content))
             }
+            var externalSyncVersion by remember(note.id) { mutableIntStateOf(0) }
+            var lastLocalEditedText by remember(note.id) { mutableStateOf(note.content) }
             var richSpans by remember(note.id) {
                 mutableStateOf(RichTextCodec.decodeSpans(note.formattingJson))
             }
@@ -252,9 +330,16 @@ fun NoteEditorScreen(
             var showFindBar by remember(note.id) { mutableStateOf(false) }
             var findQuery by remember(note.id) { mutableStateOf("") }
             var activeMatchIdx by remember(note.id) { mutableIntStateOf(0) }
+            var selectedAttachmentId by remember(note.id) { mutableStateOf<String?>(null) }
             val editorScrollState = rememberScrollState()
             var bodyTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
             var bodyTopY by remember(note.id) { mutableFloatStateOf(0f) }
+            val segmentLayouts = remember(note.id) { mutableMapOf<String, TextLayoutResult>() }
+            val segmentTopYs = remember(note.id) { mutableMapOf<String, Float>() }
+
+            val segments = remember(note.content, note.attachments) {
+                InlineNoteMediaHelper.splitContentSegments(note.content, note.attachments)
+            }
 
             val searchMatches = remember(note.content, findQuery, showFindBar) {
                 if (showFindBar) InNoteSearchHelper.findMatches(note.content, findQuery) else emptyList()
@@ -266,12 +351,26 @@ fun NoteEditorScreen(
                 if (searchMatches.isEmpty()) return
                 val wrapped = ((targetIndex % searchMatches.size) + searchMatches.size) % searchMatches.size
                 activeMatchIdx = wrapped
-                val layout = bodyTextLayout
-                if (layout != null && !uiState.isPreviewMode && !uiState.isChecklistMode) {
-                    val charOffset = searchMatches[wrapped].first.coerceIn(0, layout.layoutInput.text.length)
-                    val rect = layout.getCursorRect(charOffset)
-                    val targetScroll = (bodyTopY + rect.top - 120f).toInt().coerceAtLeast(0)
-                    scope.launch { editorScrollState.animateScrollTo(targetScroll) }
+                val globalOffset = searchMatches[wrapped].first
+                if (!uiState.isPreviewMode && !uiState.isChecklistMode) {
+                    val segMatch = segments.filterIsInstance<NoteContentSegment.Text>()
+                        .firstOrNull { globalOffset in it.startOffset..it.endOffset }
+                    val segLayout = segMatch?.let { segmentLayouts[it.id] }
+                    val segTop = segMatch?.let { segmentTopYs[it.id] }
+                    if (segMatch != null && segLayout != null && segTop != null && segments.size > 1) {
+                        val localOffset = (globalOffset - segMatch.startOffset).coerceIn(0, segLayout.layoutInput.text.length)
+                        val rect = segLayout.getCursorRect(localOffset)
+                        val targetScroll = (bodyTopY + segTop + rect.top - 120f).toInt().coerceAtLeast(0)
+                        scope.launch { editorScrollState.animateScrollTo(targetScroll) }
+                    } else {
+                        val layout = bodyTextLayout
+                        if (layout != null) {
+                            val charOffset = globalOffset.coerceIn(0, layout.layoutInput.text.length)
+                            val rect = layout.getCursorRect(charOffset)
+                            val targetScroll = (bodyTopY + rect.top - 120f).toInt().coerceAtLeast(0)
+                            scope.launch { editorScrollState.animateScrollTo(targetScroll) }
+                        }
+                    }
                 }
             }
 
@@ -286,6 +385,10 @@ fun NoteEditorScreen(
                             bodyFieldValue.selection.end.coerceIn(0, maxLen)
                         )
                     )
+                    if (note.content != lastLocalEditedText) {
+                        externalSyncVersion++
+                    }
+                    lastLocalEditedText = note.content
                 }
                 val decoded = RichTextCodec.decodeSpans(note.formattingJson)
                 if (decoded != richSpans) {
@@ -377,7 +480,9 @@ fun NoteEditorScreen(
                             insertedSpans = result.spans
                         )
                         richSpans = updatedSpans
+                        lastLocalEditedText = finalText
                         bodyFieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
+                        externalSyncVersion++
                         if (note.type == NoteType.SIMPLE) {
                             onContentAndFormattingChange(finalText, RichTextCodec.encodeSpans(updatedSpans))
                         } else {
@@ -397,6 +502,7 @@ fun NoteEditorScreen(
                     val autoContinued = ChecklistHelper.applyListAutoContinuation(bodyFieldValue, updated)
                     if (autoContinued != null) {
                         handleBodyValueChange(autoContinued, checkNativePaste = false)
+                        externalSyncVersion++
                         return
                     }
                 }
@@ -425,6 +531,7 @@ fun NoteEditorScreen(
                         }
                     }
                 }
+                lastLocalEditedText = newText
                 bodyFieldValue = updated
                 if (note.type == NoteType.SIMPLE && oldText != newText) {
                     val adjusted = RichSpanEngine.adjustSpansForTextChange(
@@ -592,6 +699,18 @@ fun NoteEditorScreen(
                                             }
                                         )
                                     } else {
+                                        if (!note.isReadOnly) {
+                                            DropdownMenuItem(
+                                                text = { Text(strings.addImageAction) },
+                                                leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
+                                                onClick = {
+                                                    showOverflowMenu = false
+                                                    pendingInsertCursorOffset = bodyFieldValue.selection.max
+                                                    showImageSourceSheet = true
+                                                },
+                                                modifier = Modifier.testTag("editor_add_image_menu")
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = { Text("${strings.colorLabel} : ${uiPrefs.colorLabel(note.color)}") },
                                             leadingIcon = {
@@ -696,7 +815,10 @@ fun NoteEditorScreen(
                         MarkdownToolbar(
                             noteType = note.type,
                             value = bodyFieldValue,
-                            onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = false) },
+                            onValueChange = { updated ->
+                                handleBodyValueChange(updated, checkNativePaste = false)
+                                externalSyncVersion++
+                            },
                             canUndo = uiState.canUndo,
                             canRedo = uiState.canRedo,
                             onUndo = onUndo,
@@ -809,6 +931,12 @@ fun NoteEditorScreen(
                                     scope.launch { snackbarHostState.showSnackbar(strings.smartPasteAppliedSnackbar) }
                                 }
                             },
+                            onAddImage = if (!uiState.isExternalFile && !note.isReadOnly) {
+                                {
+                                    pendingInsertCursorOffset = bodyFieldValue.selection.max
+                                    showImageSourceSheet = true
+                                }
+                            } else null,
                             modifier = Modifier
                                 .imePadding()
                                 .navigationBarsPadding()
@@ -1097,6 +1225,10 @@ fun NoteEditorScreen(
                             baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
                             isDark = isDark,
                             searchQuery = if (showFindBar) findQuery else "",
+                            attachments = note.attachments,
+                            imageAttachmentManager = imageAttachmentManager,
+                            vaultKey = vaultKey,
+                            onClickAttachment = { idx -> viewerAttachmentIndex = idx },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 220.dp)
@@ -1121,70 +1253,236 @@ fun NoteEditorScreen(
                         )
                     } else {
                         val activeSearch = if (showFindBar) findQuery else ""
-                        val visualTransformation = remember(
-                            note.type,
-                            richSpans,
-                            effectiveFontSize,
-                            isDark,
-                            note.color.accent,
-                            effectiveFont,
-                            activeSearch,
-                            activeMatchIdx
-                        ) {
-                            if (note.type == NoteType.MARKDOWN) {
-                                MarkdownLiveVisualTransformation(
-                                    baseFontSize = fontSp,
-                                    isDark = isDark,
-                                    accentColor = note.color.accent,
-                                    linkColor = note.color.accent,
-                                    codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
-                                    highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
-                                    mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
-                                    bodyFontFamily = effectiveFont,
-                                    searchQuery = activeSearch,
-                                    activeMatchIndex = activeMatchIdx
-                                )
-                            } else {
-                                SimpleRichTextVisualTransformation(
-                                    spans = richSpans,
-                                    baseFontSize = fontSp,
-                                    isDark = isDark,
-                                    accentColor = note.color.accent,
-                                    linkColor = note.color.accent,
-                                    mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
-                                    searchQuery = activeSearch,
-                                    activeMatchIndex = activeMatchIdx
-                                )
-                            }
-                        }
-
-                        BasicTextField(
-                            value = bodyFieldValue,
-                            onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
-                            textStyle = bodyTextStyle,
-                            visualTransformation = visualTransformation,
-                            cursorBrush = SolidColor(note.color.accent),
-                            onTextLayout = { bodyTextLayout = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 320.dp)
-                                .onGloballyPositioned { bodyTopY = it.positionInParent().y }
-                                .testTag("editor_body_input"),
-                            decorationBox = { inner ->
-                                if (bodyFieldValue.text.isEmpty()) {
-                                    Text(
-                                        text = if (note.type == NoteType.MARKDOWN) {
-                                            strings.markdownBodyPlaceholder
-                                        } else {
-                                            strings.simpleBodyPlaceholder
-                                        },
-                                        style = bodyTextStyle.copy(
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                        )
+                        val hasInlineImages = segments.any { it is NoteContentSegment.Image }
+                        if (!hasInlineImages) {
+                            val visualTransformation = remember(
+                                note.type,
+                                richSpans,
+                                effectiveFontSize,
+                                isDark,
+                                note.color.accent,
+                                effectiveFont,
+                                activeSearch,
+                                activeMatchIdx
+                            ) {
+                                if (note.type == NoteType.MARKDOWN) {
+                                    MarkdownLiveVisualTransformation(
+                                        baseFontSize = fontSp,
+                                        isDark = isDark,
+                                        accentColor = note.color.accent,
+                                        linkColor = note.color.accent,
+                                        codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
+                                        highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
+                                        mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
+                                        bodyFontFamily = effectiveFont,
+                                        searchQuery = activeSearch,
+                                        activeMatchIndex = activeMatchIdx
+                                    )
+                                } else {
+                                    SimpleRichTextVisualTransformation(
+                                        spans = richSpans,
+                                        baseFontSize = fontSp,
+                                        isDark = isDark,
+                                        accentColor = note.color.accent,
+                                        linkColor = note.color.accent,
+                                        mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
+                                        searchQuery = activeSearch,
+                                        activeMatchIndex = activeMatchIdx
                                     )
                                 }
-                                inner()
                             }
+
+                            BasicTextField(
+                                value = bodyFieldValue,
+                                onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
+                                textStyle = bodyTextStyle,
+                                visualTransformation = visualTransformation,
+                                cursorBrush = SolidColor(note.color.accent),
+                                onTextLayout = { bodyTextLayout = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 320.dp)
+                                    .onGloballyPositioned { bodyTopY = it.positionInParent().y }
+                                    .testTag("editor_body_input"),
+                                decorationBox = { inner ->
+                                    if (bodyFieldValue.text.isEmpty()) {
+                                        Text(
+                                            text = if (note.type == NoteType.MARKDOWN) {
+                                                strings.markdownBodyPlaceholder
+                                            } else {
+                                                strings.simpleBodyPlaceholder
+                                            },
+                                            style = bodyTextStyle.copy(
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            )
+                                        )
+                                    }
+                                    inner()
+                                }
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 320.dp)
+                                    .onGloballyPositioned { bodyTopY = it.positionInParent().y }
+                                    .testTag("editor_body_input")
+                            ) {
+                                segments.forEachIndexed { segIdx, seg ->
+                                    when (seg) {
+                                        is NoteContentSegment.Image -> {
+                                            InlineNoteImageBlock(
+                                                attachment = seg.attachment,
+                                                imageAttachmentManager = imageAttachmentManager,
+                                                vaultKey = vaultKey,
+                                                readOnly = note.isReadOnly,
+                                                isSelected = selectedAttachmentId == seg.attachment.id,
+                                                onSelect = { selectedAttachmentId = seg.attachment.id },
+                                                onOpenViewer = { viewerAttachmentIndex = seg.attachmentIndex },
+                                                onResize = { pct -> onResizeAttachment(seg.attachment.id, pct) },
+                                                onShiftDown = { onInsertNewlineBeforeOffset(seg.lineStartOffset) },
+                                                onDelete = {
+                                                    if (selectedAttachmentId == seg.attachment.id) {
+                                                        selectedAttachmentId = null
+                                                    }
+                                                    onRemoveAttachment(seg.attachment.id)
+                                                }
+                                            )
+                                        }
+                                        is NoteContentSegment.Text -> {
+                                            val isLastSeg = segIdx == segments.lastIndex
+                                            var localField by remember(seg.id) {
+                                                mutableStateOf(TextFieldValue(seg.text))
+                                            }
+                                            LaunchedEffect(seg.text, seg.startOffset, seg.endOffset, externalSyncVersion) {
+                                                val sel = bodyFieldValue.selection
+                                                val selInSeg = sel.min >= seg.startOffset && sel.max <= seg.endOffset
+                                                val targetSel = if (selInSeg) {
+                                                    TextRange(
+                                                        (sel.start - seg.startOffset).coerceIn(0, seg.text.length),
+                                                        (sel.end - seg.startOffset).coerceIn(0, seg.text.length)
+                                                    )
+                                                } else {
+                                                    TextRange(
+                                                        localField.selection.start.coerceIn(0, seg.text.length),
+                                                        localField.selection.end.coerceIn(0, seg.text.length)
+                                                    )
+                                                }
+                                                if (localField.text != seg.text || (selInSeg && localField.selection != targetSel)) {
+                                                    localField = localField.copy(
+                                                        text = seg.text,
+                                                        selection = targetSel
+                                                    )
+                                                }
+                                            }
+
+                                            val segSpans = remember(richSpans, seg.startOffset, seg.endOffset) {
+                                                richSpans.mapNotNull { span ->
+                                                    val s = (span.start - seg.startOffset).coerceIn(0, seg.text.length)
+                                                    val e = (span.end - seg.startOffset).coerceIn(0, seg.text.length)
+                                                    if (e > s) span.copy(start = s, end = e) else null
+                                                }
+                                            }
+
+                                            val segVisual = remember(
+                                                note.type,
+                                                segSpans,
+                                                effectiveFontSize,
+                                                isDark,
+                                                note.color.accent,
+                                                effectiveFont,
+                                                activeSearch
+                                            ) {
+                                                if (note.type == NoteType.MARKDOWN) {
+                                                    MarkdownLiveVisualTransformation(
+                                                        baseFontSize = fontSp,
+                                                        isDark = isDark,
+                                                        accentColor = note.color.accent,
+                                                        linkColor = note.color.accent,
+                                                        codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
+                                                        highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
+                                                        mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
+                                                        bodyFontFamily = effectiveFont,
+                                                        searchQuery = activeSearch,
+                                                        activeMatchIndex = 0
+                                                    )
+                                                } else {
+                                                    SimpleRichTextVisualTransformation(
+                                                        spans = segSpans,
+                                                        baseFontSize = fontSp,
+                                                        isDark = isDark,
+                                                        accentColor = note.color.accent,
+                                                        linkColor = note.color.accent,
+                                                        mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
+                                                        searchQuery = activeSearch,
+                                                        activeMatchIndex = 0
+                                                    )
+                                                }
+                                            }
+
+                                            BasicTextField(
+                                                value = localField,
+                                                onValueChange = { updatedLocal ->
+                                                    val currentFull = note.content
+                                                    val safeStart = seg.startOffset.coerceIn(0, currentFull.length)
+                                                    val safeEnd = seg.endOffset.coerceIn(safeStart, currentFull.length)
+                                                    val needsLeadingNl = safeStart == currentFull.length &&
+                                                        safeStart > 0 &&
+                                                        currentFull[safeStart - 1] != '\n' &&
+                                                        updatedLocal.text.isNotEmpty()
+                                                    val prefix = if (needsLeadingNl) "\n" else ""
+                                                    val newFullText = currentFull.substring(0, safeStart) +
+                                                        prefix + updatedLocal.text +
+                                                        currentFull.substring(safeEnd)
+                                                    val baseOff = safeStart + prefix.length
+                                                    val globalSel = TextRange(
+                                                        (baseOff + updatedLocal.selection.start).coerceIn(0, newFullText.length),
+                                                        (baseOff + updatedLocal.selection.end).coerceIn(0, newFullText.length)
+                                                    )
+                                                    val prevText = localField.text
+                                                    localField = updatedLocal
+                                                    if (updatedLocal.text == prevText) {
+                                                        bodyFieldValue = bodyFieldValue.copy(selection = globalSel)
+                                                    } else {
+                                                        handleBodyValueChange(
+                                                            TextFieldValue(newFullText, globalSel),
+                                                            checkNativePaste = true
+                                                        )
+                                                    }
+                                                },
+                                                textStyle = bodyTextStyle,
+                                                visualTransformation = segVisual,
+                                                cursorBrush = SolidColor(note.color.accent),
+                                                onTextLayout = { segmentLayouts[seg.id] = it },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = if (isLastSeg) 140.dp else 28.dp)
+                                                    .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
+                                                    .onGloballyPositioned { segmentTopYs[seg.id] = it.positionInParent().y }
+                                                    .testTag("editor_segment_${seg.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val unplacedAttachments = remember(note.content, note.attachments) {
+                        InlineNoteMediaHelper.unreferencedAttachments(note.content, note.attachments)
+                    }
+                    if (!uiState.isExternalFile && unplacedAttachments.isNotEmpty()) {
+                        NoteAttachmentsStrip(
+                            attachments = unplacedAttachments,
+                            imageAttachmentManager = imageAttachmentManager,
+                            vaultKey = vaultKey,
+                            readOnly = note.isReadOnly,
+                            onOpenViewer = { unplacedIdx ->
+                                val targetId = unplacedAttachments.getOrNull(unplacedIdx)?.id
+                                val fullIdx = note.attachments.indexOfFirst { it.id == targetId }
+                                if (fullIdx >= 0) viewerAttachmentIndex = fullIdx
+                            },
+                            onDeleteAttachment = onRemoveAttachment
                         )
                     }
 
@@ -1192,11 +1490,14 @@ fun NoteEditorScreen(
                     val modifiedStr = remember(note.updatedAt) {
                         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(note.updatedAt))
                     }
-                    val wordCount = remember(note.content) {
-                        note.content.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                    val statsContent = remember(note.content) {
+                        InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+                    }
+                    val wordCount = remember(statsContent) {
+                        statsContent.trim().split(Regex("\\s+")).count { it.isNotBlank() }
                     }
                     val footerLine = if (uiPrefs.showWordCount) {
-                        "${strings.modifiedAtLabel} $modifiedStr • $wordCount ${strings.wordsCount} • ${note.content.length} ${strings.charsCount}"
+                        "${strings.modifiedAtLabel} $modifiedStr • $wordCount ${strings.wordsCount} • ${statsContent.length} ${strings.charsCount}"
                     } else {
                         "${strings.modifiedAtLabel} $modifiedStr"
                     }
@@ -1316,6 +1617,69 @@ fun NoteEditorScreen(
                         showSaveTemplateDialog = false
                     },
                     onDismiss = { showSaveTemplateDialog = false }
+                )
+            }
+
+            if (showImageSourceSheet) {
+                ImageSourcePickerSheet(
+                    onPickGallery = {
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onTakePhoto = { requestCameraWithPermission() },
+                    onDismiss = { showImageSourceSheet = false }
+                )
+            }
+
+            val openViewerIdx = viewerAttachmentIndex
+            if (openViewerIdx != null && note.attachments.isNotEmpty()) {
+                FullscreenImageViewerDialog(
+                    attachments = note.attachments,
+                    initialIndex = openViewerIdx,
+                    imageAttachmentManager = imageAttachmentManager,
+                    vaultKey = vaultKey,
+                    canInsertInText = !uiState.isExternalFile && !note.isReadOnly,
+                    isReadOnly = note.isReadOnly,
+                    onShare = { att ->
+                        scope.launch {
+                            val shareIntent = onShareAttachment(att)
+                            if (shareIntent != null) {
+                                context.startActivity(Intent.createChooser(shareIntent, strings.shareImageAction))
+                            }
+                        }
+                    },
+                    onInsertInText = { att ->
+                        val text = bodyFieldValue.text
+                        val pos = bodyFieldValue.selection.max.coerceIn(0, text.length)
+                        val (newText, newCursor) = InlineNoteMediaHelper.insertImageMarkersAtCursor(
+                            content = text,
+                            cursorOffset = pos,
+                            filenames = listOf(att.filename)
+                        )
+                        if (note.type == NoteType.SIMPLE && richSpans.isNotEmpty()) {
+                            val updatedSpans = RichSpanEngine.adjustSpansForTextChange(
+                                spans = richSpans,
+                                oldText = text,
+                                newText = newText,
+                                activeStyle = RichTextStyleState()
+                            )
+                            richSpans = updatedSpans
+                            lastLocalEditedText = newText
+                            bodyFieldValue = TextFieldValue(newText, TextRange(newCursor))
+                            externalSyncVersion++
+                            onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(updatedSpans))
+                        } else {
+                            lastLocalEditedText = newText
+                            bodyFieldValue = TextFieldValue(newText, TextRange(newCursor))
+                            externalSyncVersion++
+                            onContentChange(newText)
+                        }
+                    },
+                    onDelete = { att ->
+                        onRemoveAttachment(att.id)
+                    },
+                    onDismiss = { viewerAttachmentIndex = null }
                 )
             }
         }

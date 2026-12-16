@@ -7,10 +7,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.PreferencesRepository
+import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.BuiltInTemplates
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.Note
+import com.example.data.model.NoteAttachment
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteRevision
 import com.example.data.model.NoteTemplate
@@ -20,8 +22,12 @@ import com.example.data.model.SyncStatus
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.NoteExportFormat
+import com.example.ui.components.InlineNoteMediaHelper
+import com.example.ui.components.RichSpanEngine
 import com.example.ui.components.RichTextCodec
+import com.example.ui.components.RichTextStyleState
 import com.example.widget.PlumeWidgetUpdater
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,7 +69,8 @@ class EditorViewModel(
     private val appContext: Context,
     private val notesRepository: NotesRepository,
     private val backupManager: BackupManager,
-    private val prefsRepository: PreferencesRepository
+    private val prefsRepository: PreferencesRepository,
+    private val imageAttachmentManager: ImageAttachmentManager = ImageAttachmentManager(appContext)
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<EditorUiState>(EditorUiState.Loading)
@@ -501,6 +508,207 @@ class EditorViewModel(
         }
     }
 
+    fun createCameraCaptureTarget(): Pair<File, Uri> =
+        imageAttachmentManager.createCameraCaptureTempUri()
+
+    fun addImagesFromUris(
+        uris: List<Uri>,
+        addedMsg: String,
+        errorMsg: String,
+        insertAtCursor: Int? = null
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isReadOnly || uris.isEmpty()) return
+        viewModelScope.launch {
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            if (current.note.isVaulted && vaultKey == null) {
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+                return@launch
+            }
+            val imported = mutableListOf<NoteAttachment>()
+            for (uri in uris) {
+                imageAttachmentManager.importImageFromUri(uri, vaultKey).onSuccess { att ->
+                    imported += att
+                }
+            }
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            if (imported.isEmpty()) {
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+            } else {
+                val cursor = (insertAtCursor ?: latest.note.content.length).coerceIn(0, latest.note.content.length)
+                val (newContent, _) = InlineNoteMediaHelper.insertImageMarkersAtCursor(
+                    content = latest.note.content,
+                    cursorOffset = cursor,
+                    filenames = imported.map { it.filename }
+                )
+                val newFormattingJson = adjustSimpleFormattingIfNeeded(
+                    noteType = latest.note.type,
+                    oldContent = latest.note.content,
+                    newContent = newContent,
+                    formattingJson = latest.note.formattingJson
+                )
+                val updatedNote = latest.note.copy(
+                    content = newContent,
+                    formattingJson = newFormattingJson,
+                    attachments = latest.note.attachments + imported,
+                    updatedAt = System.currentTimeMillis()
+                )
+                _uiState.value = latest.copy(note = updatedNote, statusMessage = addedMsg)
+                runCatching {
+                    notesRepository.saveNote(updatedNote)
+                    PlumeWidgetUpdater.refreshAll(appContext)
+                }
+            }
+        }
+    }
+
+    fun addCapturedPhotoFile(
+        file: File,
+        addedMsg: String,
+        errorMsg: String,
+        insertAtCursor: Int? = null
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isReadOnly) return
+        viewModelScope.launch {
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            if (current.note.isVaulted && vaultKey == null) {
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+                return@launch
+            }
+            val res = imageAttachmentManager.importImageFromFile(file, vaultKey)
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            res.onSuccess { att ->
+                val cursor = (insertAtCursor ?: latest.note.content.length).coerceIn(0, latest.note.content.length)
+                val (newContent, _) = InlineNoteMediaHelper.insertImageMarkersAtCursor(
+                    content = latest.note.content,
+                    cursorOffset = cursor,
+                    filenames = listOf(att.filename)
+                )
+                val newFormattingJson = adjustSimpleFormattingIfNeeded(
+                    noteType = latest.note.type,
+                    oldContent = latest.note.content,
+                    newContent = newContent,
+                    formattingJson = latest.note.formattingJson
+                )
+                val updatedNote = latest.note.copy(
+                    content = newContent,
+                    formattingJson = newFormattingJson,
+                    attachments = latest.note.attachments + att,
+                    updatedAt = System.currentTimeMillis()
+                )
+                _uiState.value = latest.copy(note = updatedNote, statusMessage = addedMsg)
+                runCatching {
+                    notesRepository.saveNote(updatedNote)
+                    PlumeWidgetUpdater.refreshAll(appContext)
+                }
+            }.onFailure {
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+            }
+        }
+    }
+
+    fun removeAttachment(attachmentId: String, removedMsg: String) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.note.isReadOnly) return
+        val target = current.note.attachments.firstOrNull { it.id == attachmentId } ?: return
+        val cleanedContent = InlineNoteMediaHelper.removeAttachmentMarkers(
+            content = current.note.content,
+            filename = target.filename
+        )
+        val newFormattingJson = adjustSimpleFormattingIfNeeded(
+            noteType = current.note.type,
+            oldContent = current.note.content,
+            newContent = cleanedContent,
+            formattingJson = current.note.formattingJson
+        )
+        val updatedNote = current.note.copy(
+            content = cleanedContent,
+            formattingJson = newFormattingJson,
+            attachments = current.note.attachments.filterNot { it.id == attachmentId },
+            updatedAt = System.currentTimeMillis()
+        )
+        _uiState.value = current.copy(note = updatedNote, statusMessage = removedMsg)
+        viewModelScope.launch {
+            imageAttachmentManager.deleteAttachmentFile(target)
+            runCatching {
+                notesRepository.saveNote(updatedNote)
+                PlumeWidgetUpdater.refreshAll(appContext)
+            }
+        }
+    }
+
+    private fun adjustSimpleFormattingIfNeeded(
+        noteType: NoteType,
+        oldContent: String,
+        newContent: String,
+        formattingJson: String
+    ): String {
+        if (noteType != NoteType.SIMPLE || formattingJson.isBlank() || oldContent == newContent) {
+            return formattingJson
+        }
+        val adjusted = RichSpanEngine.adjustSpansForTextChange(
+            spans = RichTextCodec.decodeSpans(formattingJson),
+            oldText = oldContent,
+            newText = newContent,
+            activeStyle = RichTextStyleState()
+        )
+        return RichTextCodec.encodeSpans(adjusted)
+    }
+
+    fun resizeAttachment(attachmentId: String, widthPercent: Int) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.note.isReadOnly) return
+        val clamped = widthPercent.coerceIn(25, 100)
+        var changed = false
+        val updatedList = current.note.attachments.map { att ->
+            if (att.id == attachmentId && att.displayWidthPercent != clamped) {
+                changed = true
+                att.copy(displayWidthPercent = clamped)
+            } else {
+                att
+            }
+        }
+        if (!changed) return
+        updateCurrentNote { it.copy(attachments = updatedList) }
+    }
+
+    fun insertNewlineAtOffset(offset: Int) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.note.isReadOnly) return
+        val pos = offset.coerceIn(0, current.note.content.length)
+        val newContent = current.note.content.substring(0, pos) + "\n" + current.note.content.substring(pos)
+        val newFmt = adjustSimpleFormattingIfNeeded(
+            noteType = current.note.type,
+            oldContent = current.note.content,
+            newContent = newContent,
+            formattingJson = current.note.formattingJson
+        )
+        recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = newContent)
+        _uiState.value = current.copy(
+            note = current.note.copy(
+                content = newContent,
+                formattingJson = newFmt,
+                updatedAt = System.currentTimeMillis()
+            ),
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty()
+        )
+        scheduleAutosave()
+    }
+
+    suspend fun prepareShareAttachmentIntent(attachment: NoteAttachment): Intent? {
+        val current = _uiState.value as? EditorUiState.Ready ?: return null
+        val vaultKey = if (attachment.isEncrypted || current.note.isVaulted) {
+            notesRepository.getActiveVaultKey()
+        } else {
+            null
+        }
+        return imageAttachmentManager.createShareImageIntent(attachment, vaultKey)
+    }
+
     suspend fun prepareShareNoteIntent(): Intent? = prepareShareExportIntent(NoteExportFormat.MARKDOWN)
 
     suspend fun prepareShareIntent(): Intent? {
@@ -645,7 +853,7 @@ class EditorViewModel(
             }
             return
         }
-        if (note.title.isBlank() && note.content.isBlank()) return
+        if (note.title.isBlank() && note.content.isBlank() && note.attachments.isEmpty()) return
         runCatching {
             notesRepository.saveNote(note)
             PlumeWidgetUpdater.refreshAll(appContext)
@@ -681,7 +889,8 @@ class EditorViewModel(
             context: Context,
             notesRepository: NotesRepository,
             backupManager: BackupManager,
-            prefsRepository: PreferencesRepository
+            prefsRepository: PreferencesRepository,
+            imageAttachmentManager: ImageAttachmentManager = ImageAttachmentManager(context.applicationContext)
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -689,7 +898,8 @@ class EditorViewModel(
                     context.applicationContext,
                     notesRepository,
                     backupManager,
-                    prefsRepository
+                    prefsRepository,
+                    imageAttachmentManager
                 ) as T
             }
         }

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -100,6 +101,7 @@ fun MarkdownToolbar(
     onSetSimpleFontScale: (Float?) -> Unit = {},
     onClearSimpleFormatting: () -> Unit = {},
     onSmartPaste: () -> Unit = {},
+    onAddImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -365,6 +367,14 @@ fun MarkdownToolbar(
                     tag = "editor_btn_smart_paste",
                     onClick = onSmartPaste
                 )
+                if (onAddImage != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.AddPhotoAlternate,
+                        description = strings.addImageAction,
+                        tag = "editor_btn_add_image",
+                        onClick = onAddImage
+                    )
+                }
                 if (noteType == NoteType.SIMPLE) {
                     ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "simple_btn_checkbox") {
                         onValueChange(insertLinePrefix(value, "☐ "))

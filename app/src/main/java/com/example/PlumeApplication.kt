@@ -11,14 +11,17 @@ import com.example.widget.PlumeQuickActions
 class PlumeApplication : Application() {
     val database: PlumeDatabase by lazy { PlumeDatabase.create(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
+    val imageAttachmentManager: com.example.data.media.ImageAttachmentManager by lazy {
+        com.example.data.media.ImageAttachmentManager(this)
+    }
     val notesRepository: NotesRepository by lazy {
-        NotesRepository(database.noteDao(), preferencesRepository)
+        NotesRepository(database.noteDao(), preferencesRepository, imageAttachmentManager)
     }
     val syncOrchestrator: SyncOrchestrator by lazy {
-        SyncOrchestrator(this, database.noteDao(), preferencesRepository)
+        SyncOrchestrator(this, database.noteDao(), preferencesRepository, imageAttachmentManager)
     }
     val backupManager: BackupManager by lazy {
-        BackupManager(this, database.noteDao())
+        BackupManager(this, database.noteDao(), imageAttachmentManager)
     }
 
     override fun onCreate() {

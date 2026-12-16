@@ -1,6 +1,8 @@
 package com.example.data.sync
 
 import com.example.data.local.NoteDao
+import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteEntity
 import com.example.data.model.SafSyncRecord
 import com.example.data.model.SyncSettings
@@ -10,7 +12,8 @@ import java.util.UUID
 
 internal class SafFileSync(
     private val dao: NoteDao,
-    private val files: SafDocumentStore
+    private val files: SafDocumentStore,
+    private val imageAttachmentManager: ImageAttachmentManager? = null
 ) {
     suspend fun conflicts(settings: SyncSettings): List<SafConflictLabel> {
         if (!settings.saf.enabled) return emptyList()
@@ -287,6 +290,7 @@ internal class SafFileSync(
                             content = content,
                             updatedAt = System.currentTimeMillis(),
                             formattingJson = formatting,
+                            attachmentsJson = oldEntry?.attachmentsJson ?: base.attachmentsJson,
                             isDeleted = false
                         )
                     }
@@ -343,7 +347,64 @@ internal class SafFileSync(
         }
         check(conflicts == 0) { "$conflicts conflit(s) SAF. Les versions ont été conservées." }
         if (resolved) return "Conflit SAF résolu."
+        syncSafAssets(folder, settings)
         return "$pushed↑ $pulled↓ $deleted×"
+    }
+
+    private suspend fun syncSafAssets(folder: String, settings: SyncSettings) {
+        val manager = imageAttachmentManager ?: return
+        val remoteAssets = files.listSubfolderFiles(folder, ImageAttachmentManager.ASSETS_SUBFOLDER)
+            .getOrElse { emptyList() }
+        val remoteByName = remoteAssets.associateBy { it.name }
+        val activeNotes = dao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
+
+        for (note in activeNotes) {
+            if (note.isVaulted) continue
+            val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
+            for (att in attachments) {
+                val storageName = att.storageFilename()
+                val remoteEntry = remoteByName[storageName]
+                if (remoteEntry == null && manager.hasLocalFile(att)) {
+                    val bytes = manager.readStoredBytes(att) ?: continue
+                    files.writeBinary(
+                        folder,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        storageName,
+                        bytes,
+                        att.mimeType.ifBlank { "image/jpeg" }
+                    )
+                } else if (remoteEntry != null && !manager.hasLocalFile(att)) {
+                    files.readBinary(remoteEntry.uri).onSuccess { bytes ->
+                        manager.writeSyncedBytes(storageName, bytes)
+                    }
+                }
+            }
+        }
+
+        if (settings.syncVaultEncryptedFiles) {
+            for (file in manager.listAllStoredFiles()) {
+                if (file.name.endsWith(".enc", ignoreCase = true) && file.name !in remoteByName) {
+                    files.writeBinary(
+                        folder,
+                        ImageAttachmentManager.ASSETS_SUBFOLDER,
+                        file.name,
+                        file.readBytes(),
+                        "application/octet-stream"
+                    )
+                }
+            }
+        }
+        if (settings.syncVaultEncryptedFiles) {
+            for (remoteEntry in remoteAssets) {
+                if (remoteEntry.name.endsWith(".enc", ignoreCase = true) &&
+                    !manager.hasLocalStorageFile(remoteEntry.name)
+                ) {
+                    files.readBinary(remoteEntry.uri).onSuccess { bytes ->
+                        manager.writeSyncedBytes(remoteEntry.name, bytes)
+                    }
+                }
+            }
+        }
     }
 
     private fun publicBody(note: NoteEntity, raw: String, indexedTitle: String?, filename: String): String {
