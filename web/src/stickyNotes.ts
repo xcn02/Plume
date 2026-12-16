@@ -1,3 +1,5 @@
+import { formatStickyRtf } from './stickyNotesFormatting'
+
 export interface StickyNoteImage {
   bytes: Uint8Array<ArrayBuffer>
   mimeType: 'image/png' | 'image/jpeg'
@@ -7,6 +9,7 @@ export interface StickyNoteEntry {
   rowId: string
   title: string
   text: string
+  formatting?: { html: string; text: string }
   images: StickyNoteImage[]
 }
 
@@ -427,23 +430,17 @@ export function parseStickyNotesDb(buffer: ArrayBuffer | Uint8Array): StickyNote
   return activeRows.map(row => {
     const title = String(titleIdx >= 0 ? (getValue(row, titleIdx) ?? '') : '')
     const text = String(textIdx >= 0 ? (getValue(row, textIdx) ?? '') : '')
-    let images: StickyNoteImage[] = []
-    if (dataIdx >= 0 && remainingImageBytes > 0) {
-      const rawData = getValue(row, dataIdx)
-      if (rawData instanceof Uint8Array && rawData.byteLength > 0 && rawData.byteLength <= MAX_RTF_BYTES) {
-        for (const img of readStickyNotesRtfImages(bytesToLatin1(rawData))) {
-          remainingImageBytes -= img.bytes.byteLength
-          if (remainingImageBytes < 0) break
-          images.push(img)
-        }
-      } else if (typeof rawData === 'string' && rawData.length > 0 && rawData.length <= MAX_RTF_BYTES) {
-        for (const img of readStickyNotesRtfImages(rawData)) {
-          remainingImageBytes -= img.bytes.byteLength
-          if (remainingImageBytes < 0) break
-          images.push(img)
-        }
+    const images: StickyNoteImage[] = []
+    const raw = dataIdx >= 0 ? getValue(row, dataIdx) : null
+    const rtf = raw instanceof Uint8Array && raw.byteLength <= MAX_RTF_BYTES ? bytesToLatin1(raw)
+      : typeof raw === 'string' && raw.length <= MAX_RTF_BYTES ? raw : ''
+    if (rtf && remainingImageBytes > 0) {
+      for (const image of readStickyNotesRtfImages(rtf)) {
+        remainingImageBytes -= image.bytes.byteLength
+        if (remainingImageBytes < 0) break
+        images.push(image)
       }
     }
-    return { rowId: row.rowId.toString(), title, text, images }
+    return { rowId: row.rowId.toString(), title, text, formatting: rtf ? formatStickyRtf(rtf) : undefined, images }
   })
 }

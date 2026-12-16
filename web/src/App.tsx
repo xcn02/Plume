@@ -621,6 +621,7 @@ export function App() {
       <EditorView key={linkedNotes.note.id} note={linkedNotes.note} colorLabels={colorLabels}
         editorFont={editorFont} lineSpacing={lineSpacing} smartPaste={false} smartAutoColor={false}
         external={linkedNotes.stickyEditor ? 'sticky' : 'markdown'} sourceStatus={linkedNotes.editorStatus}
+        sourcePreviewHtml={linkedNotes.previewHtml}
         onBack={linkedNotes.closeEditor} onChange={linkedNotes.updateEditor}
         onFlushSave={linkedNotes.saveEditor} onError={setMessage} />
     ) : active ? (

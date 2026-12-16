@@ -148,9 +148,12 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       return { id: String(index), filename: `sticky-${index}.${ext}`, mimeType: image.mimeType,
         blob: new Blob([image.bytes], { type: image.mimeType }) }
     }) : undefined
+    const rich = next.kind === 'sticky' ? next.entry.formatting : undefined
+    const plain = next.text.replace(/\r\n?/g, '\n')
+    const aligned = rich?.text.trimEnd() === plain.trimEnd()
     setError('')
     setDraft(next)
-    setEditorNote({ id: crypto.randomUUID(), title: next.title, content: next.text, html: null,
+    setEditorNote({ id: crypto.randomUUID(), title: next.title, content: next.text, html: aligned ? rich?.html ?? null : null,
       type: next.kind === 'sticky' ? 'SIMPLE' : 'MARKDOWN', color: 'PAPER', pinned: false, deleted: false,
       createdAt: now, updatedAt: now, tags: [], images,
       readOnly: next.kind === 'sticky' && sticky?.source instanceof File })
@@ -237,5 +240,6 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       : undefined,
     editorStatus: draft ? error || (busy ? msg('Enregistrement…', 'Saving…', 'Guardando…') : '') : '',
     stickyEditor: draft?.kind === 'sticky',
+    previewHtml: draft?.kind === 'sticky' ? draft.entry.formatting?.html : undefined,
   }
 }

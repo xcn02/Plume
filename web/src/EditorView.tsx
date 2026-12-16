@@ -36,6 +36,7 @@ interface EditorProps {
   startInChecklist?: boolean
   external?: 'sticky' | 'markdown'
   sourceStatus?: string
+  sourcePreviewHtml?: string
   onBack: () => void
   onChange: (changes: Partial<Note>) => void
   onTrash?: () => void
@@ -66,6 +67,7 @@ export function EditorView({
   startInChecklist = false,
   external,
   sourceStatus,
+  sourcePreviewHtml,
   onBack,
   onChange,
   onTrash,
@@ -84,7 +86,8 @@ export function EditorView({
     return () => Object.values(urls).forEach(url => URL.revokeObjectURL(url))
   }, [note.images])
 
-  const [preview, setPreview] = useState(false)
+  const [preview, setPreview] = useState(Boolean(sourcePreviewHtml))
+  const initialSourceContent = useRef(note.content)
   const [checklistMode, setChecklistMode] = useState(startInChecklist)
   const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
   const [showFind, setShowFind] = useState(false)
@@ -836,7 +839,7 @@ export function EditorView({
             dangerouslySetInnerHTML={{
               __html: note.type === 'MARKDOWN'
                 ? previewMarkdown(note.content, imageUrls, note.readOnly, widths)
-                : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
+                : sanitize((note.content === initialSourceContent.current ? sourcePreviewHtml : undefined) ?? note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
             }}
           />
         ) : note.type === 'MARKDOWN' ? (
