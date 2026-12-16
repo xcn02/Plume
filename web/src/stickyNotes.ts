@@ -4,6 +4,7 @@ export interface StickyNoteImage {
 }
 
 export interface StickyNoteEntry {
+  rowId: string
   title: string
   text: string
   images: StickyNoteImage[]
@@ -443,6 +444,6 @@ export function parseStickyNotesDb(buffer: ArrayBuffer | Uint8Array): StickyNote
         }
       }
     }
-    return { title, text, images }
+    return { rowId: row.rowId.toString(), title, text, images }
   })
 }

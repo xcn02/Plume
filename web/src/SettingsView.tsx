@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, StickyNote, Trash2, Upload } from 'lucide-react'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
@@ -68,6 +68,7 @@ interface SettingsProps {
   onSetSmartAutoColor: (value: boolean) => void
   onSetColorLabel: (color: NoteColor, value: string) => void
   onResetColorLabels: () => void
+  linkedSources: ReactNode
   onOpenStickyNotes: () => void
   onOpenVault: () => void
   onSetVaultAutoLock: (value: VaultAutoLock) => void
@@ -277,6 +278,8 @@ export function SettingsView(props: SettingsProps) {
           </div>
         )}
       </section>
+
+      {props.linkedSources}
 
       <section className="setting-card">
         <h2>{tr('Sauvegarde et restauration')}</h2>

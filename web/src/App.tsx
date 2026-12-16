@@ -1,3 +1,4 @@
+import { useLinkedNoteGrids } from './LinkedNoteGrids'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   ArrowLeft, ArrowUpDown, Check, CheckCircle2, Code, FileText, FolderOpen,
@@ -528,6 +529,8 @@ export function App() {
   const regularShown = pinnedFirst ? shown.filter(n => !n.pinned) : shown
   const hasFilters = filter !== 'all' || Boolean(colorFilter) || Boolean(tag) || Boolean(words)
 
+  const linkedNotes = useLinkedNoteGrids(query, setMessage)
+
   return <>
     <TemplatesModal
       open={templatesOpen}
@@ -837,6 +840,8 @@ export function App() {
                 </div>
               )}
 
+              {linkedNotes.grids}
+
               {shown.length > 0 ? (
                 <>
                   {pinnedShown.length > 0 && (
@@ -959,6 +964,7 @@ export function App() {
             vaultSearchCode={vaultSearchCode}
             syncLogs={syncLogs}
             canInstall={Boolean(install)}
+            linkedSources={linkedNotes.sources}
             onOpenStickyNotes={() => stickyDatabaseInput.current?.click()}
             importInput={importInput}
             folderInput={folderInput}
@@ -1014,6 +1020,7 @@ export function App() {
       </main>
     )}
 
+    {linkedNotes.editor}
     <StickyNotesModal open={showStickyNotes} onOpen={() => setShowStickyNotes(true)}
       onClose={() => setShowStickyNotes(false)} fileInput={stickyDatabaseInput} />
 

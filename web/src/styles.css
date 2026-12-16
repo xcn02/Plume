@@ -312,3 +312,13 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .folder-shortcut { display:flex; flex-wrap:wrap; gap:.55rem; margin-block:.4rem 1rem; }
 .plume-inline-media > img,.inline-media-button > img { width:100%; }
 .image-width-control { display:flex; align-items:center; gap:.45rem; }
+.linked-note-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 14rem), 1fr)); gap:.65rem; }
+.linked-notes { margin-block:1.25rem; }
+.linked-note-card { display:flex; text-align:left; gap:.65rem; align-items:center; min-width:0; border:1px solid var(--outline); border-radius:1rem; padding:.75rem; background:var(--variant); }
+.linked-note-card > svg { flex:none; color:var(--primary); }
+.linked-note-card > span { min-width:0; }
+.linked-note-card strong,.linked-note-card small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.linked-note-editor { max-height:90dvh; overflow:auto; }
+.linked-note-editor label { display:grid; gap:.35rem; margin-block:.6rem; }
+.linked-note-editor textarea { width:100%; min-height:40dvh; padding:.65rem; resize:vertical; }
+.linked-note-image { max-width:100%; max-height:240px; display:block; margin-block:.4rem; }
