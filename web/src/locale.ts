@@ -316,6 +316,18 @@ const english: Record<string, string> = {
   "Note déplacée dans le coffre-fort.": "Note moved to the vault.",
   "Note restaurée hors du coffre.": "Note restored from the vault.",
   "Modèle enregistré.": "Template saved.",
+  "Note placée dans la corbeille et retirée du dossier synchronisé.": "Note moved to trash and removed from the synced folder.",
+  "Déposer pour insérer l’image": "Drop to insert image",
+  "Télécharger l’image": "Download image",
+  "Partager l’image": "Share image",
+  "Image copiée dans le presse-papiers.": "Image copied to clipboard.",
+  "Ouvrir Notes.db (Simple Sticky Notes)": "Open Notes.db (Simple Sticky Notes)",
+  "Actualiser": "Refresh",
+  "Aucune note active.": "No active notes.",
+  "Cette base utilise un journal WAL. Choisis une sauvegarde SQLite autonome pour cet essai.": "This database uses a WAL journal. Choose a standalone SQLite backup.",
+  "Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).": "Could not read this file. Make sure it is a valid Notes.db database (64 MiB max).",
+  "Sélectionne un fichier Notes.db exporté depuis Simple Sticky Notes pour le consulter en lecture seule.": "Select a Notes.db file from Simple Sticky Notes to browse it in read-only mode.",
+  "Chargement de la base…": "Loading database…",
 }
 
 const spanish: Record<string, string> = {
@@ -634,6 +646,18 @@ const spanish: Record<string, string> = {
   "Note déplacée dans le coffre-fort.": "Nota movida al baúl privado.",
   "Note restaurée hors du coffre.": "Nota restaurada del baúl.",
   "Modèle enregistré.": "Plantilla guardada.",
+  "Note placée dans la corbeille et retirée du dossier synchronisé.": "Nota movida a la papelera y eliminada de la carpeta sincronizada.",
+  "Déposer pour insérer l’image": "Suelta para insertar la imagen",
+  "Télécharger l’image": "Descargar imagen",
+  "Partager l’image": "Compartir imagen",
+  "Image copiée dans le presse-papiers.": "Imagen copiada al portapapeles.",
+  "Ouvrir Notes.db (Simple Sticky Notes)": "Abrir Notes.db (Simple Sticky Notes)",
+  "Actualiser": "Actualizar",
+  "Aucune note active.": "No hay notas activas.",
+  "Cette base utilise un journal WAL. Choisis une sauvegarde SQLite autonome pour cet essai.": "Esta base usa un registro WAL. Elige una copia SQLite independiente.",
+  "Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).": "No se pudo leer este archivo. Comprueba que sea una base Notes.db válida (64 MiB máx.).",
+  "Sélectionne un fichier Notes.db exporté depuis Simple Sticky Notes pour le consulter en lecture seule.": "Selecciona un archivo Notes.db de Simple Sticky Notes para consultarlo en modo de solo lectura.",
+  "Chargement de la base…": "Cargando la base…",
 }
 
 function readStoredLanguage(): Language {

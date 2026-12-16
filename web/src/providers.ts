@@ -6,6 +6,8 @@ export interface StorageProvider {
   label: string
   readAsset?(name: string): Promise<Blob | undefined>
   writeAsset?(name: string, blob: Blob): Promise<void>
+  listAssets?(): Promise<string[]>
+  deleteAsset?(name: string): Promise<void>
   list(): Promise<RemoteFile[]>
   read(file: RemoteFile): Promise<string>
   write(name: string, text: string, expected?: { file: RemoteFile; text: string }): Promise<RemoteFile>
@@ -102,6 +104,31 @@ export function directoryProvider(directory: Directory, key: string): StoragePro
       } catch (error) {
         if (permissionError(error)) throw new Error(writeBlocked)
         throw error
+      }
+    },
+    async listAssets() {
+      try {
+        const assets = await directory.getDirectoryHandle(assetFolder) as Directory
+        const result: string[] = []
+        for await (const entry of assets.values()) {
+          if (entry.kind === 'file') result.push(entry.name)
+        }
+        return result
+      } catch (error) {
+        if (missingFile(error)) return []
+        throw error
+      }
+    },
+    async deleteAsset(name) {
+      await ensureDirectoryWriteAccess(directory)
+      try {
+        const assets = await directory.getDirectoryHandle(assetFolder) as Directory
+        await assets.removeEntry(name)
+      } catch (error) {
+        if (!missingFile(error)) {
+          if (permissionError(error)) throw new Error(writeBlocked)
+          throw error
+        }
       }
     },
     async list() {
@@ -229,6 +256,32 @@ export function webDavProvider(address: string, username: string, password: stri
       } else headers.set('If-None-Match', '*')
       const result = await request(url(name), { method: 'PUT', headers, body: text })
       return { id: name, name, etag: result.headers.get('etag') ?? undefined }
+    },
+    async listAssets() {
+      const response = await request(assets, {
+        method: 'PROPFIND',
+        headers: { Depth: '1', 'Content-Type': 'application/xml' },
+        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+      }, [404])
+      if (response.status === 404) return []
+      const xml = new DOMParser().parseFromString(await response.text(), 'application/xml')
+      if (response.status !== 207 || xml.documentElement.localName !== 'multistatus') return []
+      return Array.from(xml.getElementsByTagNameNS('DAV:', 'response')).flatMap(item => {
+        const href = item.getElementsByTagNameNS('DAV:', 'href')[0]?.textContent
+        if (!href || item.getElementsByTagNameNS('DAV:', 'collection').length) return []
+        const path = new URL(href, assets)
+        if (path.origin !== assets.origin || !path.pathname.startsWith(assets.pathname)) return []
+        const leaf = decodeURIComponent(path.pathname.slice(assets.pathname.length))
+        return leaf && !leaf.includes('/') && !leaf.includes('\\') ? [leaf] : []
+      })
+    },
+    async deleteAsset(name) {
+      await request(assetUrl(name), { method: 'DELETE' }, [404])
+    },
+    async deleteFile(file) {
+      const headers = new Headers()
+      if (file.etag?.startsWith('"')) headers.set('If-Match', file.etag)
+      await request(url(file.name), { method: 'DELETE', headers }, [404])
     },
   }
 }
@@ -408,6 +461,30 @@ export async function driveProvider(token: string, folderId: string): Promise<St
       const body = `--${boundary}\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}\r\n--${boundary}--\r\n`
       return (await request(`${upload}?uploadType=multipart&fields=id,name,version`,
         { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body })).json()
+    },
+    async listAssets() {
+      const assetsId = await findAssetsFolder(false)
+      if (!assetsId) return []
+      const files = await driveFiles<{ id: string; name: string }>(token, `'${assetsId}' in parents and trashed=false`, 'id,name')
+      return files.map(file => file.name)
+    },
+    async deleteAsset(name) {
+      const assetsId = await findAssetsFolder(false)
+      if (!assetsId) return
+      const safeName = name.replace(/['\\]/g, '\\$&')
+      const found = await driveFiles<{ id: string; name: string }>(
+        token, `'${assetsId}' in parents and name='${safeName}' and trashed=false`, 'id,name',
+      )
+      for (const item of found) {
+        await driveRequest(token, fileUrl(item.id), { method: 'DELETE' }).catch(error => {
+          if (!(error instanceof Error && error.message.includes('HTTP 404'))) throw error
+        })
+      }
+    },
+    async deleteFile(file) {
+      await driveRequest(token, fileUrl(file.id), { method: 'DELETE' }).catch(error => {
+        if (!(error instanceof Error && error.message.includes('HTTP 404'))) throw error
+      })
     },
   }
 }

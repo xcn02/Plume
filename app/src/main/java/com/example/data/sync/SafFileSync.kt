@@ -358,26 +358,37 @@ internal class SafFileSync(
         val remoteByName = remoteAssets.associateBy { it.name }
         val activeNotes = dao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
 
-        for (note in activeNotes) {
-            if (note.isVaulted) continue
-            val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
-            for (att in attachments) {
-                val storageName = att.storageFilename()
-                val remoteEntry = remoteByName[storageName]
-                if (remoteEntry == null && manager.hasLocalFile(att)) {
-                    val bytes = manager.readStoredBytes(att) ?: continue
-                    files.writeBinary(
-                        folder,
-                        ImageAttachmentManager.ASSETS_SUBFOLDER,
-                        storageName,
-                        bytes,
-                        att.mimeType.ifBlank { "image/jpeg" }
-                    )
-                } else if (remoteEntry != null && !manager.hasLocalFile(att)) {
-                    files.readBinary(remoteEntry.uri).onSuccess { bytes ->
-                        manager.writeSyncedBytes(storageName, bytes)
+        val referencedPublicAssets = buildSet {
+            for (note in activeNotes) {
+                if (note.isVaulted) continue
+                val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
+                for (att in attachments) {
+                    val storageName = att.storageFilename()
+                    add(storageName)
+                    val remoteEntry = remoteByName[storageName]
+                    if (remoteEntry == null && manager.hasLocalFile(att)) {
+                        val bytes = manager.readStoredBytes(att) ?: continue
+                        files.writeBinary(
+                            folder,
+                            ImageAttachmentManager.ASSETS_SUBFOLDER,
+                            storageName,
+                            bytes,
+                            att.mimeType.ifBlank { "image/jpeg" }
+                        )
+                    } else if (remoteEntry != null && !manager.hasLocalFile(att)) {
+                        files.readBinary(remoteEntry.uri).onSuccess { bytes ->
+                            manager.writeSyncedBytes(storageName, bytes)
+                        }
                     }
                 }
+            }
+        }
+
+        for (remoteEntry in remoteAssets) {
+            if (!remoteEntry.name.endsWith(".enc", ignoreCase = true) &&
+                remoteEntry.name !in referencedPublicAssets
+            ) {
+                files.deleteSubfolderFile(remoteEntry.uri)
             }
         }
 

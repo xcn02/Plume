@@ -1,4 +1,4 @@
-import { imageMetadata, mergedImageMetadata, withoutBlob } from './images'
+import { imageMetadata, imageType, mergedImageMetadata, withoutBlob } from './images'
 import { androidColor, androidFormatting, androidPlainText, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
 import { indexName, isNoteFile, type RemoteFile, type StorageProvider } from './providers'
 
@@ -100,6 +100,7 @@ export async function syncStorage(
   const local = notes.filter(note => !note.vaulted && note.connection?.storage === provider.key)
   const updated: Note[] = []
   const pendingIndex: IndexedNote[] = []
+  let indexDirty = false
   let sent = 0, received = 0, issues = 0
   let resolved = false
   let unmatchedMissing = false
@@ -113,7 +114,42 @@ export async function syncStorage(
       claimed.add(item.file.id)
     }
     if (resolution && resolution.noteId !== note.id) continue
-    if (note.deleted) continue
+    if (note.deleted) {
+      if (item && provider.deleteFile) {
+        const remoteModified = Boolean(binding.remoteId && (item.digest !== binding.contentHash || item.metadataHash !== binding.entryHash))
+        if (remoteModified && conflictStrategy === 'ask' && !resolution) {
+          issues++
+          updated.push({ ...note, connection: { ...binding, issue: 'Versions Web et distante différentes.' } })
+          continue
+        }
+        if (resolution?.choice === 'remote' || (remoteModified && conflictStrategy === 'remote' && !resolution)) {
+          const restored = await loadAssets(provider, { ...await fromRemote(item, []), id: note.id, deleted: false }, note)
+          received++
+          if (resolution) resolved = true
+          updated.push({
+            ...restored,
+            connection: {
+              storage: provider.key, remoteId: item.file.id, filename: item.file.name, uuid: item.uuid ?? binding.uuid,
+              contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(restored),
+            },
+          })
+          continue
+        }
+        await provider.deleteFile(item.file)
+        if (entries.delete(item.file.name)) indexDirty = true
+        for (const [name, old] of entries) if (old.id === note.id) { entries.delete(name); indexDirty = true }
+        sent++
+        if (resolution) resolved = true
+      } else {
+        for (const [name, old] of entries) {
+          if (old.id === note.id || name === binding.filename) { entries.delete(name); indexDirty = true }
+        }
+      }
+      if (binding.remoteId || binding.filename || binding.issue) {
+        updated.push({ ...note, connection: { storage: provider.key } })
+      }
+      continue
+    }
     const localHash = await fingerprint(note)
     const established = Boolean(binding.remoteId)
     let issue: string | undefined
@@ -198,13 +234,41 @@ export async function syncStorage(
       uuid: item.uuid, contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(note) } })
     received++
   }
-  if (pendingIndex.length) {
+  if (pendingIndex.length || indexDirty) {
     for (const entry of pendingIndex) {
       for (const [name, old] of entries) if (old.id === entry.id && name !== entry.filename) entries.delete(name)
       entries.set(entry.filename!, entry)
     }
     const next = JSON.stringify({ ...root, notes: [...unkeyed, ...entries.values()] }, null, 2)
-    if (next !== indexText) await provider.write(indexName, next, index && indexText !== undefined ? { file: index, text: indexText } : undefined)
+    if (next !== indexText && (index || entries.size > 0 || unkeyed.length > 0)) {
+      await provider.write(indexName, next, index && indexText !== undefined ? { file: index, text: indexText } : undefined)
+    }
+  }
+  if (!resolution && provider.listAssets && provider.deleteAsset) {
+    const activeAssets = new Set<string>()
+    for (const note of updated) {
+      if (note.deleted) continue
+      for (const img of note.images ?? []) activeAssets.add(img.filename)
+    }
+    for (const entry of entries.values()) {
+      if (!entry.isVaulted || !entry.attachmentsJson) continue
+      try {
+        const parsed: unknown = JSON.parse(entry.attachmentsJson)
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item === 'object' && 'filename' in item && typeof item.filename === 'string') {
+              activeAssets.add(item.filename)
+            }
+          }
+        }
+      } catch { /* ignore malformed vaulted metadata */ }
+    }
+    const remoteAssetNames = await provider.listAssets().catch(() => [])
+    for (const name of remoteAssetNames) {
+      if (imageType(name) && !activeAssets.has(name)) {
+        await provider.deleteAsset(name).catch(() => undefined)
+      }
+    }
   }
   return { notes: updated, sent, received, issues }
 }

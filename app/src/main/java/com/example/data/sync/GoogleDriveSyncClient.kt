@@ -86,6 +86,21 @@ class GoogleDriveSyncClient(
             }
         }
 
+    suspend fun findSubfolderId(
+        accessToken: String,
+        parentFolderId: String,
+        subfolderName: String
+    ): Result<String?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val escapedName = subfolderName.replace("\\", "\\\\").replace("'", "\\'")
+            val matches = listFiles(
+                accessToken,
+                "'$parentFolderId' in parents and name='$escapedName' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+            )
+            matches.firstOrNull()?.id
+        }
+    }
+
     suspend fun getOrCreateSubfolderId(
         accessToken: String,
         parentFolderId: String,

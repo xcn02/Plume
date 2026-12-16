@@ -464,13 +464,27 @@ export function App() {
   }
 
   async function deleteForever(target: Note) {
-    if (provider && target.connection?.storage === provider.key && target.connection.filename && provider.deleteFile) {
-      await provider.deleteFile({ id: target.connection.remoteId ?? target.connection.filename, name: target.connection.filename }).catch(() => undefined)
+    if (provider && target.connection?.storage === provider.key) {
+      if (target.connection.filename && provider.deleteFile) {
+        await provider.deleteFile({ id: target.connection.remoteId ?? target.connection.filename, name: target.connection.filename }).catch(() => undefined)
+      }
+      if (target.images?.length && provider.deleteAsset) {
+        const remaining = notesRef.current.filter(n => n.id !== target.id && !n.deleted && (n.connection?.storage ?? '') === provider.key)
+        const stillUsed = new Set(remaining.flatMap(n => (n.images ?? []).map(img => img.filename)))
+        for (const img of target.images) {
+          if (!stillUsed.has(img.filename)) {
+            await provider.deleteAsset(img.filename).catch(() => undefined)
+          }
+        }
+      }
     }
     await removeNotes([target.id])
     const next = notesRef.current.filter(n => n.id !== target.id)
     notesRef.current = next
     setNotes(next)
+    if (providerRef.current?.key.startsWith('folder:') && target.connection?.storage === providerRef.current.key) {
+      scheduleFolderSync(300)
+    }
   }
 
   async function emptyTrash() {
@@ -660,12 +674,18 @@ export function App() {
             })
             setMessage(tr('Copie prête à envoyer au prochain passage. La note locale est conservée.'))
           } : undefined}
+          onFlushSave={() => {
+            if (providerRef.current?.key.startsWith('folder:')) flushFolderSyncNow()
+            setMessage(tr('Enregistré'))
+          }}
           onTrash={() => {
             patch(active.id, { deleted: true })
             setOpened(null)
             setOpenedChecklist(false)
             flushFolderSyncNow()
-            setMessage(active.connection ? tr('Copie placée dans la corbeille Web. Le fichier distant reste disponible.') : tr('Note placée dans la corbeille.'))
+            setMessage(active.connection && provider
+              ? tr('Note placée dans la corbeille et retirée du dossier synchronisé.')
+              : tr('Note placée dans la corbeille.'))
           }}
         />
       </div>

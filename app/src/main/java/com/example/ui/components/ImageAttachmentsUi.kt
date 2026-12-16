@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -788,6 +789,7 @@ fun FullscreenImageViewerDialog(
     canInsertInText: Boolean,
     isReadOnly: Boolean,
     onShare: (NoteAttachment) -> Unit,
+    onDownload: ((NoteAttachment) -> Unit)? = null,
     onInsertInText: (NoteAttachment) -> Unit,
     onDelete: (NoteAttachment) -> Unit,
     onDismiss: () -> Unit
@@ -941,6 +943,18 @@ fun FullscreenImageViewerDialog(
                             text = "${currentAttachment.width}×${currentAttachment.height} • ${kb} Ko",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+                if (onDownload != null) {
+                    IconButton(
+                        onClick = { onDownload(currentAttachment) },
+                        modifier = Modifier.testTag("viewer_download_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = strings.downloadImageAction,
+                            tint = Color.White
                         )
                     }
                 }

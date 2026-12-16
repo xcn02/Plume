@@ -250,7 +250,10 @@ data class EditorRichStrings(
     val vaultLockedImageNotice: String,
     val shiftImageDownAction: String,
     val fullscreenImageAction: String,
-    val pasteImageFromClipboardAction: String = "Coller depuis le presse-papiers"
+    val pasteImageFromClipboardAction: String = "Coller depuis le presse-papiers",
+    val downloadImageAction: String = "Télécharger l'image",
+    val imageDownloadedToast: String = "Image enregistrée dans Téléchargements",
+    val imageDownloadError: String = "Impossible de télécharger l'image"
 )
 
 @Immutable
@@ -622,6 +625,9 @@ class PlumeStrings(
     val shiftImageDownAction: String get() = editor.shiftImageDownAction
     val fullscreenImageAction: String get() = editor.fullscreenImageAction
     val pasteImageFromClipboardAction: String get() = editor.pasteImageFromClipboardAction
+    val downloadImageAction: String get() = editor.downloadImageAction
+    val imageDownloadedToast: String get() = editor.imageDownloadedToast
+    val imageDownloadError: String get() = editor.imageDownloadError
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -883,7 +889,10 @@ val FrenchStrings = PlumeStrings(
         vaultLockedImageNotice = "Déverrouillez le coffre pour afficher cette image",
         shiftImageDownAction = "Ligne avant",
         fullscreenImageAction = "Plein écran",
-        pasteImageFromClipboardAction = "Coller depuis le presse-papiers"
+        pasteImageFromClipboardAction = "Coller depuis le presse-papiers",
+        downloadImageAction = "Télécharger l'image",
+        imageDownloadedToast = "Image enregistrée dans Téléchargements",
+        imageDownloadError = "Impossible de télécharger l'image"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1189,7 +1198,10 @@ val EnglishStrings = PlumeStrings(
         vaultLockedImageNotice = "Unlock the vault to view this image",
         shiftImageDownAction = "Line before",
         fullscreenImageAction = "Fullscreen",
-        pasteImageFromClipboardAction = "Paste from clipboard"
+        pasteImageFromClipboardAction = "Paste from clipboard",
+        downloadImageAction = "Download image",
+        imageDownloadedToast = "Image saved to Downloads",
+        imageDownloadError = "Could not download image"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",

@@ -44,8 +44,11 @@ export function mergedImageMetadata(images: NoteImage[], previous?: string): str
 
 export function withoutBlob({ blob: _blob, ...metadata }: NoteImage): ImageInfo { return metadata }
 
+const hasImageExt = (file: Blob) => file instanceof File && /\.(?:jpg|jpeg|png|webp|gif|bmp)$/i.test(file.name)
+const isImageBlob = (file: Blob) => file.type.startsWith('image/') || (!file.type && hasImageExt(file))
+
 export async function makeImage(file: Blob): Promise<NoteImage> {
-  if (!file.size || file.size > maxImageBytes || !file.type.startsWith('image/')) {
+  if (!file.size || file.size > maxImageBytes || !isImageBlob(file)) {
     throw new Error('Choisis une image JPEG, PNG, WebP ou GIF de 20 Mio maximum.')
   }
   const url = URL.createObjectURL(file)
@@ -89,11 +92,11 @@ export async function makeImage(file: Blob): Promise<NoteImage> {
 export function clipboardImageFiles(data: DataTransfer | null): File[] {
   if (!data) return []
   const items = Array.from(data.items ?? [])
-    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+    .filter(item => item.kind === 'file' && (item.type.startsWith('image/') || !item.type))
     .map(item => item.getAsFile())
-    .filter((file): file is File => Boolean(file && file.size > 0))
+    .filter((file): file is File => Boolean(file && file.size > 0 && isImageBlob(file)))
   if (items.length > 0) return items
-  return Array.from(data.files ?? []).filter(file => file.type.startsWith('image/') && file.size > 0)
+  return Array.from(data.files ?? []).filter(file => file.size > 0 && isImageBlob(file))
 }
 
 export function imageMarker(filename: string) { return `![Image](${assetFolder}/${filename})` }

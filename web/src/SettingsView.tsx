@@ -1,5 +1,6 @@
-import { type RefObject } from 'react'
-import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { useState, type RefObject } from 'react'
+import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, StickyNote, Trash2, Upload } from 'lucide-react'
+import { StickyNotesModal } from './StickyNotesModal'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
 import { stripImageLines } from './images'
@@ -85,6 +86,7 @@ export function SettingsView(props: SettingsProps) {
     colorLabels, vaultAutoLock, vaultSearchCode, syncLogs, canInstall, importInput, folderInput, backupInput,
   } = props
 
+  const [showStickyNotes, setShowStickyNotes] = useState(false)
   const formatTime = (ms: number) => new Intl.DateTimeFormat(language(), { dateStyle: 'short', timeStyle: 'short' }).format(ms)
 
   return (
@@ -290,8 +292,12 @@ export function SettingsView(props: SettingsProps) {
           <button className="soft-button secondary" disabled={!ready || importing || syncing} onClick={() => backupInput.current?.click()}>
             <Upload size={18} />{tr('Restaurer une sauvegarde ZIP')}
           </button>
+          <button type="button" className="chip" onClick={() => setShowStickyNotes(true)}>
+            <StickyNote size={16} />{tr('Ouvrir Notes.db (Simple Sticky Notes)')}
+          </button>
         </div>
       </section>
+      <StickyNotesModal open={showStickyNotes} onClose={() => setShowStickyNotes(false)} />
 
       <section className="setting-card">
         <h2>{tr('Apparence & Langue')}</h2>

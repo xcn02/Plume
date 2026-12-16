@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -255,6 +257,21 @@ fun NoteEditorScreen(
     var viewerAttachmentIndex by remember { mutableStateOf<Int?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingInsertCursorOffset by remember { mutableStateOf<Int?>(null) }
+    var pendingDownloadAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
+
+    val downloadImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*")
+    ) { uri ->
+        val att = pendingDownloadAttachment
+        pendingDownloadAttachment = null
+        if (uri != null && att != null) {
+            scope.launch {
+                val res = imageAttachmentManager.writeAttachmentToUri(uri, att, vaultKey)
+                val msg = if (res.isSuccess) strings.imageDownloadedToast else strings.imageDownloadError
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(5)
@@ -1739,6 +1756,18 @@ fun NoteEditorScreen(
                             if (shareIntent != null) {
                                 context.startActivity(Intent.createChooser(shareIntent, strings.shareImageAction))
                             }
+                        }
+                    },
+                    onDownload = { att ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            scope.launch {
+                                val res = imageAttachmentManager.saveImageToDownloads(att, vaultKey)
+                                val msg = if (res.isSuccess) strings.imageDownloadedToast else strings.imageDownloadError
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            pendingDownloadAttachment = att
+                            downloadImageLauncher.launch(att.filename)
                         }
                     },
                     onInsertInText = { att ->

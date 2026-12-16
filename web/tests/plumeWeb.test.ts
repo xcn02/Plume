@@ -53,6 +53,8 @@ test('Custom templates persist to localStorage cleanly', () => {
   assert.equal(loaded[0].isCustom, true)
 })
 
+const { clipboardImageFiles } = await import('../src/images.ts')
+
 test('Vault WebCrypto PBKDF2-SHA256 + AES-256-GCM encryption & password management', async () => {
   await createVaultPassword('secret123')
   assert.equal(await verifyVaultPassword('secret123'), true)
@@ -69,3 +71,145 @@ test('Vault WebCrypto PBKDF2-SHA256 + AES-256-GCM encryption & password manageme
   assert.equal(await verifyVaultPassword('newpass99'), true)
   assert.equal(await verifyVaultPassword('secret123'), false)
 })
+
+test('clipboardImageFiles accepts pasted and dropped image files including MIME-less image extensions', () => {
+  const png = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+  const txt = new File([new Uint8Array([1, 2, 3])], 'note.txt', { type: 'text/plain' })
+  const extOnly = new File([new Uint8Array([1, 2, 3])], 'photo.jpg', { type: '' })
+
+  const transfer = {
+    items: [],
+    files: [png, txt, extOnly],
+  } as unknown as DataTransfer
+
+  const result = clipboardImageFiles(transfer)
+  assert.equal(result.length, 2)
+  assert.deepEqual(result.map(f => f.name), ['shot.png', 'photo.jpg'])
+})
+
+const { simpleSegments, rebuildSimpleState, simpleToMarkdown, markdownToSimpleState } = await import('../src/inlineImages.ts')
+const { parseStickyNotesDb, readStickyNotesRtfImages, StickyNotesWalError } = await import('../src/stickyNotes.ts')
+
+test('Simple <-> Markdown conversion preserves inline images once without duplication', () => {
+  const filenames = new Set(['img_moto.jpg'])
+  const html = '<p><strong>Voici</strong> un selfie</p><p><span data-plume-image="img_moto.jpg">![Image](.plume-assets/img_moto.jpg)</span></p><p>Fin</p>'
+  const segs = simpleSegments(html, 'Voici un selfie\n![Image](.plume-assets/img_moto.jpg)\nFin', filenames)
+  assert.equal(segs.filter(s => s.filename === 'img_moto.jpg').length, 1)
+
+  const md = simpleToMarkdown(html, 'Voici un selfie\n![Image](.plume-assets/img_moto.jpg)\nFin', filenames)
+  assert.equal(md.match(/img_moto\.jpg/g)?.length, 1)
+
+  const backToSimple = markdownToSimpleState(md, filenames)
+  assert.equal(backToSimple.content.match(/img_moto\.jpg/g)?.length, 1)
+  assert.equal((backToSimple.html ?? '').match(/img_moto\.jpg/g)?.length, 2) // 1 attr + 1 marker text, 1 marker total
+
+  const roundTripSegs = simpleSegments(backToSimple.html, backToSimple.content, filenames)
+  assert.equal(roundTripSegs.filter(s => s.filename).length, 1)
+
+  const rebuilt = rebuildSimpleState(roundTripSegs)
+  assert.equal(rebuilt.content.match(/img_moto\.jpg/g)?.length, 1)
+
+  const backToMdAgain = simpleToMarkdown(rebuilt.html, rebuilt.content, filenames)
+  assert.equal(backToMdAgain.match(/img_moto\.jpg/g)?.length, 1)
+})
+
+function encodeVarint(n: number): number[] {
+  if (n < 0x80) return [n]
+  const bytes: number[] = []
+  let v = n
+  bytes.unshift(v & 0x7f)
+  v = Math.floor(v / 128)
+  while (v > 0) {
+    bytes.unshift((v & 0x7f) | 0x80)
+    v = Math.floor(v / 128)
+  }
+  return bytes
+}
+
+function encodeRecord(cols: (string | number | Uint8Array | null)[]): Uint8Array {
+  const te = new TextEncoder()
+  const serialTypes: number[] = []
+  const body: number[] = []
+  for (const col of cols) {
+    if (col === null) {
+      serialTypes.push(0)
+    } else if (typeof col === 'number') {
+      serialTypes.push(4)
+      const buf = new ArrayBuffer(4)
+      new DataView(buf).setInt32(0, col, false)
+      body.push(...new Uint8Array(buf))
+    } else if (typeof col === 'string') {
+      const b = te.encode(col)
+      serialTypes.push(b.length * 2 + 13)
+      body.push(...b)
+    } else {
+      serialTypes.push(col.length * 2 + 12)
+      body.push(...col)
+    }
+  }
+  const typeBytes = serialTypes.flatMap(encodeVarint)
+  let hdrLen = typeBytes.length + 1
+  if (hdrLen >= 128) hdrLen = typeBytes.length + encodeVarint(typeBytes.length + 2).length
+  return new Uint8Array([...encodeVarint(hdrLen), ...typeBytes, ...body])
+}
+
+function makeLeafCell(rowId: number, payload: Uint8Array): Uint8Array {
+  return new Uint8Array([...encodeVarint(payload.length), ...encodeVarint(rowId), ...payload])
+}
+
+function writeLeafPage(buf: Uint8Array, pageNo: number, pageSize: number, cells: Uint8Array[]) {
+  const pageStart = (pageNo - 1) * pageSize
+  const hdr = pageNo === 1 ? pageStart + 100 : pageStart
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  buf[hdr] = 0x0d
+  view.setUint16(hdr + 3, cells.length, false)
+  let writeEnd = pageStart + pageSize
+  cells.forEach((cell, idx) => {
+    writeEnd -= cell.length
+    buf.set(cell, writeEnd)
+    view.setUint16(hdr + 8 + idx * 2, writeEnd - pageStart, false)
+  })
+  view.setUint16(hdr + 5, writeEnd - pageStart, false)
+}
+
+test('Simple Sticky Notes RTF & SQLite Notes.db parser filters deleted notes and extracts RTF PNGs', () => {
+  const imgs = readStickyNotesRtfImages('{\\rtf1{\\pict\\pngblip 89504e470d0a1a0a}}')
+  assert.equal(imgs.length, 1)
+  assert.equal(imgs[0].mimeType, 'image/png')
+  assert.deepEqual(Array.from(imgs[0].bytes), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  const pageSize = 4096
+  const db = new Uint8Array(pageSize * 2)
+  db.set(new TextEncoder().encode('SQLite format 3\0'), 0)
+  const dv = new DataView(db.buffer)
+  dv.setUint16(16, pageSize, false)
+  db[18] = 1
+  db[19] = 1
+  dv.setUint32(56, 1, false)
+
+  const createSql = 'CREATE TABLE NOTES (ID INTEGER PRIMARY KEY, TITLE TEXT, TEXT TEXT, DATA BLOB, UPDATED INTEGER, DELETED INTEGER)'
+  writeLeafPage(db, 1, pageSize, [
+    makeLeafCell(1, encodeRecord(['table', 'NOTES', 'NOTES', 2, createSql])),
+  ])
+
+  const rtfBlob = new TextEncoder().encode('{\\rtf1{\\pict\\pngblip 89504e47}}')
+  writeLeafPage(db, 2, pageSize, [
+    makeLeafCell(1, encodeRecord([null, 'Older', 'Hello older', null, 100, 0])),
+    makeLeafCell(2, encodeRecord([null, 'Trashed', 'Hidden note', null, 999, 1])),
+    makeLeafCell(3, encodeRecord([null, 'Newest', 'Body text', rtfBlob, 500, 0])),
+  ])
+
+  const parsed = parseStickyNotesDb(db)
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0].title, 'Newest')
+  assert.equal(parsed[0].text, 'Body text')
+  assert.equal(parsed[0].images.length, 1)
+  assert.deepEqual(Array.from(parsed[0].images[0].bytes), [0x89, 0x50, 0x4e, 0x47])
+  assert.equal(parsed[1].title, 'Older')
+  assert.equal(parsed[1].images.length, 0)
+
+  const walDb = new Uint8Array(db)
+  walDb[18] = 2
+  assert.throws(() => parseStickyNotesDb(walDb), StickyNotesWalError)
+})
+

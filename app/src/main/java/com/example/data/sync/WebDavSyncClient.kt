@@ -251,6 +251,27 @@ class WebDavSyncClient(
         }
     }
 
+    suspend fun deleteSubfolderFile(
+        config: WebDavConfig,
+        subfolder: String,
+        filename: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = buildSubfolderFileUrl(config, subfolder, filename)
+            val auth = Credentials.basic(config.username, config.password)
+            val request = Request.Builder()
+                .url(url)
+                .delete()
+                .header("Authorization", auth)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful && response.code != 404) {
+                    error(writeError(response.code))
+                }
+            }
+        }
+    }
+
     private fun strongEtag(item: RemoteDavItem): String {
         val etag = item.etag
         check(etag != null && etag.length >= 2 && etag.startsWith('"') && etag.endsWith('"')) {

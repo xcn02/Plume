@@ -35,6 +35,7 @@ internal interface SafDocumentStore {
         bytes: ByteArray,
         mimeType: String
     ): Result<Uri> = Result.failure(UnsupportedOperationException())
+    suspend fun deleteSubfolderFile(uri: Uri): Result<Unit> = Result.success(Unit)
 }
 
 internal class SafSyncManager(private val context: Context) : SafDocumentStore {
@@ -172,6 +173,13 @@ internal class SafSyncManager(private val context: Context) : SafDocumentStore {
                 out.flush()
             } ?: error("Impossible d'écrire le fichier image SAF")
             target
+        }
+    }
+
+    override suspend fun deleteSubfolderFile(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            DocumentsContract.deleteDocument(resolver, uri)
+            Unit
         }
     }
 

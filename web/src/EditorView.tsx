@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowLeft, Bold, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
   EllipsisVertical, Eraser, Eye, FileText, FolderOpen, Heading, Highlighter, History,
@@ -11,8 +11,11 @@ import { NoteImages } from './NoteImages'
 import { WordImageBlock } from './WordImageBlock'
 import { exportNote, type ExportFormat } from './backup'
 import { changeMarkdownTask, previewMarkdown } from './checklist'
-import { clipboardImageFiles, imageSegments, insertImageLines, makeImage, type NoteImage } from './images'
-import { hydrateRichImages, plainRichHtml, richImageMarker } from './inlineImages'
+import { clipboardImageFiles, imageMarker, imageSegments, insertImageLines, makeImage, type NoteImage } from './images'
+import {
+  hydrateRichImages, markdownToSimpleState, plainRichHtml, rebuildSimpleState,
+  simpleSegments, simpleToMarkdown, type SimpleSegment,
+} from './inlineImages'
 import { language, local, tr } from './locale'
 import {
   colors, escapeHtml, htmlToText, markdownHtml, noteMarkdown, sanitize,
@@ -38,6 +41,7 @@ interface EditorProps {
   onSaveAsTemplate: (note: Note) => void
   onToggleVault: (note: Note) => void
   onCopyToStorage?: () => void
+  onFlushSave?: () => void
   onError: (message: string) => void
 }
 
@@ -65,6 +69,7 @@ export function EditorView({
   onSaveAsTemplate,
   onToggleVault,
   onCopyToStorage,
+  onFlushSave,
   onError,
 }: EditorProps) {
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({})
@@ -88,17 +93,22 @@ export function EditorView({
   const exportDialog = useRef<HTMLDialogElement>(null)
   const imagePicker = useRef<HTMLInputElement>(null)
   const [tagDraft, setTagDraft] = useState<string | null>(null)
-  const rich = useRef<HTMLDivElement>(null)
+  const richParts = useRef(new Map<number, HTMLDivElement>())
+  const activeRichIndex = useRef<number>(0)
+  const [richStructureVersion, setRichStructureVersion] = useState(0)
+  const pendingRichFocus = useRef<number | null>(null)
   const markdown = useRef<HTMLTextAreaElement>(null)
   const markdownParts = useRef(new Map<number, HTMLTextAreaElement>())
   const pendingCaret = useRef<number | null>(null)
-  const imagePosition = useRef<{ rich: Range | null; offset: number } | undefined>(undefined)
+  const imagePosition = useRef<{ rich: Range | null; richIndex: number; offset: number } | undefined>(undefined)
   const [openImage, setOpenImage] = useState<{ id: string }>()
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [linkLabel, setLinkLabel] = useState('')
-  const selection = useRef<Range | null>(null)
+  const selection = useRef<{ range: Range; index: number } | null>(null)
   const markdownSelection = useRef<[number, number] | null>(null)
   const lastRevAt = useRef(0)
+  const dragDepth = useRef(0)
+  const [isDragOver, setIsDragOver] = useState(false)
 
   type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize' | 'images'>
   const revision = (item: Note): Revision => ({
@@ -134,6 +144,21 @@ export function EditorView({
     onChange(nextRevs ? { ...changes, revisions: nextRevs } : changes)
   }
 
+  function activeRich(): HTMLDivElement | null {
+    return richParts.current.get(activeRichIndex.current)
+      ?? richParts.current.get(0)
+      ?? Array.from(richParts.current.values())[0]
+      ?? null
+  }
+
+  function findRichOwner(target: EventTarget | null): { index: number; element: HTMLDivElement } | null {
+    if (!(target instanceof Node)) return null
+    for (const [index, element] of richParts.current.entries()) {
+      if (element === target || element.contains(target)) return { index, element }
+    }
+    return null
+  }
+
   function restore(direction: 'undo' | 'redo') {
     const saved = history.current
     const next = saved[direction].pop()
@@ -141,10 +166,7 @@ export function EditorView({
     saved[direction === 'undo' ? 'redo' : 'undo'].push(currentRevision.current)
     currentRevision.current = next
     onChange(next)
-    if (next.type === 'SIMPLE' && rich.current) {
-      rich.current.innerHTML = next.html ?? escapeHtml(next.content)
-      hydrateRichImages(rich.current, imageUrls, widths)
-    }
+    if (next.type === 'SIMPLE') setRichStructureVersion(v => v + 1)
   }
 
   const viewing = preview || note.readOnly
@@ -154,22 +176,43 @@ export function EditorView({
   ]))
   const editing = note.type === 'SIMPLE' && !viewing && !checklistMode
 
-  useEffect(() => {
-    if (editing && rich.current) rich.current.innerHTML = note.html ?? escapeHtml(note.content)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing])
-
-  useEffect(() => {
-    if (rich.current) hydrateRichImages(rich.current, imageUrls, widths)
-  }, [editing, imageUrls, note.images])
-
   const richPreviewRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (richPreviewRef.current) hydrateRichImages(richPreviewRef.current, imageUrls, widths)
   }, [viewing, imageUrls, note.images, note.html, note.content])
 
-  const segments = imageSegments(note.content, new Set((note.images ?? []).map(image => image.filename)))
-  const placedFiles = new Set(segments.flatMap(segment => segment.filename ? [segment.filename] : []))
+  const imageFilenames = new Set((note.images ?? []).map(image => image.filename))
+  const segments = imageSegments(note.content, imageFilenames)
+  const simpleSegs = note.type === 'SIMPLE' ? simpleSegments(note.html, note.content, imageFilenames) : []
+  const placedFiles = new Set((note.type === 'SIMPLE' ? simpleSegs : segments).flatMap(segment => segment.filename ? [segment.filename] : []))
+
+  const richStructureKey = `${note.id}:${editing}:${richStructureVersion}:${simpleSegs.map(seg => seg.filename ?? 'T').join('|')}`
+  useLayoutEffect(() => {
+    if (!editing) return
+    simpleSegs.forEach((seg, index) => {
+      if (seg.filename) return
+      const el = richParts.current.get(index)
+      if (el && el.innerHTML !== seg.html) {
+        el.innerHTML = seg.html
+      }
+    })
+    if (pendingRichFocus.current !== null) {
+      const targetIndex = pendingRichFocus.current
+      pendingRichFocus.current = null
+      const targetEl = richParts.current.get(targetIndex) ?? activeRich()
+      if (targetEl) {
+        activeRichIndex.current = targetIndex
+        targetEl.focus()
+        const range = document.createRange()
+        range.selectNodeContents(targetEl)
+        range.collapse(false)
+        const sel = window.getSelection()
+        sel?.removeAllRanges()
+        sel?.addRange(range)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [richStructureKey])
 
   useEffect(() => {
     if (pendingCaret.current === null) return
@@ -182,6 +225,21 @@ export function EditorView({
     pendingCaret.current = null
   })
 
+  function collectLiveSimpleSegments(): SimpleSegment[] {
+    return simpleSegs.map((seg, index) => {
+      if (seg.filename) return seg
+      const el = richParts.current.get(index)
+      if (!el) return seg
+      const html = sanitize(plainRichHtml(el))
+      return { html, text: el.innerText.replace(/\r\n/g, '\n') }
+    })
+  }
+
+  function recordRichText(images?: NoteImage[]) {
+    const rebuilt = rebuildSimpleState(collectLiveSimpleSegments())
+    update({ ...rebuilt, ...(images ? { images } : {}) })
+  }
+
   function markdownRange(): [number, number] {
     const field = markdown.current
     const offset = Number(field?.dataset.offset ?? 0)
@@ -191,8 +249,10 @@ export function EditorView({
   function captureImagePosition() {
     const selected = window.getSelection()
     const range = selected?.rangeCount ? selected.getRangeAt(0) : null
+    const owner = range ? findRichOwner(range.commonAncestorContainer) : null
     imagePosition.current = {
-      rich: range && rich.current?.contains(range.commonAncestorContainer) ? range.cloneRange() : null,
+      rich: owner && range ? range.cloneRange() : null,
+      richIndex: owner?.index ?? activeRichIndex.current,
       offset: markdownRange()[0],
     }
   }
@@ -206,34 +266,59 @@ export function EditorView({
       update({ images, content: result.text })
       return
     }
-    const surface = rich.current
-    if (!surface) return
-    const range = position?.rich ?? document.createRange()
-    if (!position?.rich || !surface.contains(range.commonAncestorContainer)) {
-      range.selectNodeContents(surface)
-      range.collapse(false)
-    }
-    range.collapse(true)
-    const fragment = document.createDocumentFragment()
-    fragment.append(document.createElement('br'))
-    for (const image of added) fragment.append(richImageMarker(image.filename), document.createElement('br'))
-    const last = fragment.lastChild!
-    range.insertNode(fragment)
-    range.setStartAfter(last)
-    range.collapse(true)
-    surface.focus()
-    const sel = window.getSelection()
-    sel?.removeAllRanges()
-    sel?.addRange(range)
-    recordRichText(images)
-  }
+    const liveSegs = collectLiveSimpleSegments()
+    const owner = position?.rich ? findRichOwner(position.rich.commonAncestorContainer) : null
+    const targetIndex = owner?.index
+      ?? (position?.richIndex !== undefined && liveSegs[position.richIndex] && !liveSegs[position.richIndex].filename ? position.richIndex : undefined)
+      ?? [...liveSegs].map((seg, idx) => ({ seg, idx })).reverse().find(item => !item.seg.filename)?.idx
+      ?? 0
+    const surface = richParts.current.get(targetIndex)
+    const imageSegs: SimpleSegment[] = added.flatMap((img, i) =>
+      i === 0
+        ? [{ filename: img.filename, html: '', text: imageMarker(img.filename) }]
+        : [{ html: '', text: '' }, { filename: img.filename, html: '', text: imageMarker(img.filename) }],
+    )
 
-  function recordRichText(images?: NoteImage[]) {
-    const surface = rich.current
-    if (!surface) return
-    const html = sanitize(plainRichHtml(surface))
-    const hasFormatting = /<(?!\/?(?:div|br)(?:\s|>|\/))[a-z]/i.test(html)
-    update({ content: surface.innerText, html: hasFormatting ? html : null, ...(images ? { images } : {}) })
+    let nextSegs: SimpleSegment[]
+    let focusIndex: number
+    if (surface && position?.rich && surface.contains(position.rich.commonAncestorContainer)) {
+      const beforeRange = document.createRange()
+      beforeRange.setStart(surface, 0)
+      beforeRange.setEnd(position.rich.startContainer, position.rich.startOffset)
+      const afterRange = document.createRange()
+      afterRange.setStart(position.rich.endContainer, position.rich.endOffset)
+      afterRange.setEnd(surface, surface.childNodes.length)
+      const extractHtml = (frag: DocumentFragment) => {
+        const box = document.createElement('div')
+        box.appendChild(frag)
+        return sanitize(plainRichHtml(box))
+      }
+      const extractText = (frag: DocumentFragment) => frag.textContent ?? ''
+      const beforeFrag = beforeRange.cloneContents()
+      const afterFrag = afterRange.cloneContents()
+      const beforeSeg: SimpleSegment = { html: extractHtml(beforeFrag), text: extractText(beforeFrag) }
+      const afterSeg: SimpleSegment = { html: extractHtml(afterFrag), text: extractText(afterFrag) }
+      nextSegs = [
+        ...liveSegs.slice(0, targetIndex),
+        beforeSeg,
+        ...imageSegs,
+        afterSeg,
+        ...liveSegs.slice(targetIndex + 1),
+      ]
+      focusIndex = targetIndex + 1 + imageSegs.length
+    } else {
+      nextSegs = [
+        ...liveSegs.slice(0, targetIndex + 1),
+        ...imageSegs,
+        { html: '', text: '' },
+        ...liveSegs.slice(targetIndex + 1),
+      ]
+      focusIndex = targetIndex + 1 + imageSegs.length
+    }
+    const rebuilt = rebuildSimpleState(nextSegs)
+    pendingRichFocus.current = focusIndex
+    setRichStructureVersion(v => v + 1)
+    update({ images, ...rebuilt })
   }
 
   function insertMarkdown(transform: (text: string) => string, selected?: [number, number] | null) {
@@ -252,7 +337,7 @@ export function EditorView({
   }
 
   function format(command: string, value?: string) {
-    rich.current?.focus()
+    activeRich()?.focus()
     document.execCommand(command, false, value)
     recordRichText()
   }
@@ -260,9 +345,10 @@ export function EditorView({
   function openLink() {
     const current = window.getSelection()
     const candidate = current?.rangeCount ? current.getRangeAt(0) : null
-    selection.current = candidate && rich.current?.contains(candidate.commonAncestorContainer) ? candidate.cloneRange() : null
+    const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
+    selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
     markdownSelection.current = markdownRange()
-    setLinkLabel(editing ? selection.current?.toString() ?? '' : note.content.slice(...markdownSelection.current))
+    setLinkLabel(editing ? selection.current?.range.toString() ?? '' : note.content.slice(...markdownSelection.current))
     setLinkDraft('')
   }
 
@@ -272,12 +358,12 @@ export function EditorView({
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return
     const label = linkLabel.trim() || url.href
     if (editing) {
-      const surface = rich.current
+      const surface = (selection.current && richParts.current.get(selection.current.index)) ?? activeRich()
       surface?.focus()
       const current = window.getSelection()
-      if (selection.current && surface?.contains(selection.current.commonAncestorContainer)) {
+      if (selection.current && surface?.contains(selection.current.range.commonAncestorContainer)) {
         current?.removeAllRanges()
-        current?.addRange(selection.current)
+        current?.addRange(selection.current.range)
       } else if (surface && current) {
         const range = document.createRange()
         range.selectNodeContents(surface)
@@ -304,21 +390,22 @@ export function EditorView({
   function setType(type: NoteType) {
     if (type === note.type) return
     setPreview(false)
-    if (type === 'MARKDOWN') update({ type, content: noteMarkdown(note), html: null })
-    else {
-      const html = markdownHtml(note.content.replace(/^!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\)$/gm,
-        (marker, name: string) => note.images?.some(image => image.filename === name) ? richImageMarker(name).outerHTML : marker))
-      update({ type, content: htmlToText(html), html })
+    if (type === 'MARKDOWN') {
+      update({ type, content: simpleToMarkdown(note.html, note.content, imageFilenames), html: null })
+    } else {
+      const next = markdownToSimpleState(note.content, imageFilenames)
+      setRichStructureVersion(v => v + 1)
+      update({ type, ...next })
     }
   }
 
   function deleteImage(image: NoteImage) {
     const images = note.images?.filter(item => item.filename !== image.filename)
-    if (note.type === 'SIMPLE' && rich.current) {
-      for (const marker of rich.current.querySelectorAll<HTMLElement>('[data-plume-image]')) {
-        if (marker.dataset.plumeImage === image.filename) marker.remove()
-      }
-      recordRichText(images)
+    if (note.type === 'SIMPLE') {
+      const liveSegs = collectLiveSimpleSegments().filter(seg => seg.filename !== image.filename)
+      const rebuilt = rebuildSimpleState(liveSegs)
+      setRichStructureVersion(v => v + 1)
+      update({ images, ...rebuilt })
       return
     }
     const content = note.content.split('\n').filter(line => {
@@ -342,14 +429,24 @@ export function EditorView({
     update({ content: `${before}\n${after}` })
   }
 
-  function pasteImagesFromClipboard(clipboardData: DataTransfer | null, caretOffset?: number): boolean {
-    if (note.readOnly || checklistMode) return false
-    const files = clipboardImageFiles(clipboardData)
-    if (!files.length) return false
-    const currentSel = window.getSelection()
-    const richRange = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
+  function shiftSimpleImageDown(imageSegmentIndex: number) {
+    const liveSegs = collectLiveSimpleSegments()
+    const prevIdx = Math.max(0, imageSegmentIndex - 1)
+    const prevSeg = liveSegs[prevIdx]
+    if (!prevSeg || prevSeg.filename) return
+    const nextHtml = prevSeg.html ? `${prevSeg.html}<div><br></div>` : '<div><br></div>'
+    liveSegs[prevIdx] = { html: nextHtml, text: `${prevSeg.text}\n` }
+    const rebuilt = rebuildSimpleState(liveSegs)
+    pendingRichFocus.current = prevIdx
+    setRichStructureVersion(v => v + 1)
+    update(rebuilt)
+  }
+
+  function insertImageFiles(files: File[], richRange: Range | null, caretOffset?: number, richIndex?: number) {
+    if (!files.length) return
     imagePosition.current = {
-      rich: richRange && rich.current?.contains(richRange.commonAncestorContainer) ? richRange.cloneRange() : null,
+      rich: richRange,
+      richIndex: richIndex ?? activeRichIndex.current,
       offset: caretOffset ?? markdownRange()[0],
     }
     void (async () => {
@@ -364,7 +461,48 @@ export function EditorView({
       }
       if (errMsg) onError(tr(errMsg))
     })()
+  }
+
+  function pasteImagesFromClipboard(clipboardData: DataTransfer | null, caretOffset?: number, richIndex?: number): boolean {
+    if (note.readOnly || checklistMode) return false
+    const files = clipboardImageFiles(clipboardData)
+    if (!files.length) return false
+    const currentSel = window.getSelection()
+    const richRange = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
+    const owner = richRange ? findRichOwner(richRange.commonAncestorContainer) : null
+    insertImageFiles(
+      files,
+      owner && richRange ? richRange.cloneRange() : null,
+      caretOffset,
+      owner?.index ?? richIndex,
+    )
     return true
+  }
+
+  function dropCaretRange(clientX: number, clientY: number): { range: Range | null; index: number } {
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+    }
+    let range: Range | null = null
+    if (doc.caretRangeFromPoint) {
+      range = doc.caretRangeFromPoint(clientX, clientY)
+    } else if (doc.caretPositionFromPoint) {
+      const pos = doc.caretPositionFromPoint(clientX, clientY)
+      if (pos) {
+        range = document.createRange()
+        range.setStart(pos.offsetNode, pos.offset)
+        range.collapse(true)
+      }
+    }
+    const owner = range ? findRichOwner(range.commonAncestorContainer) : null
+    if (owner && range) return { range, index: owner.index }
+    const currentSel = window.getSelection()
+    const fallback = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
+    const fallbackOwner = fallback ? findRichOwner(fallback.commonAncestorContainer) : null
+    return fallbackOwner && fallback
+      ? { range: fallback.cloneRange(), index: fallbackOwner.index }
+      : { range: null, index: activeRichIndex.current }
   }
 
   function addTag() {
@@ -430,22 +568,63 @@ export function EditorView({
       style={noteStyle(note)}
       onPaste={event => {
         const target = event.target
-        if (target instanceof HTMLTextAreaElement || target === rich.current) return
+        if (target instanceof HTMLTextAreaElement || findRichOwner(target) || (target instanceof HTMLElement && target.isContentEditable)) return
         if (target instanceof HTMLInputElement && target.className !== 'note-title') return
         if (pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
           event.preventDefault()
+          event.stopPropagation()
         }
       }}
       onKeyDown={event => {
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        const mod = event.metaKey || event.ctrlKey
+        if (!mod) return
+        const key = event.key.toLowerCase()
+        if (key === 'f') {
           event.preventDefault()
           setShowFind(true)
           return
         }
-        if (note.readOnly || !(event.metaKey || event.ctrlKey) || (event.key.toLowerCase() !== 'z' && event.key.toLowerCase() !== 'y')) return
-        if (!(event.target instanceof HTMLTextAreaElement) && event.target !== rich.current && !(event.target instanceof HTMLInputElement && event.target.className === 'note-title')) return
-        event.preventDefault()
-        restore(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo')
+        if (key === 's') {
+          event.preventDefault()
+          onFlushSave?.()
+          return
+        }
+        if (note.readOnly) return
+        const inTitle = event.target instanceof HTMLInputElement && event.target.className === 'note-title'
+        const inBody = event.target instanceof HTMLTextAreaElement || Boolean(findRichOwner(event.target))
+        if ((key === 'z' || key === 'y') && (inBody || inTitle)) {
+          event.preventDefault()
+          restore(event.shiftKey || key === 'y' ? 'redo' : 'undo')
+          return
+        }
+        if (viewing || checklistMode || !inBody) return
+        if (key === 'b') {
+          event.preventDefault()
+          if (editing) format('bold')
+          else insertMarkdown(v => '**' + (v || 'texte') + '**')
+        } else if (key === 'i' && !event.shiftKey) {
+          event.preventDefault()
+          if (editing) format('italic')
+          else insertMarkdown(v => '*' + (v || 'texte') + '*')
+        } else if (key === 'u') {
+          event.preventDefault()
+          if (editing) format('underline')
+          else insertMarkdown(v => '<u>' + (v || 'texte') + '</u>')
+        } else if (key === 'k') {
+          event.preventDefault()
+          openLink()
+        } else if (key === 'e' && !editing) {
+          event.preventDefault()
+          insertMarkdown(v => '`' + (v || 'code') + '`')
+        } else if (key === 'x' && event.shiftKey) {
+          event.preventDefault()
+          if (editing) format('strikeThrough')
+          else insertMarkdown(v => '~~' + (v || 'texte') + '~~')
+        } else if (key === 'h' && event.shiftKey) {
+          event.preventDefault()
+          if (editing) format('hiliteColor', '#fff176')
+          else insertMarkdown(v => '<mark>' + (v || 'texte') + '</mark>')
+        }
       }}
     >
       <header className="topbar editor-bar">
@@ -546,7 +725,43 @@ export function EditorView({
         </div>
       )}
 
-      <div className="editor-sheet" style={sheetStyle}>
+      <div
+        className={`editor-sheet${isDragOver ? ' drag-over' : ''}`}
+        style={sheetStyle}
+        onDragEnter={event => {
+          if (viewing || checklistMode || note.readOnly) return
+          if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+          event.preventDefault()
+          dragDepth.current += 1
+          setIsDragOver(true)
+        }}
+        onDragOver={event => {
+          if (viewing || checklistMode || note.readOnly) return
+          if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
+          event.preventDefault()
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+        }}
+        onDragLeave={() => {
+          if (!isDragOver) return
+          dragDepth.current = Math.max(0, dragDepth.current - 1)
+          if (dragDepth.current === 0) setIsDragOver(false)
+        }}
+        onDrop={event => {
+          dragDepth.current = 0
+          setIsDragOver(false)
+          if (viewing || checklistMode || note.readOnly) return
+          const files = clipboardImageFiles(event.dataTransfer)
+          if (!files.length) return
+          event.preventDefault()
+          event.stopPropagation()
+          const targetOffset = event.target instanceof HTMLTextAreaElement
+            ? Number(event.target.dataset.offset ?? 0) + event.target.selectionStart
+            : markdownRange()[0]
+          const richDrop = editing ? dropCaretRange(event.clientX, event.clientY) : null
+          insertImageFiles(files, richDrop?.range ?? null, targetOffset, richDrop?.index)
+        }}
+      >
+        {isDragOver && <div className="editor-drop-banner">{tr('Déposer pour insérer l’image')}</div>}
         <input
           className="note-title"
           aria-label={tr('Titre')}
@@ -650,6 +865,7 @@ export function EditorView({
                       note.content.slice(segment.offset + segment.text.length),
                   })}
                   onPaste={event => {
+                    event.stopPropagation()
                     const offset = segment.offset + event.currentTarget.selectionStart
                     if (pasteImagesFromClipboard(event.clipboardData, offset)) {
                       event.preventDefault()
@@ -660,44 +876,71 @@ export function EditorView({
             })}
           </div>
         ) : (
-          <div
-            ref={rich}
-            className="note-body rich-editor"
-            role="textbox"
-            aria-label={tr('Contenu de la note')}
-            aria-multiline="true"
-            contentEditable
-            suppressContentEditableWarning
-            data-placeholder={tr('Écrivez votre note…')}
-            onClick={event => {
-              if (openInlineImage(event.target)) return
-              if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return
-              event.target.toggleAttribute('checked', event.target.checked)
-              recordRichText()
-            }}
-            onInput={() => recordRichText()}
-            onPaste={event => {
-              if (pasteImagesFromClipboard(event.clipboardData)) {
-                event.preventDefault()
-                return
+          <div className={simpleSegs.length > 1 ? 'rich-parts' : undefined}>
+            {simpleSegs.map((segment, index) => {
+              if (segment.filename) {
+                const image = note.images?.find(item => item.filename === segment.filename)
+                return (
+                  <WordImageBlock
+                    key={`${segment.filename}_${index}`}
+                    image={image}
+                    url={imageUrls[segment.filename]}
+                    widthPercent={widths[segment.filename] ?? 92}
+                    readOnly={note.readOnly}
+                    onResize={width => image && resizeImage(image, width)}
+                    onShiftDown={() => shiftSimpleImageDown(index)}
+                    onOpenViewer={() => image && setOpenImage({ id: image.id })}
+                    onDelete={() => image && deleteImage(image)}
+                  />
+                )
               }
-              if (!smartPaste) {
-                event.preventDefault()
-                document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
-                recordRichText()
-                return
-              }
-              const html = event.clipboardData.getData('text/html')
-              if (html) {
-                event.preventDefault()
-                document.execCommand('insertHTML', false, sanitize(html))
-              } else {
-                event.preventDefault()
-                document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
-              }
-              recordRichText()
-            }}
-          />
+              return (
+                <div
+                  key={`rich_${index}`}
+                  ref={element => {
+                    if (element) richParts.current.set(index, element)
+                    else richParts.current.delete(index)
+                  }}
+                  className={simpleSegs.length === 1 ? 'note-body rich-editor' : 'rich-segment rich-editor'}
+                  role="textbox"
+                  aria-label={index === 0 ? tr('Contenu de la note') : tr('Suite du contenu Markdown')}
+                  aria-multiline="true"
+                  contentEditable
+                  suppressContentEditableWarning
+                  data-placeholder={index === 0 ? tr('Écrivez votre note…') : undefined}
+                  onFocus={() => { activeRichIndex.current = index }}
+                  onClick={event => {
+                    if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return
+                    event.target.toggleAttribute('checked', event.target.checked)
+                    recordRichText()
+                  }}
+                  onInput={() => recordRichText()}
+                  onPaste={event => {
+                    event.stopPropagation()
+                    if (pasteImagesFromClipboard(event.clipboardData, undefined, index)) {
+                      event.preventDefault()
+                      return
+                    }
+                    if (!smartPaste) {
+                      event.preventDefault()
+                      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+                      recordRichText()
+                      return
+                    }
+                    const html = event.clipboardData.getData('text/html')
+                    if (html) {
+                      event.preventDefault()
+                      document.execCommand('insertHTML', false, sanitize(html))
+                    } else {
+                      event.preventDefault()
+                      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+                    }
+                    recordRichText()
+                  }}
+                />
+              )
+            })}
+          </div>
         )}
 
         {(!note.readOnly || !!note.images?.length) && (
@@ -790,15 +1033,18 @@ export function EditorView({
                 defaultValue="#c14e22"
                 onPointerDown={() => {
                   const current = window.getSelection()
-                  selection.current = current?.rangeCount ? current.getRangeAt(0).cloneRange() : null
+                  const candidate = current?.rangeCount ? current.getRangeAt(0) : null
+                  const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
+                  selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
                 }}
                 onChange={event => {
-                  const range = selection.current
-                  if (range && rich.current?.contains(range.commonAncestorContainer)) {
-                    rich.current.focus()
+                  const saved = selection.current
+                  const surface = (saved && richParts.current.get(saved.index)) ?? activeRich()
+                  if (saved && surface?.contains(saved.range.commonAncestorContainer)) {
+                    surface.focus()
                     const current = window.getSelection()
                     current?.removeAllRanges()
-                    current?.addRange(range)
+                    current?.addRange(saved.range)
                   }
                   format('foreColor', event.target.value)
                 }}
@@ -940,9 +1186,7 @@ export function EditorView({
                       className="chip"
                       onClick={() => {
                         onChange({ title: rev.title, content: rev.content, html: rev.html })
-                        if (note.type === 'SIMPLE' && rich.current) {
-                          rich.current.innerHTML = rev.html ?? escapeHtml(rev.content)
-                        }
+                        if (note.type === 'SIMPLE') setRichStructureVersion(v => v + 1)
                         setShowHistory(false)
                       }}
                     >
