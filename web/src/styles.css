@@ -298,12 +298,6 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .markdown-parts,.rich-parts { flex:1; display:flex; flex-direction:column; gap:.45rem; margin-block:.4rem; }
 .rich-segment { width:100%; min-height:1.8em; padding:2px 0; border:0; background:transparent; font-family:var(--editor-font,inherit); line-height:var(--editor-line,1.58); font-size:var(--text-size,16px); color:var(--ink); overflow-wrap:anywhere; }
 .rich-segment:focus { outline:none; }
-.sticky-notes-modal { width:min(780px,96vw); max-height:90dvh; overflow:auto; }
-.sticky-note-card { width:100%; border:1px solid var(--line); border-radius:14px; padding:14px; background:var(--bg); display:grid; gap:8px; }
-.sticky-note-card pre { margin:0; white-space:pre-wrap; font-family:inherit; color:var(--ink); line-height:1.5; }
-.sticky-note-thumbs { display:flex; flex-wrap:wrap; gap:8px; }
-.sticky-note-thumb { border:1px solid var(--outline); border-radius:10px; padding:4px; background:var(--surface); max-width:220px; max-height:200px; overflow:hidden; }
-.sticky-note-thumb img { display:block; max-width:100%; max-height:188px; object-fit:contain; }
 .markdown-segment { width:100%; padding:0; resize:vertical; font-family:var(--editor-font,JetBrains,monospace); font-size:calc(var(--text-size,16px) - 2px); line-height:var(--editor-line,1.65); border:0; background:transparent; }
 .markdown-segment:focus { outline:none; }
 .plume-inline-media { position:relative; display:inline-block; max-width:100%; vertical-align:middle; }
@@ -318,7 +312,5 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .linked-note-card > svg { flex:none; color:var(--primary); }
 .linked-note-card > span { min-width:0; }
 .linked-note-card strong,.linked-note-card small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.linked-note-editor { max-height:90dvh; overflow:auto; }
-.linked-note-editor label { display:grid; gap:.35rem; margin-block:.6rem; }
-.linked-note-editor textarea { width:100%; min-height:40dvh; padding:.65rem; resize:vertical; }
-.linked-note-image { max-width:100%; max-height:240px; display:block; margin-block:.4rem; }
+
+.linked-source-status { margin:.5rem auto; padding:0 1rem; text-align:center; color:var(--muted); }

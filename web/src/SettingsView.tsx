@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, StickyNote, Trash2, Upload } from 'lucide-react'
+import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
 import { stripImageLines } from './images'
@@ -69,7 +69,6 @@ interface SettingsProps {
   onSetColorLabel: (color: NoteColor, value: string) => void
   onResetColorLabels: () => void
   linkedSources: ReactNode
-  onOpenStickyNotes: () => void
   onOpenVault: () => void
   onSetVaultAutoLock: (value: VaultAutoLock) => void
   onChangeVaultPassword: () => void
@@ -294,9 +293,7 @@ export function SettingsView(props: SettingsProps) {
           <button className="soft-button secondary" disabled={!ready || importing || syncing} onClick={() => backupInput.current?.click()}>
             <Upload size={18} />{tr('Restaurer une sauvegarde ZIP')}
           </button>
-          <button type="button" className="chip" onClick={props.onOpenStickyNotes}>
-            <StickyNote size={16} />{tr('Ouvrir Notes.db (Simple Sticky Notes)')}
-          </button>
+
         </div>
       </section>
 

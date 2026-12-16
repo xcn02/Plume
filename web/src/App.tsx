@@ -9,7 +9,6 @@ import { EditorView } from './EditorView'
 import { SettingsView, TrashView } from './SettingsView'
 import { TemplatesModal } from './TemplatesModal'
 import { VaultModal } from './VaultModal'
-import { StickyNotesModal } from './StickyNotesModal'
 import { importBackup } from './backup'
 import { assetFolder, stripImageLines } from './images'
 import { language, local, tr, type Language } from './locale'
@@ -55,8 +54,6 @@ export function App() {
   const [opened, setOpened] = useState<string | null>(null)
   const [openedChecklist, setOpenedChecklist] = useState(false)
   const [page, setPage] = useState<Page>('notes')
-  const [showStickyNotes, setShowStickyNotes] = useState(false)
-  const stickyDatabaseInput = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | NoteType>('all')
   const [colorFilter, setColorFilter] = useState<NoteColor | ''>('')
@@ -620,7 +617,13 @@ export function App() {
       void importFiles(rootFiles); event.currentTarget.value = ''
     }} />
 
-    {active ? (
+    {linkedNotes.note ? (
+      <EditorView key={linkedNotes.note.id} note={linkedNotes.note} colorLabels={colorLabels}
+        editorFont={editorFont} lineSpacing={lineSpacing} smartPaste={false} smartAutoColor={false}
+        external={linkedNotes.stickyEditor ? 'sticky' : 'markdown'} sourceStatus={linkedNotes.editorStatus}
+        onBack={linkedNotes.closeEditor} onChange={linkedNotes.updateEditor}
+        onFlushSave={linkedNotes.saveEditor} onError={setMessage} />
+    ) : active ? (
       <div className={layout === 'tabs' ? 'workspace-tabs' : undefined}>
         {layout === 'tabs' && (
           <nav aria-label={tr('Onglets de notes')} className="tabs-nav">
@@ -965,7 +968,6 @@ export function App() {
             syncLogs={syncLogs}
             canInstall={Boolean(install)}
             linkedSources={linkedNotes.sources}
-            onOpenStickyNotes={() => stickyDatabaseInput.current?.click()}
             importInput={importInput}
             folderInput={folderInput}
             backupInput={backupInput}
@@ -1020,9 +1022,6 @@ export function App() {
       </main>
     )}
 
-    {linkedNotes.editor}
-    <StickyNotesModal open={showStickyNotes} onOpen={() => setShowStickyNotes(true)}
-      onClose={() => setShowStickyNotes(false)} fileInput={stickyDatabaseInput} />
 
     {comparison && (
       <div className="comparison-backdrop">

@@ -34,12 +34,14 @@ interface EditorProps {
   smartPaste: boolean
   smartAutoColor: boolean
   startInChecklist?: boolean
+  external?: 'sticky' | 'markdown'
+  sourceStatus?: string
   onBack: () => void
   onChange: (changes: Partial<Note>) => void
-  onTrash: () => void
-  onDuplicate: () => void
-  onSaveAsTemplate: (note: Note) => void
-  onToggleVault: (note: Note) => void
+  onTrash?: () => void
+  onDuplicate?: () => void
+  onSaveAsTemplate?: (note: Note) => void
+  onToggleVault?: (note: Note) => void
   onCopyToStorage?: () => void
   onFlushSave?: () => void
   onError: (message: string) => void
@@ -62,6 +64,8 @@ export function EditorView({
   smartPaste,
   smartAutoColor,
   startInChecklist = false,
+  external,
+  sourceStatus,
   onBack,
   onChange,
   onTrash,
@@ -170,6 +174,7 @@ export function EditorView({
   }
 
   const viewing = preview || note.readOnly
+  const canEditImages = !external && !viewing
   const widths = Object.fromEntries((note.images ?? []).map(image => [
     image.filename,
     Math.max(25, Math.min(100, Number(image.displayWidthPercent) || 92)),
@@ -570,7 +575,7 @@ export function EditorView({
         const target = event.target
         if (target instanceof HTMLTextAreaElement || findRichOwner(target) || (target instanceof HTMLElement && target.isContentEditable)) return
         if (target instanceof HTMLInputElement && target.className !== 'note-title') return
-        if (pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
+        if (!external && pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
           event.preventDefault()
           event.stopPropagation()
         }
@@ -597,7 +602,7 @@ export function EditorView({
           restore(event.shiftKey || key === 'y' ? 'redo' : 'undo')
           return
         }
-        if (viewing || checklistMode || !inBody) return
+        if (external === 'sticky' || viewing || checklistMode || !inBody) return
         if (key === 'b') {
           event.preventDefault()
           if (editing) format('bold')
@@ -632,7 +637,7 @@ export function EditorView({
         <div className="type-toggle" aria-label={tr('Type de note')}>
           <button
             className={`chip ${note.type === 'SIMPLE' ? 'selected' : ''}`}
-            disabled={note.readOnly}
+            disabled={note.readOnly || !!external}
             onClick={() => setType('SIMPLE')}
             aria-pressed={note.type === 'SIMPLE'}
           >
@@ -640,7 +645,7 @@ export function EditorView({
           </button>
           <button
             className={`chip ${note.type === 'MARKDOWN' ? 'selected' : ''}`}
-            disabled={note.readOnly}
+            disabled={note.readOnly || !!external}
             onClick={() => setType('MARKDOWN')}
             aria-pressed={note.type === 'MARKDOWN'}
           >
@@ -648,19 +653,22 @@ export function EditorView({
           </button>
         </div>
         <div className="toolbar">
-          <IconButton
+          {external && !note.readOnly && <button type="button" className="chip" disabled={!onFlushSave} onClick={onFlushSave}>
+            {tr('Enregistrer')}
+          </button>}
+          {external !== 'sticky' && <IconButton
             label={checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}
             active={checklistMode}
             onClick={() => { setChecklistMode(!checklistMode); setPreview(false) }}
           >
             <ListChecks />
-          </IconButton>
+          </IconButton>}
           {!note.readOnly && !checklistMode && (
             <IconButton label={preview ? tr('Modifier') : tr('Aperçu')} active={preview} onClick={() => setPreview(!preview)}>
               {preview ? <NotebookPen /> : <Eye />}
             </IconButton>
           )}
-          <div className="menu-anchor">
+          {!external && <div className="menu-anchor">
             <IconButton label={tr('Couleur de la note')} active={panel === 'colors'} onClick={() => setPanel(panel === 'colors' ? null : 'colors')}>
               <Palette />
             </IconButton>
@@ -679,7 +687,7 @@ export function EditorView({
                 ))}
               </div>
             )}
-          </div>
+          </div>}
           <div className="menu-anchor">
             <IconButton label={tr('Options de la note')} active={panel === 'menu'} onClick={() => setPanel(panel === 'menu' ? null : 'menu')}>
               <EllipsisVertical />
@@ -687,25 +695,31 @@ export function EditorView({
             {panel === 'menu' && (
               <div className="dropdown">
                 <button onClick={() => { setShowFind(true); setPanel(null) }}><Search size={17} />{tr('Rechercher dans la note')}</button>
-                {!viewing && <button onClick={() => { setPanel(null); captureImagePosition(); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
-                <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>
+                {canEditImages && <button onClick={() => { setPanel(null); captureImagePosition(); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
+                {!external && <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>}
                 <button onClick={() => { setShowHistory(true); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
-                <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>
-                <button onClick={() => { onToggleVault(note); setPanel(null) }}>
+                {!external && <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>}
+                {onToggleVault && <button onClick={() => { onToggleVault(note); setPanel(null) }}>
                   {note.vaulted ? <Unlock size={17} /> : <Lock size={17} />}
                   {note.vaulted ? tr('Sortir du coffre') : tr('Masquer dans le coffre')}
-                </button>
-                <button onClick={() => { onSaveAsTemplate(note); setPanel(null) }}><Sparkles size={17} />{tr('Enregistrer comme modèle')}</button>
-                <button onClick={() => { onDuplicate(); setPanel(null) }}><Copy size={17} />{tr('Dupliquer la note')}</button>
+                </button>}
+                {onSaveAsTemplate && <button onClick={() => { onSaveAsTemplate(note); setPanel(null) }}><Sparkles size={17} />{tr('Enregistrer comme modèle')}</button>}
+                {onDuplicate && <button onClick={() => { onDuplicate(); setPanel(null) }}><Copy size={17} />{tr('Dupliquer la note')}</button>}
                 <button onClick={() => { void shareNote(); setPanel(null) }}><Share2 size={17} />{tr('Partager')}</button>
                 <button onClick={() => { exportDialog.current?.showModal(); setPanel(null) }}><Download size={18} />{tr('Exporter')}</button>
                 {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setPanel(null) }}><FolderOpen size={18} />{tr('Copier vers le dossier synchronisé')}</button>}
-                <button className="danger" onClick={() => { setPanel(null); onTrash() }}><Trash2 size={18} />{tr('Supprimer la note')}</button>
+                {onTrash && <button className="danger" onClick={() => { setPanel(null); onTrash() }}><Trash2 size={18} />{tr('Supprimer la note')}</button>}
               </div>
             )}
           </div>
         </div>
       </header>
+
+      {external && <p className="linked-source-status">
+        {external === 'sticky' ? 'Simple Sticky Notes' : 'Markor'}
+        {note.readOnly && ` · ${tr('Lecture seule')}`}
+      </p>}
+      {sourceStatus && <p className="storage-error" role="status">{sourceStatus}</p>}
 
       {showFind && (
         <div className="find-bar">
@@ -729,14 +743,14 @@ export function EditorView({
         className={`editor-sheet${isDragOver ? ' drag-over' : ''}`}
         style={sheetStyle}
         onDragEnter={event => {
-          if (viewing || checklistMode || note.readOnly) return
+          if (external || viewing || checklistMode || note.readOnly) return
           if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
           event.preventDefault()
           dragDepth.current += 1
           setIsDragOver(true)
         }}
         onDragOver={event => {
-          if (viewing || checklistMode || note.readOnly) return
+          if (external || viewing || checklistMode || note.readOnly) return
           if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return
           event.preventDefault()
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
@@ -749,7 +763,7 @@ export function EditorView({
         onDrop={event => {
           dragDepth.current = 0
           setIsDragOver(false)
-          if (viewing || checklistMode || note.readOnly) return
+          if (external || viewing || checklistMode || note.readOnly) return
           const files = clipboardImageFiles(event.dataTransfer)
           if (!files.length) return
           event.preventDefault()
@@ -767,7 +781,7 @@ export function EditorView({
           aria-label={tr('Titre')}
           placeholder={tr('Titre')}
           value={note.title}
-          readOnly={note.readOnly}
+          readOnly={note.readOnly || external === 'markdown'}
           onChange={event => update({ title: event.target.value })}
         />
 
@@ -783,7 +797,7 @@ export function EditorView({
               #{t}<X size={13} />
             </button>
           ))}
-          {!note.readOnly && (tagDraft === null ? (
+          {!external && !note.readOnly && (tagDraft === null ? (
             <button className="chip" onClick={() => setTagDraft('')}><Plus size={14} />Tag</button>
           ) : (
             <form onSubmit={event => { event.preventDefault(); addTag() }}>
@@ -867,7 +881,7 @@ export function EditorView({
                   onPaste={event => {
                     event.stopPropagation()
                     const offset = segment.offset + event.currentTarget.selectionStart
-                    if (pasteImagesFromClipboard(event.clipboardData, offset)) {
+                    if (!external && pasteImagesFromClipboard(event.clipboardData, offset)) {
                       event.preventDefault()
                     }
                   }}
@@ -905,7 +919,7 @@ export function EditorView({
                   role="textbox"
                   aria-label={index === 0 ? tr('Contenu de la note') : tr('Suite du contenu Markdown')}
                   aria-multiline="true"
-                  contentEditable
+                  contentEditable={external === 'sticky' ? 'plaintext-only' : true}
                   suppressContentEditableWarning
                   data-placeholder={index === 0 ? tr('Écrivez votre note…') : undefined}
                   onFocus={() => { activeRichIndex.current = index }}
@@ -917,7 +931,7 @@ export function EditorView({
                   onInput={() => recordRichText()}
                   onPaste={event => {
                     event.stopPropagation()
-                    if (pasteImagesFromClipboard(event.clipboardData, undefined, index)) {
+                    if (!external && pasteImagesFromClipboard(event.clipboardData, undefined, index)) {
                       event.preventDefault()
                       return
                     }
@@ -951,10 +965,10 @@ export function EditorView({
             inlineFiles={placedFiles}
             onBeforePick={captureImagePosition}
             openRequest={openImage}
-            onResize={viewing ? undefined : resizeImage}
-            onAdd={viewing ? undefined : added => placeImages(added, [...(currentRevision.current.images ?? []), ...added])}
-            onDelete={viewing ? undefined : deleteImage}
-            onInsert={viewing ? undefined : image => {
+            onResize={!canEditImages ? undefined : resizeImage}
+            onAdd={!canEditImages ? undefined : added => placeImages(added, [...(currentRevision.current.images ?? []), ...added])}
+            onDelete={!canEditImages ? undefined : deleteImage}
+            onInsert={!canEditImages ? undefined : image => {
               captureImagePosition()
               placeImages([image], currentRevision.current.images ?? [])
             }}
@@ -966,7 +980,7 @@ export function EditorView({
         </footer>
       </div>
 
-      {!viewing && !checklistMode && (
+      {external !== 'sticky' && !viewing && !checklistMode && (
         <div className="format-toolbar" aria-label={tr('Mise en forme')}>
           <button aria-label={tr('Annuler la modification')} title={tr('Annuler')} disabled={!history.current.undo.length} onClick={() => restore('undo')}><Undo2 size={19} /></button>
           <button aria-label={tr('Rétablir la modification')} title={tr('Rétablir')} disabled={!history.current.redo.length} onClick={() => restore('redo')}><Redo2 size={19} /></button>
@@ -1010,14 +1024,14 @@ export function EditorView({
           >
             <Check size={19} />
           </button>
-          <button
+          {!external && <button
             aria-label={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
             title={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
             onMouseDown={event => event.preventDefault()}
             onClick={() => { captureImagePosition(); imagePicker.current?.click() }}
           >
             <ImageIcon size={19} />
-          </button>
+          </button>}
           <button aria-label={tr('Insérer un lien')} title={tr('Insérer un lien')} onMouseDown={event => event.preventDefault()} onClick={openLink}><Link size={19} /></button>
           {!editing && (
             <button aria-label={tr('Bloc de code')} title={tr('Bloc de code')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '\n```\n' + value + '\n```\n')}>

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FileText, FolderOpen, StickyNote } from 'lucide-react'
+import type { Note } from './notes'
 import { local } from './locale'
 import { forgetSource, grantSource, linkedSource, rememberSource, writeLinkedFile } from './linkedSources'
 import { folderPicker, type Directory } from './providers'
-import type { StickyNoteEntry, StickyNoteImage } from './stickyNotes'
+import type { StickyNoteEntry } from './stickyNotes'
 
 type MarkdownFile = { handle: FileSystemFileHandle; title: string; text: string }
 type Markor = { handle: Directory; entries: MarkdownFile[] }
@@ -50,16 +51,6 @@ async function readSticky(source: Sticky['source']): Promise<Sticky> {
   return { source, checksum, entries: await scanSticky(bytes) }
 }
 
-function StickyImage({ image }: { image: StickyNoteImage }) {
-  const [url, setUrl] = useState('')
-  useEffect(() => {
-    const value = URL.createObjectURL(new Blob([image.bytes], { type: image.mimeType }))
-    setUrl(value)
-    return () => URL.revokeObjectURL(value)
-  }, [image])
-  return url ? <img className="linked-note-image" src={url} alt={msg('Image de la note', 'Note image', 'Imagen de la nota')} /> : null
-}
-
 type FilePickerWindow = Window & {
   showOpenFilePicker?: (options: { multiple: boolean; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<FileSystemFileHandle[]>
 }
@@ -70,6 +61,9 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
   const [markor, setMarkor] = useState<Markor>()
   const [sticky, setSticky] = useState<Sticky>()
   const [draft, setDraft] = useState<Draft>()
+  const [editorNote, setEditorNote] = useState<Note>()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const sessionOnly = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const picker = (window as FilePickerWindow).showOpenFilePicker
@@ -114,10 +108,10 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
     setMarkor(loaded)
   }
 
-  async function linkSticky(source: Sticky['source']) {
+  async function linkSticky(source: Sticky['source'], remember = true) {
     if (!(source instanceof File)) await grantSource(source, 'read')
     const loaded = await readSticky(source)
-    await rememberSource('sticky', source)
+    if (remember) await rememberSource('sticky', source)
     setStickyHandle(source)
     setSticky(loaded)
   }
@@ -143,7 +137,33 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       setSticky(loaded)
     }
     setDraft(undefined)
+    setEditorNote(undefined)
     onMessage(msg('Note enregistrée.', 'Note saved.', 'Nota guardada.'))
+  }
+
+  function openEditor(next: Draft) {
+    const now = Date.now()
+    const images = next.kind === 'sticky' ? next.entry.images.map((image, index) => {
+      const ext = image.mimeType === 'image/png' ? 'png' : 'jpg'
+      return { id: String(index), filename: `sticky-${index}.${ext}`, mimeType: image.mimeType,
+        blob: new Blob([image.bytes], { type: image.mimeType }) }
+    }) : undefined
+    setError('')
+    setDraft(next)
+    setEditorNote({ id: crypto.randomUUID(), title: next.title, content: next.text, html: null,
+      type: next.kind === 'sticky' ? 'SIMPLE' : 'MARKDOWN', color: 'PAPER', pinned: false, deleted: false,
+      createdAt: now, updatedAt: now, tags: [], images,
+      readOnly: next.kind === 'sticky' && sticky?.source instanceof File })
+  }
+
+  const dirty = Boolean(draft && editorNote && (editorNote.content !== draft.entry.text ||
+    (draft.kind === 'sticky' && editorNote.title !== draft.entry.title)))
+
+  function closeEditor() {
+    if (busy || (dirty && !window.confirm(msg('Fermer sans enregistrer ?', 'Close without saving?', '¿Cerrar sin guardar?')))) return
+    setError('')
+    setDraft(undefined)
+    setEditorNote(undefined)
   }
 
   const search = query.trim().toLocaleLowerCase()
@@ -171,13 +191,17 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
           const [handle] = await picker.call(window, { multiple: false, types: [{ description: 'SQLite', accept: { 'application/vnd.sqlite3': ['.db', '.sqlite', '.sqlite3'] } }] })
           if (handle) await linkSticky(handle)
         })}>{msg('Lier Notes.db', 'Link Notes.db', 'Vincular Notes.db')}</button> :
-          <label className="sort-field">{msg('Lier Notes.db en lecture seule', 'Link Notes.db read-only', 'Vincular Notes.db en modo de lectura')}
-            <input type="file" accept=".db,.sqlite,.sqlite3" disabled={busy} onChange={event => {
-              const file = event.currentTarget.files?.[0]
-              event.currentTarget.value = ''
-              if (file) void run(() => linkSticky(file))
-            }} />
-          </label>}
+          <button type="button" className="chip" disabled={busy} onClick={() => {
+            sessionOnly.current = false; fileInput.current?.click()
+          }}>{msg('Lier Notes.db en lecture seule', 'Link Notes.db read-only', 'Vincular Notes.db en modo de lectura')}</button>}
+        <input ref={fileInput} hidden type="file" accept=".db,.sqlite,.sqlite3" onChange={event => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) void run(() => linkSticky(file, !sessionOnly.current))
+        }} />
+        {!stickyHandle && <button type="button" className="chip" disabled={busy} onClick={() => {
+          sessionOnly.current = true; fileInput.current?.click()
+        }}>{msg('Consulter sans lier', 'Open for this session', 'Abrir para esta sesión')}</button>}
         {stickyHandle && !(stickyHandle instanceof File) && <button type="button" className="chip" disabled={busy} onClick={() => void run(() => linkSticky(stickyHandle))}>
           {msg('Actualiser Notes.db', 'Refresh Notes.db', 'Actualizar Notes.db')}
         </button>}
@@ -194,38 +218,24 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       <h3 className="section-label"><FolderOpen size={16} /> Markor · {markor.handle.name}</h3>
       <div className="linked-note-grid">{markor.entries.filter(entry => matches(entry.title, entry.text)).map(entry =>
         <button className="linked-note-card" key={entry.title} onClick={() => {
-          setError(''); setDraft({ kind: 'markor', entry, title: entry.title, text: entry.text })
+          openEditor({ kind: 'markor', entry, title: entry.title, text: entry.text })
         }}><FileText size={17} /><span><strong>{entry.title}</strong><small>{entry.text}</small></span></button>)}</div>
     </section>}
     {sticky && <section className="linked-notes" aria-label={name}>
       <h3 className="section-label"><StickyNote size={16} /> {name}</h3>
       <div className="linked-note-grid">{sticky.entries.filter(entry => matches(entry.title, entry.text)).map(entry =>
         <button className="linked-note-card" key={entry.rowId} onClick={() => {
-          setError(''); setDraft({ kind: 'sticky', entry, title: entry.title, text: entry.text })
+          openEditor({ kind: 'sticky', entry, title: entry.title, text: entry.text })
         }}><StickyNote size={17} /><span><strong>{entry.title || msg('Sans titre', 'Untitled', 'Sin título')}</strong><small>{entry.text}</small></span></button>)}</div>
     </section>}
   </>
-  const readOnly = draft?.kind === 'sticky' && sticky?.source instanceof File
-  const editor = draft && <div className="comparison-backdrop">
-    <form className="setting-card comparison linked-note-editor" role="dialog" aria-modal="true"
-      aria-label={draft.title || name} onSubmit={event => { event.preventDefault(); void run(() => save(draft)) }}>
-      {draft.kind === 'sticky' ? <>
-        <label>{msg('Titre', 'Title', 'Título')}<input value={draft.title} readOnly={readOnly} disabled={busy}
-          onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
-        {!readOnly && <p>{msg('Ferme Simple Sticky Notes avant d’enregistrer.', 'Close Simple Sticky Notes before saving.', 'Cierra Simple Sticky Notes antes de guardar.')}</p>}
-      </> : <h2>{draft.title}</h2>}
-      <label>{msg('Contenu', 'Content', 'Contenido')}<textarea value={draft.text} readOnly={readOnly} disabled={busy}
-        onChange={event => setDraft({ ...draft, text: event.target.value })} /></label>
-      {draft.kind === 'sticky' && draft.entry.images.map((image, index) => <StickyImage key={index} image={image} />)}
-      {error && <p role="alert">{error}</p>}
-      <div className="setting-actions">
-        {!readOnly && <button type="submit" className="soft-button" disabled={busy ||
-          (draft.text === draft.entry.text && draft.title === draft.entry.title)}>{msg('Enregistrer', 'Save', 'Guardar')}</button>}
-        <button type="button" className="chip" disabled={busy} onClick={() => { setError(''); setDraft(undefined) }}>
-          {msg('Fermer', 'Close', 'Cerrar')}
-        </button>
-      </div>
-    </form>
-  </div>
-  return { sources, grids, editor }
+  return {
+    sources, grids, note: editorNote, closeEditor,
+    updateEditor: (changes: Partial<Note>) => { if (!busy) setEditorNote(note => note && { ...note, ...changes }) },
+    saveEditor: draft && editorNote && dirty && !busy && !editorNote.readOnly
+      ? () => void run(() => save({ ...draft, title: editorNote.title, text: editorNote.content }))
+      : undefined,
+    editorStatus: draft ? error || (busy ? msg('Enregistrement…', 'Saving…', 'Guardando…') : '') : '',
+    stickyEditor: draft?.kind === 'sticky',
+  }
 }
