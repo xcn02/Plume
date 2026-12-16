@@ -317,11 +317,15 @@ export function SettingsView(props: SettingsProps) {
             </button>
           ))}
         </div>
-        <div className="color-labels-block">
-          <div className="color-labels-header">
+        <details className="color-labels-block">
+          <summary className="color-labels-header">
             <strong>{tr('Noms des couleurs')}</strong>
-            <button type="button" className="chip" onClick={props.onResetColorLabels}>{tr('Réinitialiser les noms')}</button>
-          </div>
+            <span className="color-dots-mini" aria-hidden="true">
+              {(Object.keys(colors) as NoteColor[]).map(color => (
+                <span key={color} className="color-dot-mini" style={{ background: colors[color][1], borderColor: colors[color][3] }} />
+              ))}
+            </span>
+          </summary>
           <div className="color-labels-grid">
             {(Object.keys(colors) as NoteColor[]).map(color => (
               <label key={color} className="color-label-item">
@@ -336,7 +340,10 @@ export function SettingsView(props: SettingsProps) {
               </label>
             ))}
           </div>
-        </div>
+          <div className="setting-actions">
+            <button type="button" className="chip" onClick={props.onResetColorLabels}>{tr('Réinitialiser les noms')}</button>
+          </div>
+        </details>
       </section>
 
       <section className="setting-card">

@@ -198,8 +198,10 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .short-input { border:1px solid var(--outline); border-radius:9px; background:var(--bg); padding:6px 10px; width:160px; }
 
 .color-labels-block { width:100%; display:grid; gap:8px; margin-top:6px; }
-.color-labels-header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
-.color-labels-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:8px; }
+.color-labels-header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; cursor:pointer; list-style:none; padding:4px 0; }
+.color-dots-mini { display:inline-flex; gap:4px; align-items:center; }
+.color-dot-mini { width:12px; height:12px; border-radius:50%; border:1.5px solid var(--outline); }
+.color-labels-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
 .color-label-item { display:flex; align-items:center; gap:8px; }
 .color-label-item input { flex:1; min-width:0; border:1px solid var(--outline); border-radius:8px; background:var(--bg); padding:6px 8px; }
 

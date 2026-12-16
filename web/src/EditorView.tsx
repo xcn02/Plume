@@ -11,7 +11,7 @@ import { NoteImages } from './NoteImages'
 import { WordImageBlock } from './WordImageBlock'
 import { exportNote, type ExportFormat } from './backup'
 import { changeMarkdownTask, previewMarkdown } from './checklist'
-import { imageSegments, insertImageLines, type NoteImage } from './images'
+import { clipboardImageFiles, imageSegments, insertImageLines, makeImage, type NoteImage } from './images'
 import { hydrateRichImages, plainRichHtml, richImageMarker } from './inlineImages'
 import { language, local, tr } from './locale'
 import {
@@ -342,6 +342,31 @@ export function EditorView({
     update({ content: `${before}\n${after}` })
   }
 
+  function pasteImagesFromClipboard(clipboardData: DataTransfer | null, caretOffset?: number): boolean {
+    if (note.readOnly || checklistMode) return false
+    const files = clipboardImageFiles(clipboardData)
+    if (!files.length) return false
+    const currentSel = window.getSelection()
+    const richRange = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
+    imagePosition.current = {
+      rich: richRange && rich.current?.contains(richRange.commonAncestorContainer) ? richRange.cloneRange() : null,
+      offset: caretOffset ?? markdownRange()[0],
+    }
+    void (async () => {
+      const added: NoteImage[] = []
+      let errMsg = ''
+      for (const file of files) {
+        try { added.push(await makeImage(file)) }
+        catch (reason) { errMsg = reason instanceof Error ? reason.message : tr('Image illisible.') }
+      }
+      if (added.length) {
+        placeImages(added, [...(currentRevision.current.images ?? []), ...added])
+      }
+      if (errMsg) onError(tr(errMsg))
+    })()
+    return true
+  }
+
   function addTag() {
     const t = tagDraft?.trim().replace(/^#/, '').trim()
     if (t && !note.tags.includes(t)) onChange({ tags: [...note.tags, t] })
@@ -403,6 +428,14 @@ export function EditorView({
     <main
       className="editor"
       style={noteStyle(note)}
+      onPaste={event => {
+        const target = event.target
+        if (target instanceof HTMLTextAreaElement || target === rich.current) return
+        if (target instanceof HTMLInputElement && target.className !== 'note-title') return
+        if (pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
+          event.preventDefault()
+        }
+      }}
       onKeyDown={event => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
           event.preventDefault()
@@ -616,6 +649,12 @@ export function EditorView({
                       (segments[index + 1]?.filename && event.target.value && !event.target.value.endsWith('\n') ? '\n' : '') +
                       note.content.slice(segment.offset + segment.text.length),
                   })}
+                  onPaste={event => {
+                    const offset = segment.offset + event.currentTarget.selectionStart
+                    if (pasteImagesFromClipboard(event.clipboardData, offset)) {
+                      event.preventDefault()
+                    }
+                  }}
                 />
               )
             })}
@@ -638,6 +677,10 @@ export function EditorView({
             }}
             onInput={() => recordRichText()}
             onPaste={event => {
+              if (pasteImagesFromClipboard(event.clipboardData)) {
+                event.preventDefault()
+                return
+              }
               if (!smartPaste) {
                 event.preventDefault()
                 document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))

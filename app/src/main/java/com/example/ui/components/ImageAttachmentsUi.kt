@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInFull
@@ -670,6 +671,7 @@ fun NoteAttachmentsStrip(
 fun ImageSourcePickerSheet(
     onPickGallery: () -> Unit,
     onTakePhoto: () -> Unit,
+    onPasteClipboard: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val strings = LocalPlumeStrings.current
@@ -741,6 +743,36 @@ fun ImageSourcePickerSheet(
                         text = strings.takePhotoAction,
                         style = MaterialTheme.typography.bodyLarge
                     )
+                }
+            }
+            if (onPasteClipboard != null) {
+                Surface(
+                    onClick = {
+                        onDismiss()
+                        onPasteClipboard()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("image_picker_clipboard")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPaste,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = strings.pasteImageFromClipboardAction,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                    }
                 }
             }
         }

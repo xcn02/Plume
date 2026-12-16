@@ -601,6 +601,9 @@ fun VerticalTabsWorkspace(
                         fieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
                         persistChange(finalText, if (activeEntry.noteType == NoteType.SIMPLE) updatedSpans else richSpans)
                     }
+                    is SmartPasteResult.ImagePaste -> {
+                        // Image attachments are inserted in the full note editor
+                    }
                 }
             }
 

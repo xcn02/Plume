@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
+import android.net.Uri
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.BulletSpan
@@ -20,9 +21,31 @@ import com.example.data.model.NoteType
 sealed interface SmartPasteResult {
     data class MarkdownPaste(val markdownText: String) : SmartPasteResult
     data class SimpleRichPaste(val plainText: String, val spans: List<RichSpan>) : SmartPasteResult
+    data class ImagePaste(val uris: List<Uri>) : SmartPasteResult
 }
 
 object SmartPasteHelper {
+
+    fun extractImageUris(context: Context, clip: ClipData?): List<Uri> {
+        if (clip == null || clip.itemCount == 0) return emptyList()
+        val descHasImage = (0 until clip.description.mimeTypeCount).any { idx ->
+            clip.description.getMimeType(idx).startsWith("image/", ignoreCase = true)
+        }
+        val uris = mutableListOf<Uri>()
+        for (i in 0 until clip.itemCount) {
+            val uri = clip.getItemAt(i)?.uri ?: continue
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            if (descHasImage || (mime != null && mime.startsWith("image/", ignoreCase = true))) {
+                uris += uri
+            }
+        }
+        return uris.distinct()
+    }
+
+    fun hasClipboardImage(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        return extractImageUris(context, cm.primaryClip).isNotEmpty()
+    }
 
     fun readSmartClipboard(
         context: Context,
@@ -31,6 +54,10 @@ object SmartPasteHelper {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
         val clip = cm.primaryClip ?: return null
         if (clip.itemCount == 0) return null
+        val imageUris = extractImageUris(context, clip)
+        if (imageUris.isNotEmpty()) {
+            return SmartPasteResult.ImagePaste(imageUris)
+        }
         return convertClipItem(clip.getItemAt(0), noteType)
     }
 

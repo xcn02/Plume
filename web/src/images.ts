@@ -44,20 +44,56 @@ export function mergedImageMetadata(images: NoteImage[], previous?: string): str
 
 export function withoutBlob({ blob: _blob, ...metadata }: NoteImage): ImageInfo { return metadata }
 
-export async function makeImage(file: File): Promise<NoteImage> {
-  const format = Object.entries(mimeTypes).find(([, mime]) => mime === file.type)
-  if (!format || !file.size || file.size > maxImageBytes) throw new Error('Choisis une image JPEG, PNG, WebP ou GIF de 20 Mio maximum.')
+export async function makeImage(file: Blob): Promise<NoteImage> {
+  if (!file.size || file.size > maxImageBytes || !file.type.startsWith('image/')) {
+    throw new Error('Choisis une image JPEG, PNG, WebP ou GIF de 20 Mio maximum.')
+  }
   const url = URL.createObjectURL(file)
   const image = new Image()
   try {
     image.src = url
     await image.decode()
+    let format = Object.entries(mimeTypes).find(([, mime]) => mime === file.type)
+    let finalBlob: Blob = file
+    if (!format) {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, image.naturalWidth)
+      canvas.height = Math.max(1, image.naturalHeight)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Cette image est illisible.')
+      ctx.drawImage(image, 0, 0)
+      const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+      if (!png || !png.size || png.size > maxImageBytes) {
+        throw new Error('Choisis une image JPEG, PNG, WebP ou GIF de 20 Mio maximum.')
+      }
+      finalBlob = png
+      format = ['png', 'image/png']
+    }
     const id = crypto.randomUUID()
-    return { id, filename: `img_${id}.${format[0]}`, mimeType: file.type,
-      width: image.naturalWidth, height: image.naturalHeight, byteSize: file.size, createdAt: Date.now(), blob: file }
-  } catch {
+    return {
+      id,
+      filename: `img_${id}.${format[0]}`,
+      mimeType: format[1],
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      byteSize: finalBlob.size,
+      createdAt: Date.now(),
+      blob: finalBlob,
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Choisis une image')) throw err
     throw new Error('Cette image est illisible.')
   } finally { URL.revokeObjectURL(url) }
+}
+
+export function clipboardImageFiles(data: DataTransfer | null): File[] {
+  if (!data) return []
+  const items = Array.from(data.items ?? [])
+    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+    .map(item => item.getAsFile())
+    .filter((file): file is File => Boolean(file && file.size > 0))
+  if (items.length > 0) return items
+  return Array.from(data.files ?? []).filter(file => file.type.startsWith('image/') && file.size > 0)
 }
 
 export function imageMarker(filename: string) { return `![Image](${assetFolder}/${filename})` }

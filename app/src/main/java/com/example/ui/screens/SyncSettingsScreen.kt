@@ -6,8 +6,10 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LockOpen
@@ -945,75 +949,129 @@ fun SyncSettingsScreen(
                             modifier = Modifier.padding(vertical = 4.dp),
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                         )
-                        Text(strings.colorLabelsTitle, style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            text = strings.colorLabelsSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                        NoteColor.entries.forEach { color ->
-                            val storedCustom = uiState.uiPreferences.customColorLabels[color].orEmpty()
-                            var draft by remember(color, storedCustom) { mutableStateOf(storedCustom) }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        var colorLabelsExpanded by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { colorLabelsExpanded = !colorLabelsExpanded }
+                                .padding(vertical = 6.dp, horizontal = 2.dp)
+                                .testTag("color_labels_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(color.containerColor(isDark))
-                                        .border(1.5.dp, color.accent, CircleShape)
+                                Text(strings.colorLabelsTitle, style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = strings.colorLabelsSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                OutlinedTextField(
-                                    value = draft,
-                                    onValueChange = { next ->
-                                        draft = next
-                                        onSetCustomColorLabel(color, next)
-                                    },
-                                    placeholder = {
-                                        Text(
-                                            if (uiState.uiPreferences.language == AppLanguage.FR) {
-                                                color.labelFr
-                                            } else {
-                                                color.labelEn
-                                            }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    NoteColor.entries.forEach { color ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(11.dp)
+                                                .clip(CircleShape)
+                                                .background(color.containerColor(isDark))
+                                                .border(1.dp, color.accent, CircleShape)
                                         )
-                                    },
-                                    singleLine = true,
-                                    trailingIcon = if (draft.isNotEmpty()) {
-                                        {
-                                            IconButton(
-                                                onClick = {
-                                                    draft = ""
-                                                    onSetCustomColorLabel(color, "")
-                                                }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = strings.cancel
-                                                )
-                                            }
-                                        }
-                                    } else null,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("color_label_input_${color.name}")
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (colorLabelsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = strings.colorLabelsTitle,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        if (uiState.uiPreferences.customColorLabels.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = onResetCustomColorLabels,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("reset_color_labels_button")
+
+                        AnimatedVisibility(visible = colorLabelsExpanded) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(strings.colorLabelsResetAction)
+                                NoteColor.entries.chunked(2).forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        pair.forEach { color ->
+                                            val storedCustom = uiState.uiPreferences.customColorLabels[color].orEmpty()
+                                            var draft by remember(color, storedCustom) { mutableStateOf(storedCustom) }
+                                            OutlinedTextField(
+                                                value = draft,
+                                                onValueChange = { next ->
+                                                    draft = next
+                                                    onSetCustomColorLabel(color, next)
+                                                },
+                                                leadingIcon = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(18.dp)
+                                                            .clip(CircleShape)
+                                                            .background(color.containerColor(isDark))
+                                                            .border(1.5.dp, color.accent, CircleShape)
+                                                    )
+                                                },
+                                                placeholder = {
+                                                    Text(
+                                                        text = if (uiState.uiPreferences.language == AppLanguage.FR) {
+                                                            color.labelFr
+                                                        } else {
+                                                            color.labelEn
+                                                        },
+                                                        maxLines = 1
+                                                    )
+                                                },
+                                                singleLine = true,
+                                                trailingIcon = if (draft.isNotEmpty()) {
+                                                    {
+                                                        IconButton(
+                                                            onClick = {
+                                                                draft = ""
+                                                                onSetCustomColorLabel(color, "")
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Close,
+                                                                contentDescription = strings.cancel,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                } else null,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("color_label_input_${color.name}")
+                                            )
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                                if (uiState.uiPreferences.customColorLabels.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = onResetCustomColorLabels,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("reset_color_labels_button")
+                                    ) {
+                                        Text(strings.colorLabelsResetAction)
+                                    }
+                                }
                             }
                         }
                     }

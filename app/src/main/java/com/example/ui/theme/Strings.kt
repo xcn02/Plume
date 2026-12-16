@@ -249,7 +249,8 @@ data class EditorRichStrings(
     val deleteImageAction: String,
     val vaultLockedImageNotice: String,
     val shiftImageDownAction: String,
-    val fullscreenImageAction: String
+    val fullscreenImageAction: String,
+    val pasteImageFromClipboardAction: String = "Coller depuis le presse-papiers"
 )
 
 @Immutable
@@ -620,6 +621,7 @@ class PlumeStrings(
     val vaultLockedImageNotice: String get() = editor.vaultLockedImageNotice
     val shiftImageDownAction: String get() = editor.shiftImageDownAction
     val fullscreenImageAction: String get() = editor.fullscreenImageAction
+    val pasteImageFromClipboardAction: String get() = editor.pasteImageFromClipboardAction
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -880,7 +882,8 @@ val FrenchStrings = PlumeStrings(
         deleteImageAction = "Supprimer l'image",
         vaultLockedImageNotice = "Déverrouillez le coffre pour afficher cette image",
         shiftImageDownAction = "Ligne avant",
-        fullscreenImageAction = "Plein écran"
+        fullscreenImageAction = "Plein écran",
+        pasteImageFromClipboardAction = "Coller depuis le presse-papiers"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1185,7 +1188,8 @@ val EnglishStrings = PlumeStrings(
         deleteImageAction = "Delete image",
         vaultLockedImageNotice = "Unlock the vault to view this image",
         shiftImageDownAction = "Line before",
-        fullscreenImageAction = "Fullscreen"
+        fullscreenImageAction = "Fullscreen",
+        pasteImageFromClipboardAction = "Paste from clipboard"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",

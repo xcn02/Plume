@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -10,9 +12,13 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,6 +104,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -156,7 +168,7 @@ import java.util.Locale
 import java.util.UUID
 import javax.crypto.SecretKey
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun NoteEditorScreen(
     uiState: EditorUiState,
@@ -488,6 +500,9 @@ fun NoteEditorScreen(
                         } else {
                             onContentChange(finalText)
                         }
+                    }
+                    is SmartPasteResult.ImagePaste -> {
+                        onAddImagesFromUris(result.uris, s)
                     }
                 }
                 if (uiPrefs.smartAutoColorEnabled) {
@@ -922,7 +937,11 @@ fun NoteEditorScreen(
                             },
                             onSmartPaste = {
                                 val result = SmartPasteHelper.readSmartClipboard(context, note.type)
-                                if (result != null) {
+                                if (result is SmartPasteResult.ImagePaste) {
+                                    if (!uiState.isExternalFile && !note.isReadOnly) {
+                                        onAddImagesFromUris(result.uris, bodyFieldValue.selection.max)
+                                    }
+                                } else if (result != null) {
                                     applySmartPasteResult(
                                         replaceStart = bodyFieldValue.selection.min,
                                         replaceEnd = bodyFieldValue.selection.max,
@@ -1292,6 +1311,18 @@ fun NoteEditorScreen(
                                 }
                             }
 
+                            val bodyContentReceiver = remember(uiState.isExternalFile, note.isReadOnly) {
+                                ReceiveContentListener { transferableContent ->
+                                    val uris = SmartPasteHelper.extractImageUris(context, transferableContent.clipEntry.clipData)
+                                    if (uris.isNotEmpty() && !uiState.isExternalFile && !note.isReadOnly) {
+                                        onAddImagesFromUris(uris, bodyFieldValue.selection.max)
+                                        transferableContent.consume { item -> item.uri != null && uris.contains(item.uri) }
+                                    } else {
+                                        transferableContent
+                                    }
+                                }
+                            }
+
                             BasicTextField(
                                 value = bodyFieldValue,
                                 onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
@@ -1302,6 +1333,23 @@ fun NoteEditorScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 320.dp)
+                                    .contentReceiver(bodyContentReceiver)
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type == KeyEventType.KeyDown &&
+                                            keyEvent.isCtrlPressed &&
+                                            keyEvent.key == Key.V &&
+                                            !uiState.isExternalFile &&
+                                            !note.isReadOnly
+                                        ) {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                            if (clipUris.isNotEmpty()) {
+                                                onAddImagesFromUris(clipUris, bodyFieldValue.selection.max)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+                                        false
+                                    }
                                     .onGloballyPositioned { bodyTopY = it.positionInParent().y }
                                     .testTag("editor_body_input"),
                                 decorationBox = { inner ->
@@ -1420,6 +1468,19 @@ fun NoteEditorScreen(
                                                 }
                                             }
 
+                                            val segContentReceiver = remember(seg.id, seg.startOffset, uiState.isExternalFile, note.isReadOnly) {
+                                                ReceiveContentListener { transferableContent ->
+                                                    val uris = SmartPasteHelper.extractImageUris(context, transferableContent.clipEntry.clipData)
+                                                    if (uris.isNotEmpty() && !uiState.isExternalFile && !note.isReadOnly) {
+                                                        val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
+                                                        onAddImagesFromUris(uris, offset)
+                                                        transferableContent.consume { item -> item.uri != null && uris.contains(item.uri) }
+                                                    } else {
+                                                        transferableContent
+                                                    }
+                                                }
+                                            }
+
                                             BasicTextField(
                                                 value = localField,
                                                 onValueChange = { updatedLocal ->
@@ -1457,6 +1518,24 @@ fun NoteEditorScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .defaultMinSize(minHeight = if (isLastSeg) 140.dp else 28.dp)
+                                                    .contentReceiver(segContentReceiver)
+                                                    .onPreviewKeyEvent { keyEvent ->
+                                                        if (keyEvent.type == KeyEventType.KeyDown &&
+                                                            keyEvent.isCtrlPressed &&
+                                                            keyEvent.key == Key.V &&
+                                                            !uiState.isExternalFile &&
+                                                            !note.isReadOnly
+                                                        ) {
+                                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                                            if (clipUris.isNotEmpty()) {
+                                                                val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
+                                                                onAddImagesFromUris(clipUris, offset)
+                                                                return@onPreviewKeyEvent true
+                                                            }
+                                                        }
+                                                        false
+                                                    }
                                                     .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
                                                     .onGloballyPositioned { segmentTopYs[seg.id] = it.positionInParent().y }
                                                     .testTag("editor_segment_${seg.id}")
@@ -1621,6 +1700,12 @@ fun NoteEditorScreen(
             }
 
             if (showImageSourceSheet) {
+                val cm = remember(showImageSourceSheet) {
+                    context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                }
+                val clipImageUris = remember(showImageSourceSheet) {
+                    SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                }
                 ImageSourcePickerSheet(
                     onPickGallery = {
                         galleryPickerLauncher.launch(
@@ -1628,6 +1713,13 @@ fun NoteEditorScreen(
                         )
                     },
                     onTakePhoto = { requestCameraWithPermission() },
+                    onPasteClipboard = if (clipImageUris.isNotEmpty()) {
+                        {
+                            val cursorOffset = pendingInsertCursorOffset ?: bodyFieldValue.selection.max
+                            pendingInsertCursorOffset = null
+                            onAddImagesFromUris(clipImageUris, cursorOffset)
+                        }
+                    } else null,
                     onDismiss = { showImageSourceSheet = false }
                 )
             }
