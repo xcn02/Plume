@@ -18,7 +18,7 @@ function taskMarkers(content: string): number[] {
   return result
 }
 
-export function previewMarkdown(content: string, imageUrls: Record<string, string> = {}, readOnly = false): string {
+export function previewMarkdown(content: string, imageUrls: Record<string, string> = {}, readOnly = false, widths: Record<string, number> = {}): string {
   const marker = `PLUMEIMAGE${crypto.randomUUID().replaceAll('-', '')}`
   const images: string[] = []
   const markedContent = content.replace(/^(!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\))$/gm,
@@ -33,7 +33,12 @@ export function previewMarkdown(content: string, imageUrls: Record<string, strin
     const index = paragraph.textContent.slice(marker.length).match(/^(\d+)END$/)?.[1]
     if (index === undefined) continue
     const filename = images[Number(index)]
-    paragraph.innerHTML = `<img class="inline-note-image" src="${escapeHtml(imageUrls[filename])}" alt="Image de la note">`
+    const picture = document.createElement('img')
+    picture.className = 'inline-note-image'
+    picture.src = imageUrls[filename]
+    picture.alt = 'Image'
+    picture.style.width = `${widths[filename] ?? 92}%`
+    paragraph.replaceChildren(picture)
   }
   if (!readOnly && !/<input\b/i.test(content)) {
     const inputs = template.content.querySelectorAll<HTMLInputElement>('input[type=checkbox]')

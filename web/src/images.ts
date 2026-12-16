@@ -61,3 +61,28 @@ export async function makeImage(file: File): Promise<NoteImage> {
 }
 
 export function imageMarker(filename: string) { return `![Image](${assetFolder}/${filename})` }
+
+export function imageSegments(content: string, filenames: ReadonlySet<string>) {
+  const segments: { offset: number; text: string; filename?: string }[] = []
+  let offset = 0
+  for (const match of content.matchAll(/^!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\)(?:\r?\n|$)/gm)) {
+    if (!filenames.has(match[1])) continue
+    segments.push({ offset, text: content.slice(offset, match.index) })
+    segments.push({ offset: match.index, text: match[0], filename: match[1] })
+    offset = match.index + match[0].length
+  }
+  segments.push({ offset, text: content.slice(offset) })
+  return segments
+}
+
+export function insertImageLines(text: string, offset: number, images: NoteImage[]) {
+  const markers = images.map(image => imageMarker(image.filename)).join('\n')
+  const before = text.slice(0, offset)
+  const after = text.slice(offset)
+  const block = `${before && !before.endsWith('\n') ? '\n' : ''}${markers}${after.startsWith('\n') ? '' : '\n'}`
+  return { text: before + block + after, caret: before.length + block.length + Number(after.startsWith('\n')) }
+}
+
+export function stripImageLines(content: string): string {
+  return content.replace(/^!\[[^\]\n]*\]\(\.?plume-assets\/[^)]+\)\r?\n?/gm, '')
+}

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "dompurify": "^3.3.0",
+    "fflate": "^0.8.4",
     "idb": "^8.0.0",
     "lucide-react": "^0.555.0",
     "marked": "^17.0.0",

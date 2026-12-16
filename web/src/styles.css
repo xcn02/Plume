@@ -183,3 +183,12 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .viewer-canvas.zoomed img { width: 200%; max-width: none; max-height: none; }
 .inline-note-image { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }
 .templates-dialog:not([open]), .image-viewer:not([open]) { display: none; }
+.markdown-parts { display: grid; gap: .45rem; margin-block: 1rem; }
+.markdown-segment { width: 100%; padding: 0; resize: vertical; font: inherit; font-family: JetBrains, monospace; font-size: calc(var(--text-size) - 2px); line-height: 1.65; border: 0; background: transparent; }
+.rich-editor { white-space: pre-wrap; }
+.plume-inline-media { position: relative; display: inline-block; max-width: 100%; vertical-align: middle; }
+.plume-inline-media > span { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.inline-media-button { display: block; width: fit-content; max-width: 100%; border: 0; background: transparent; padding: 0; }
+.folder-shortcut { display:flex; flex-wrap:wrap; gap:.55rem; margin-block: .4rem 1rem; }
+.plume-inline-media > img, .inline-media-button > img { width: 100%; }
+.image-width-control { display: flex; align-items: center; gap: .45rem; }

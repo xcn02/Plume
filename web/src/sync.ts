@@ -1,5 +1,5 @@
 import { imageMetadata, mergedImageMetadata, withoutBlob } from './images'
-import { androidColor, androidFormatting, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
+import { androidColor, androidFormatting, androidPlainText, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
 import { indexName, isNoteFile, type RemoteFile, type StorageProvider } from './providers'
 
 interface Snapshot {
@@ -54,7 +54,7 @@ function serialize(note: Note, name: string) {
     throw new Error('Ce TXT contient une note passée en mode Markdown. Exporte une copie .md ou repasse en mode Simple pour modifier ce fichier.')
   }
   const title = note.title.trim()
-  const body = markdown ? noteMarkdown(note) : note.content
+  const body = markdown ? noteMarkdown(note) : androidPlainText(note)
   if (!title) return body
   if (markdown && note.type === 'MARKDOWN' && body.trimStart().startsWith('# ')) return body
   return `${markdown ? '# ' : ''}${title}\n\n${body}`
@@ -143,7 +143,7 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
             webTextSize: note.paperSize, fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
               note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
             webVisualHtml: visual ? note.html ?? undefined : undefined,
-            formattingJson: androidFormatting(note), formattedMarkdownHash: visual ? digest : undefined,
+            formattingJson: androidFormatting(/\.txt$/i.test(name) ? { ...note, content: androidPlainText(note) } : note), formattedMarkdownHash: visual ? digest : undefined,
             formattedMarkdownPlainText: visual ? note.content : undefined }
           const existingNames = new Set(imageMetadata(previous?.attachmentsJson).map(image => image.filename))
           for (const image of note.images ?? []) {

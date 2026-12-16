@@ -300,3 +300,8 @@ export async function driveProvider(token: string, folderId: string): Promise<St
     },
   }
 }
+
+export function openComputerFolder() {
+  if (!folderPicker) throw new Error('L’accès au dossier est disponible dans Chrome et Edge compatibles.')
+  return folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' })
+}

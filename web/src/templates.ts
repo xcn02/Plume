@@ -1,6 +1,6 @@
 import type { Note } from './notes'
 
-export const templates: (Pick<Note, 'id' | 'title' | 'content' | 'color' | 'tags'> & { name: string })[] = [
+export const frenchTemplates: (Pick<Note, 'id' | 'title' | 'content' | 'color' | 'tags'> & { name: string })[] = [
   {
     "id": "builtin_meeting",
     "name": "Compte rendu de réunion",
@@ -79,6 +79,89 @@ export const templates: (Pick<Note, 'id' | 'title' | 'content' | 'color' | 'tags
     "color": "PAPER",
     "tags": [
       "semaine"
+    ]
+  }
+]
+
+export const englishTemplates: typeof frenchTemplates = [
+  {
+    "id": "builtin_meeting",
+    "name": "Meeting Notes",
+    "title": "Meeting — {{date}}",
+    "content": "## Details\n- Date: {{date}} at {{time}}\n- Attendees: \n\n## Agenda\n- \n\n## Decisions\n- \n\n## Action Items\n- [ ] ",
+    "color": "SKY",
+    "tags": [
+      "meeting"
+    ]
+  },
+  {
+    "id": "builtin_reading",
+    "name": "Reading Notes",
+    "title": "Book — ",
+    "content": "## Reference\n- Title: \n- Author: \n- Date: {{date}}\n\n## Key Ideas\n- \n\n## Highlights & Quotes\n> \n\n## Takeaways",
+    "color": "HONEY",
+    "tags": [
+      "reading"
+    ]
+  },
+  {
+    "id": "builtin_journal",
+    "name": "Daily Journal",
+    "title": "Journal — {{date}}",
+    "content": "## Focus ({{time}})\n- Today's intention: \n\n## Highlights\n- \n\n## Gratitude\n- ",
+    "color": "LAVENDER",
+    "tags": [
+      "journal"
+    ]
+  },
+  {
+    "id": "builtin_tasks",
+    "name": "Task Checklist",
+    "title": "Tasks — {{date}}",
+    "content": "- [ ] Top priority: \n- [ ] Second priority: \n- [ ] Backlog: ",
+    "color": "SAGE",
+    "tags": [
+      "tasks"
+    ]
+  },
+  {
+    "id": "builtin_brainstorm",
+    "name": "Brainstorming & Ideas",
+    "title": "Idea — ",
+    "content": "## Context / Problem\n\n\n## Ideas & Hypotheses\n- \n- \n\n## Next Concrete Step\n- [ ] Experiment: ",
+    "color": "TERRACOTTA",
+    "tags": [
+      "ideas"
+    ]
+  },
+  {
+    "id": "builtin_project",
+    "name": "Project Brief",
+    "title": "Project — ",
+    "content": "## Goal\n\n\n## Milestones\n- [ ] Kickoff ({{date}})\n- [ ] Build\n- [ ] Review\n\n## Resources & Links\n- \n\n## Risks & Watchouts\n- ",
+    "color": "SLATE",
+    "tags": [
+      "project"
+    ]
+  },
+  {
+    "id": "builtin_course",
+    "name": "Lecture Notes",
+    "title": "Class — {{date}}",
+    "content": "## Topic\n- Date: {{date}}\n- Subject: \n\n## Key Concepts\n- **Term**: Definition\n\n## Examples\n\n\n## Questions to Review\n- [ ] ",
+    "color": "ROSE",
+    "tags": [
+      "study"
+    ]
+  },
+  {
+    "id": "builtin_weekly",
+    "name": "Weekly Planner",
+    "title": "Week of {{date}}",
+    "content": "## Top 3 Priorities\n1. \n2. \n3. \n\n## Weekly Plan\n- [ ] Monday: \n- [ ] Tuesday: \n- [ ] Wednesday: \n- [ ] Thursday: \n- [ ] Friday: \n\n## Weekly Review",
+    "color": "PAPER",
+    "tags": [
+      "weekly"
     ]
   }
 ]

@@ -1,3 +1,4 @@
+import { local } from './locale'
 import { assetFolder, imageMetadata, maxImageBytes, type NoteImage } from './images'
 import DOMPurify from 'dompurify'
 import { openDB, type DBSchema } from 'idb'
@@ -93,6 +94,13 @@ DOMPurify.addHook('uponSanitizeAttribute', (_element, data) => {
   data.keepAttr = allowed.length > 0
 })
 
+DOMPurify.addHook('afterSanitizeAttributes', node => {
+  if (node.nodeName === 'A' && node.hasAttribute('href')) {
+    node.setAttribute('target', '_blank')
+    node.setAttribute('rel', 'noopener noreferrer')
+  }
+})
+
 export function sanitize(html: string): string {
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'style'], FORBID_ATTR: ['src', 'srcset', 'ping', 'poster', 'background'] })
 }
@@ -110,6 +118,10 @@ turndown.keep(node => ['SPAN', 'FONT', 'MARK', 'U'].includes(node.nodeName))
 turndown.addRule('checkbox', {
   filter: node => node.nodeName === 'INPUT' && node.getAttribute('type') === 'checkbox',
   replacement: (_content, node) => (node as HTMLInputElement).hasAttribute('checked') ? '[x] ' : '[ ] ',
+})
+turndown.addRule('plume-image', {
+  filter: node => node.nodeName === 'SPAN' && node.hasAttribute('data-plume-image'),
+  replacement: (_content, node) => `\n\n${node.textContent ?? ''}\n\n`,
 })
 turndown.addRule('strike', { filter: node => ['S', 'STRIKE', 'DEL'].includes(node.nodeName), replacement: content => `~~${content}~~` })
 export function htmlToText(html: string): string {
@@ -132,6 +144,25 @@ export type IndexedNote = {
 type Span = {
   start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean
   textColorHex?: string; highlightHex?: string; fontScale?: number
+}
+
+export function androidPlainText(note: Note): string {
+  if (note.type !== 'SIMPLE' || !note.html) return note.content
+  const template = document.createElement('template')
+  template.innerHTML = sanitize(note.html)
+  let cursor = 0
+  let text = ''
+  for (const link of template.content.querySelectorAll('a[href]')) {
+    const label = link.textContent ?? ''
+    const url = link.getAttribute('href') ?? ''
+    if (!label || !/^https?:\/\//i.test(url) || label === url) continue
+    const index = note.content.indexOf(label, cursor)
+    if (index < 0) continue
+    const end = index + label.length
+    text += `${note.content.slice(cursor, end)} (${url})`
+    cursor = end
+  }
+  return text + note.content.slice(cursor)
 }
 
 export function androidFormatting(note: Note): string {
@@ -195,7 +226,7 @@ export async function hash(text: string) {
   return Array.from(new Uint8Array(result), value => value.toString(16).padStart(2, '0')).join('')
 }
 
-export async function readFiles(files: File[], existing: Note[]) {
+export async function readFiles(files: File[], existing: Note[], suppliedAssets?: Map<string, Blob>) {
   const indexFile = files.find(file => file.name === '.plume-index.json')
   const index = new Map<string, IndexedNote>()
   if (indexFile) {
@@ -206,7 +237,7 @@ export async function readFiles(files: File[], existing: Note[]) {
       if (entry?.filename) index.set(entry.filename, entry)
     })
   }
-  const assets = new Map(files.filter(file =>
+  const assets = suppliedAssets ?? new Map(files.filter(file =>
     file.webkitRelativePath.split('/').at(-2) === assetFolder && file.size <= maxImageBytes
   ).map(file => [file.name, file]))
   const created: Note[] = []
@@ -221,7 +252,10 @@ export async function readFiles(files: File[], existing: Note[]) {
     const uuid = stem.match(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i)?.[0]
     const source = metadata?.id || uuid || file.name
     const known = [...existing, ...created].filter(note => note.id === source || note.source === source)
-    if (known.some(note => note.importedHash === signature)) continue
+    const indexedImages = imageMetadata(metadata?.attachmentsJson)
+    if (known.some(note => note.importedHash === signature && indexedImages.every(image =>
+      note.images?.some(saved => saved.filename === image.filename && (!assets.has(image.filename) || saved.blob))
+    ))) continue
     const markdownFile = /\.(md|markdown)$/i.test(file.name)
     const type = metadata?.type === 'SIMPLE' || !markdownFile ? 'SIMPLE' : 'MARKDOWN'
     const note = newNote(type)
@@ -239,12 +273,13 @@ export async function readFiles(files: File[], existing: Note[]) {
         content = htmlToText(html)
       }
     }
+    if (type === 'SIMPLE' && html === null) html = indexedHtml(content, metadata?.formattingJson)
     const collision = known.length || [...existing, ...created].some(item => item.id === (metadata?.id ?? uuid))
     if (collision) conflicts++
     created.push({ ...note, id: (!collision && (metadata?.id || uuid)) || note.id, source, importedHash: signature,
-      title: collision ? `${title} (version importée)` : title, content, html,
+      title: collision ? `${title} ${local('(version importée)', '(imported version)')}` : title, content, html,
       color: webColor(metadata?.color), readOnly: metadata?.isReadOnly === true,
-      images: imageMetadata(metadata?.attachmentsJson).map(image => ({ ...image, blob: assets.get(image.filename) })),
+      images: indexedImages.map(image => ({ ...image, blob: assets.get(image.filename) })),
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
       pinned: metadata?.isPinned === true, paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
         ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],

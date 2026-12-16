@@ -82,3 +82,15 @@ Dans une note Markdown, le bouton d’insertion ajoute une référence compatibl
 avec Android et l’aperçu affiche l’image du dossier Plume. L’export texte ou
 Markdown contient le texte et les références éventuelles. Le transfert des
 fichiers d’images par Google Drive reste à ajouter.
+
+Les images sont insérées au curseur dans les notes simples et Markdown. Le
+lecteur Markdown les affiche entre les blocs de texte pendant l’édition. Le
+réglage de largeur est sauvegardé avec la pièce jointe. Les images déjà placées
+peuvent être ouvertes directement dans le texte.
+
+Les paramètres proposent une sauvegarde et une restauration ZIP dans le format
+Plume Android (index, notes et images publiques). L’export d’une note propose
+Markdown, texte, HTML autonome, PDF via la boîte d’impression du navigateur et
+ZIP avec les images. Pour modifier directement un dossier de l’ordinateur,
+utilise le bouton d’accueil dans un navigateur compatible avec l’accès aux
+dossiers.
