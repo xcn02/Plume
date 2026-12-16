@@ -1,5 +1,5 @@
 export interface StickyNoteImage {
-  bytes: Uint8Array
+  bytes: Uint8Array<ArrayBuffer>
   mimeType: 'image/png' | 'image/jpeg'
 }
 

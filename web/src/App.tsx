@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import {
   ArrowLeft, ArrowUpDown, Check, CheckCircle2, Code, FileText, FolderOpen,
   Grid2X2, List, ListChecks, ListFilter, Lock, NotebookPen, PanelLeft, Pin,
-  Plus, RefreshCw, Search, Settings, X,
+  Plus, RefreshCw, Search, Settings, StickyNote, X,
 } from 'lucide-react'
 import { EditorView } from './EditorView'
 import { SettingsView, TrashView } from './SettingsView'
 import { TemplatesModal } from './TemplatesModal'
 import { VaultModal } from './VaultModal'
+import { StickyNotesModal } from './StickyNotesModal'
 import { importBackup } from './backup'
 import { assetFolder, stripImageLines } from './images'
 import { language, local, tr, type Language } from './locale'
@@ -53,6 +54,8 @@ export function App() {
   const [opened, setOpened] = useState<string | null>(null)
   const [openedChecklist, setOpenedChecklist] = useState(false)
   const [page, setPage] = useState<Page>('notes')
+  const [showStickyNotes, setShowStickyNotes] = useState(false)
+  const stickyDatabaseInput = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<'all' | NoteType>('all')
   const [colorFilter, setColorFilter] = useState<NoteColor | ''>('')
@@ -762,8 +765,8 @@ export function App() {
                 </div>
               )}
 
-              {!provider && (
-                <div className="folder-shortcut">
+              <div className="folder-shortcut">
+                {!provider && <>
                   <button
                     className="soft-button secondary"
                     disabled={!ready || importing || syncing}
@@ -779,8 +782,11 @@ export function App() {
                       {tr('Changer de dossier')}
                     </button>
                   )}
-                </div>
-              )}
+                </>}
+                <button type="button" className="chip" onClick={() => stickyDatabaseInput.current?.click()}>
+                  <StickyNote size={17} />{tr('Ouvrir Notes.db (Simple Sticky Notes)')}
+                </button>
+              </div>
 
               <div className="search">
                 <Search size={20} />
@@ -956,6 +962,7 @@ export function App() {
             vaultSearchCode={vaultSearchCode}
             syncLogs={syncLogs}
             canInstall={Boolean(install)}
+            onOpenStickyNotes={() => stickyDatabaseInput.current?.click()}
             importInput={importInput}
             folderInput={folderInput}
             backupInput={backupInput}
@@ -1009,6 +1016,9 @@ export function App() {
         )}
       </main>
     )}
+
+    <StickyNotesModal open={showStickyNotes} onOpen={() => setShowStickyNotes(true)}
+      onClose={() => setShowStickyNotes(false)} fileInput={stickyDatabaseInput} />
 
     {comparison && (
       <div className="comparison-backdrop">

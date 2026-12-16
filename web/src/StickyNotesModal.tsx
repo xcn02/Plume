@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Download, RefreshCw, StickyNote, X } from 'lucide-react'
 import { tr } from './locale'
 import {
-  STICKY_NOTES_MAX_DB_BYTES, StickyNotesWalError, parseStickyNotesDb,
+  STICKY_NOTES_MAX_DB_BYTES,
   type StickyNoteEntry, type StickyNoteImage,
 } from './stickyNotes'
 
 interface Props {
   open: boolean
+  fileInput: RefObject<HTMLInputElement | null>
+  onOpen: () => void
   onClose: () => void
 }
 
@@ -31,35 +33,66 @@ function StickyImageThumb({ image, onEnlarge }: { image: StickyNoteImage; onEnla
   )
 }
 
-export function StickyNotesModal({ open, onClose }: Props) {
-  const fileInput = useRef<HTMLInputElement>(null)
+export function StickyNotesModal({ open, onOpen, onClose, fileInput }: Props) {
+  const scan = useRef<{ worker: Worker; timer: number } | null>(null)
+  const operation = useRef(0)
   const [file, setFile] = useState<File | null>(null)
   const [loading, setLoading] = useState(false)
   const [notes, setNotes] = useState<StickyNoteEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<{ image: StickyNoteImage; url: string } | null>(null)
 
-  async function loadDatabase(target: File) {
-    setLoading(true)
+  function stopScan() {
+    operation.current++
+    if (!scan.current) return
+    window.clearTimeout(scan.current.timer)
+    scan.current.worker.terminate()
+    scan.current = null
+  }
+
+  function closeReader() {
+    stopScan()
+    setLoading(false)
+    setFile(null)
+    setNotes(null)
     setError(null)
-    try {
-      if (target.size > STICKY_NOTES_MAX_DB_BYTES) {
-        throw new Error('Too large')
-      }
-      const buffer = await target.arrayBuffer()
-      const parsed = parseStickyNotesDb(buffer)
-      setNotes(parsed)
-    } catch (reason) {
-      setNotes(null)
-      if (reason instanceof StickyNotesWalError) {
-        setError(tr('Cette base utilise un journal WAL. Choisis une sauvegarde SQLite autonome pour cet essai.'))
-      } else {
-        setError(tr('Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).'))
-      }
-    } finally {
+    setExpanded(null)
+    onClose()
+  }
+
+  async function loadDatabase(target: File) {
+    stopScan()
+    const request = operation.current
+    setLoading(true)
+    setNotes(null)
+    setError(null)
+    const failed = () => {
+      stopScan()
       setLoading(false)
+      setError(tr('Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).'))
+    }
+    try {
+      if (target.size > STICKY_NOTES_MAX_DB_BYTES) { failed(); return }
+      const bytes = await target.arrayBuffer()
+      if (operation.current !== request) return
+      const worker = new Worker(new URL('./stickyNotes.worker.ts', import.meta.url), { type: 'module' })
+      scan.current = { worker, timer: window.setTimeout(failed, 15_000) }
+      worker.onerror = failed
+      worker.onmessage = ({ data }: MessageEvent<{ notes?: StickyNoteEntry[]; wal?: boolean }>) => {
+        if (operation.current !== request) return
+        stopScan()
+        setLoading(false)
+        if (data.notes) setNotes(data.notes)
+        else if (data.wal) setError(tr('Cette base utilise un journal WAL. Choisis une sauvegarde SQLite autonome pour cet essai.'))
+        else failed()
+      }
+      worker.postMessage(bytes, [bytes])
+    } catch {
+      if (operation.current === request) failed()
     }
   }
+
+  useEffect(() => stopScan, [])
 
   useEffect(() => {
     return () => {
@@ -67,11 +100,29 @@ export function StickyNotesModal({ open, onClose }: Props) {
     }
   }, [expanded])
 
-  if (!open) return null
+  const picker = (
+    <input
+      ref={fileInput}
+      hidden
+      type="file"
+      accept=".db,.sqlite,.sqlite3,application/vnd.sqlite3"
+      onChange={event => {
+        const selected = event.currentTarget.files?.[0]
+        event.currentTarget.value = ''
+        if (!selected) return
+        onOpen()
+        setFile(selected)
+        void loadDatabase(selected)
+      }}
+    />
+  )
+
+  if (!open) return picker
 
   return (
     <>
-      <div className="comparison-backdrop" onClick={onClose}>
+      {picker}
+      <div className="comparison-backdrop" onClick={closeReader}>
         <section
           className="setting-card sticky-notes-modal"
           role="dialog"
@@ -87,24 +138,10 @@ export function StickyNotesModal({ open, onClose }: Props) {
                 <p className="subtle">{tr('Lecture seule')}{file ? ` · ${file.name}` : ''}</p>
               </div>
             </div>
-            <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={onClose}>
+            <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={closeReader}>
               <X size={18} />
             </button>
           </div>
-
-          <input
-            ref={fileInput}
-            hidden
-            type="file"
-            accept=".db,.sqlite,.sqlite3,*/*"
-            onChange={event => {
-              const selected = event.currentTarget.files?.[0] ?? null
-              event.currentTarget.value = ''
-              if (!selected) return
-              setFile(selected)
-              void loadDatabase(selected)
-            }}
-          />
 
           <div className="setting-actions">
             <button type="button" className="soft-button" disabled={loading} onClick={() => fileInput.current?.click()}>
@@ -117,13 +154,8 @@ export function StickyNotesModal({ open, onClose }: Props) {
             )}
           </div>
 
-          {!file && !loading && !error && (
-            <p className="subtle">
-              {tr('Sélectionne un fichier Notes.db exporté depuis Simple Sticky Notes pour le consulter en lecture seule.')}
-            </p>
-          )}
-          {loading && <p className="subtle">{tr('Chargement de la base…')}</p>}
-          {error && <p className="storage-error">{error}</p>}
+          {loading && <p className="subtle" role="status">{tr('Chargement de la base…')}</p>}
+          {error && <p className="storage-error" role="alert">{error}</p>}
           {!loading && !error && notes && notes.length === 0 && (
             <p className="subtle">{tr('Aucune note active.')}</p>
           )}
