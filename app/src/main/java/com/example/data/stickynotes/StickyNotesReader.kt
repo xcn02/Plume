@@ -3,6 +3,7 @@ package com.example.data.stickynotes
 import android.content.ContentResolver
 import android.database.sqlite.SQLiteCantOpenDatabaseException
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -13,13 +14,15 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
 
-internal data class StickyNote(val title: String, val text: String)
+internal data class StickyNote(val title: String, val text: String, val images: List<ByteArray>)
 
 internal class DirectStickyNotesAccessUnavailable(cause: Throwable) : IOException(cause)
 
 internal class StickyNotesWalMode : IOException()
 
 internal object StickyNotesReader {
+    private const val MAX_RTF_BYTES = 16L * 1024 * 1024
+    private const val MAX_IMAGE_BYTES_PER_OPEN = 32 * 1024 * 1024
     private const val MAX_CACHE_BYTES = 64L * 1024 * 1024
 
     fun readDirect(
@@ -95,9 +98,16 @@ internal object StickyNotesReader {
         // The default corruption handler may delete the source database.
         val flags = SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
         return SQLiteDatabase.openDatabase(path, null, flags) {}.use { database ->
+            val hasRichText = database.rawQuery("PRAGMA table_info(NOTES)", null, cancellation).use { columns ->
+                val name = columns.getColumnIndexOrThrow("name")
+                generateSequence { if (columns.moveToNext()) columns.getString(name) else null }
+                    .any { it.equals("DATA", ignoreCase = true) }
+            }
+            val richTextSize = if (hasRichText) "length(DATA)" else "0"
+            var remainingImageBytes = MAX_IMAGE_BYTES_PER_OPEN
             database.rawQuery(
                 """
-                SELECT TITLE, TEXT
+                SELECT TITLE, TEXT, rowid, $richTextSize
                 FROM NOTES
                 WHERE COALESCE(DELETED, 0) = 0
                 ORDER BY UPDATED DESC, ID DESC
@@ -108,10 +118,48 @@ internal object StickyNotesReader {
                 buildList {
                     while (cursor.moveToNext()) {
                         cancellation.throwIfCanceled()
-                        add(StickyNote(cursor.getString(0).orEmpty(), cursor.getString(1).orEmpty()))
+                        val size = cursor.getLong(3)
+                        val images = if (size in 1..MAX_RTF_BYTES && remainingImageBytes > 0) {
+                            readImages(database, cursor.getLong(2), cancellation)
+                                .takeWhile { image ->
+                                    remainingImageBytes -= image.size
+                                    remainingImageBytes >= 0
+                                }
+                                .toList()
+                        } else {
+                            emptyList()
+                        }
+                        add(StickyNote(cursor.getString(0).orEmpty(), cursor.getString(1).orEmpty(), images))
                     }
                 }
             }
         }
     }
+
+    private fun readImages(
+        database: SQLiteDatabase,
+        rowId: Long,
+        cancellation: CancellationSignal
+    ): Sequence<ByteArray> {
+        val richText = try {
+            // A large RTF blob can exceed the capacity of an Android CursorWindow.
+            database.compileStatement(
+                "SELECT DATA FROM NOTES WHERE rowid = ? AND length(DATA) <= ?"
+            ).use { statement ->
+                statement.bindLong(1, rowId)
+                statement.bindLong(2, MAX_RTF_BYTES)
+                statement.simpleQueryForBlobFileDescriptor()?.let { descriptor ->
+                    ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+                }
+            }
+        } catch (_: SQLiteException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
+        cancellation.throwIfCanceled()
+        return richText?.toString(Charsets.ISO_8859_1)?.let(::readStickyNotesRtfImages)
+            ?: emptySequence()
+    }
+
 }

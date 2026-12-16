@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,14 +29,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.media.decodeScaledBitmap
 import com.example.data.stickynotes.DirectStickyNotesAccessUnavailable
 import com.example.data.stickynotes.StickyNote
 import com.example.data.stickynotes.StickyNotesReader
@@ -42,6 +52,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 @Composable
@@ -69,6 +80,7 @@ internal fun StickyNotesPanel(french: Boolean) {
     }
 
     val uri = source ?: return
+    var expandedImage by remember(uri, attempt) { mutableStateOf<ByteArray?>(null) }
     LaunchedEffect(uri, attempt) {
         val copy = useTemporaryFile
         coroutineScope {
@@ -150,6 +162,17 @@ internal fun StickyNotesPanel(french: Boolean) {
                                             if (note.text.isNotBlank()) Text(note.text)
                                         }
                                     }
+                                    note.images.forEach { bytes ->
+                                        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) {
+                                            StickyNoteImage(
+                                                bytes = bytes,
+                                                maxDecodePx = 480,
+                                                description = label("Agrandir l’image", "Enlarge image"),
+                                                modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+                                                onClick = { expandedImage = bytes }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -158,4 +181,47 @@ internal fun StickyNotesPanel(french: Boolean) {
             }
         }
     }
+
+    expandedImage?.let { bytes ->
+        Dialog(
+            onDismissRequest = { expandedImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    TextButton(onClick = { expandedImage = null }) {
+                        Text(label("Fermer l’image", "Close image"))
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        StickyNoteImage(
+                            bytes = bytes,
+                            maxDecodePx = 1800,
+                            description = label("Image de la note", "Note image"),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickyNoteImage(
+    bytes: ByteArray,
+    maxDecodePx: Int,
+    description: String,
+    modifier: Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val bitmap by produceState<Bitmap?>(null, bytes, maxDecodePx) {
+        value = withContext(Dispatchers.IO) { decodeScaledBitmap(bytes, maxDecodePx) }
+    }
+    val image = bitmap ?: return
+    Image(
+        bitmap = image.asImageBitmap(),
+        contentDescription = description,
+        contentScale = ContentScale.Fit,
+        modifier = if (onClick == null) modifier else modifier.clickable(onClick = onClick)
+    )
 }

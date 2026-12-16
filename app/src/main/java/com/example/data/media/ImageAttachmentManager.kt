@@ -266,25 +266,6 @@ class ImageAttachmentManager(private val context: Context) {
         }
     }
 
-    private fun decodeScaledBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimensionPx)
-        }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    }
-
-    private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
-        var sample = 1
-        val largest = maxOf(width, height)
-        while ((largest / sample) > maxDim * 2) {
-            sample *= 2
-        }
-        return sample.coerceAtLeast(1)
-    }
-
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimensionPx: Int): Bitmap {
         val maxSide = maxOf(bitmap.width, bitmap.height)
         if (maxSide <= maxDimensionPx) return bitmap
@@ -331,4 +312,23 @@ class ImageAttachmentManager(private val context: Context) {
         const val DEFAULT_MAX_DIMENSION_PX = 1600
         const val DEFAULT_JPEG_QUALITY = 82
     }
+}
+
+internal fun decodeScaledBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimensionPx)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
+
+internal fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+    var sample = 1
+    val largest = maxOf(width, height)
+    while ((largest / sample) > maxDim * 2) {
+        sample *= 2
+    }
+    return sample.coerceAtLeast(1)
 }
