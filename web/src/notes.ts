@@ -28,6 +28,15 @@ function webColor(color?: string): NoteColor {
     (color && Object.hasOwn(colors, color) ? color : 'PAPER')) as NoteColor
 }
 
+export type FontStyle = 'SANS' | 'SERIF' | 'MONO'
+export interface NoteRevision {
+  id: string
+  title: string
+  content: string
+  html: string | null
+  createdAt: number
+}
+
 export interface Note {
   id: string
   title: string
@@ -45,6 +54,10 @@ export interface Note {
   readOnly?: boolean
   images?: NoteImage[]
   paperSize?: number
+  fontStyle?: FontStyle
+  vaulted?: boolean
+  encryptedPayload?: string
+  revisions?: NoteRevision[]
   connection?: NoteConnection
 }
 
@@ -71,11 +84,17 @@ const db = openDB<PlumeDb>('plume-web', 2, {
 })
 export const getDirectory = async () => (await db).get('settings', 'directory')
 export const rememberDirectory = async (id: string, handle: FileSystemDirectoryHandle) => (await db).put('settings', { id, handle }, 'directory')
+export const clearDirectory = async () => (await db).delete('settings', 'directory')
 export const loadNotes = async () => (await db).getAll('notes')
 export const saveNote = async (note: Note) => (await db).put('notes', note)
 export async function saveNotes(notes: Note[]) {
   const tx = (await db).transaction('notes', 'readwrite')
   await Promise.all([...notes.map(note => tx.store.put(note)), tx.done])
+}
+export async function removeNotes(ids: string[]) {
+  if (!ids.length) return
+  const tx = (await db).transaction('notes', 'readwrite')
+  await Promise.all([...ids.map(id => tx.store.delete(id)), tx.done])
 }
 
 export function newNote(type: NoteType): Note {
@@ -137,7 +156,7 @@ export type IndexedNote = {
   id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor | AndroidColor
   tagsCsv?: string; isPinned?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
   isReadOnly?: boolean; attachmentsJson?: string
-  webTextSize?: number; fontSizeOverride?: string; webVisualHtml?: string
+  webTextSize?: number; fontSizeOverride?: string; fontStyleOverride?: string; webVisualHtml?: string
   formattedMarkdownHash?: string; formattedMarkdownPlainText?: string; formattingJson?: string
 }
 
@@ -277,11 +296,13 @@ export async function readFiles(files: File[], existing: Note[], suppliedAssets?
     const collision = known.length || [...existing, ...created].some(item => item.id === (metadata?.id ?? uuid))
     if (collision) conflicts++
     created.push({ ...note, id: (!collision && (metadata?.id || uuid)) || note.id, source, importedHash: signature,
-      title: collision ? `${title} ${local('(version importée)', '(imported version)')}` : title, content, html,
+      title: collision ? `${title} ${local('(version importée)', '(imported version)', '(versión importada)')}` : title, content, html,
       color: webColor(metadata?.color), readOnly: metadata?.isReadOnly === true,
       images: indexedImages.map(image => ({ ...image, blob: assets.get(image.filename) })),
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
-      pinned: metadata?.isPinned === true, paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
+      pinned: metadata?.isPinned === true,
+      fontStyle: (['SANS', 'SERIF', 'MONO'] as const).find(s => s === metadata?.fontStyleOverride),
+      paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
         ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],
       createdAt: metadata?.createdAt || note.createdAt,
       updatedAt: metadata?.updatedAt || file.lastModified || note.updatedAt })

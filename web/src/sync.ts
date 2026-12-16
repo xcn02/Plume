@@ -12,7 +12,7 @@ interface Snapshot {
 }
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const fingerprint = (note: Note) => {
-  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize]
+  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize, note.fontStyle]
   if (note.images?.length || note.readOnly) fields.push(note.images?.map(withoutBlob) ?? [], note.readOnly === true)
   return hash(JSON.stringify(fields))
 }
@@ -24,7 +24,7 @@ async function snapshots(provider: StorageProvider) {
   if (names.size !== files.length) throw new Error('Noms de fichiers identiques dans le stockage. Aucun fichier n’a été modifié.')
   const index = files.find(file => file.name === indexName)
   const indexText = index ? await provider.read(index) : undefined
-  const root = indexText === undefined ? { version: 2, notes: [] } : JSON.parse(indexText)
+  const root = !indexText || !indexText.trim() ? { version: 2, notes: [] } : JSON.parse(indexText)
   if (!Array.isArray(root?.notes)) throw new Error('L’index Plume est illisible.')
   const entries = new Map<string, IndexedNote>()
   const unkeyed: unknown[] = []
@@ -87,10 +87,17 @@ export async function previewStorageConflict(provider: StorageProvider, note: No
   return { text: item.text, version: { noteId: note.id, contentHash: item.digest, entryHash: item.metadataHash, localHash: await fingerprint(note) } }
 }
 
-export async function syncStorage(provider: StorageProvider, notes: Note[], resolution?: ConflictChoice) {
+export type ConflictStrategy = 'ask' | 'remote' | 'local'
+
+export async function syncStorage(
+  provider: StorageProvider,
+  notes: Note[],
+  resolution?: ConflictChoice,
+  conflictStrategy: ConflictStrategy = 'ask',
+) {
   const { remote, index, indexText, root, entries, unkeyed } = await snapshots(provider)
   const claimed = new Set<string>()
-  const local = notes.filter(note => note.connection?.storage === provider.key)
+  const local = notes.filter(note => !note.vaulted && note.connection?.storage === provider.key)
   const updated: Note[] = []
   const pendingIndex: IndexedNote[] = []
   let sent = 0, received = 0, issues = 0
@@ -129,8 +136,11 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
         const name = item?.file.name ?? `${note.id}.${note.type === 'MARKDOWN' || note.html !== null ? 'md' : 'txt'}`
         const text = serialize(note, name)
         const digest = await hash(text)
-        if (remoteChanged && item && (digest !== item.digest ||
-            (established && item.metadataHash !== binding.entryHash))) {
+        const hasConflict = Boolean(remoteChanged && item && (digest !== item.digest ||
+          (established && item.metadataHash !== binding.entryHash)))
+        if (hasConflict && conflictStrategy === 'remote' && !resolution) {
+          localChanged = false
+        } else if (hasConflict && conflictStrategy === 'ask' && !resolution) {
           issue = 'Versions Web et distante différentes.'
         } else {
           const previous = item?.entry
@@ -140,7 +150,9 @@ export async function syncStorage(provider: StorageProvider, notes: Note[], reso
             createdAt: note.createdAt, updatedAt: note.updatedAt, isReadOnly: note.readOnly === true,
             attachmentsJson: note.images === undefined ? previous?.attachmentsJson :
               mergedImageMetadata(note.images, previous?.attachmentsJson),
-            webTextSize: note.paperSize, fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
+            webTextSize: note.paperSize,
+            fontStyleOverride: note.fontStyle ?? previous?.fontStyleOverride,
+            fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
               note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
             webVisualHtml: visual ? note.html ?? undefined : undefined,
             formattingJson: androidFormatting(/\.txt$/i.test(name) ? { ...note, content: androidPlainText(note) } : note), formattedMarkdownHash: visual ? digest : undefined,

@@ -1,19 +1,24 @@
-import { tr } from './locale'
+import { local, tr } from './locale'
 import { useEffect, useState } from 'react'
-import { Cloud, FolderOpen, RefreshCw } from 'lucide-react'
-import { getDirectory, rememberDirectory } from './notes'
-import { directoryProvider, driveFolderId, driveProvider, folderPicker, googleToken, kDriveShareUrl, listDriveFolders, loadGoogleIdentity, webDavProvider,
-  type Directory, type DriveFolder, type StorageProvider } from './providers'
+import { CheckCircle2, Cloud, ExternalLink, FolderOpen, RefreshCw, Trash2 } from 'lucide-react'
+import { clearDirectory, getDirectory, rememberDirectory } from './notes'
+import {
+  directoryProvider, driveFolderId, driveProvider, ensureDirectoryWriteAccess, folderPicker, googleToken,
+  isEmbeddedFrame, kDriveShareUrl, listDriveFolders, loadGoogleIdentity, openComputerFolder,
+  verifyDirectoryWritable, webDavProvider, type Directory, type DriveFolder, type StorageProvider,
+} from './providers'
 
 interface Props {
   connected: string
+  isFolderConnected: boolean
   busy: boolean
   onConnect: (provider: StorageProvider) => Promise<void>
   onSync: () => void
   onDisconnect: () => void
+  onStatus?: (message: string) => void
 }
 
-export function StorageSettings({ connected, busy, onConnect, onSync, onDisconnect }: Props) {
+export function StorageSettings({ connected, isFolderConnected, busy, onConnect, onSync, onDisconnect, onStatus }: Props) {
   const [mode, setMode] = useState<'folder' | 'dav' | 'drive'>(() => 'folder')
   const [address, setAddress] = useState('')
   const [user, setUser] = useState('')
@@ -23,10 +28,11 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
   const [googleLoading, setGoogleLoading] = useState(false)
   const [googleSession, setGoogleSession] = useState<{ token: string; folders: DriveFolder[] } | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [testingWrite, setTestingWrite] = useState(false)
   const [savedDirectory, setSavedDirectory] = useState<{ id: string; handle: FileSystemDirectoryHandle }>()
   useEffect(() => { getDirectory().then(setSavedDirectory).catch(() => undefined) }, [connected])
   const [error, setError] = useState('')
-  const disabled = busy || connecting
+  const disabled = busy || connecting || testingWrite
   const shareUrl = kDriveShareUrl(address)
 
   useEffect(() => {
@@ -67,6 +73,7 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
       }
     } finally { setConnecting(false) }
   }
+
   async function finishDriveFolder(token: string, id: string) {
     try {
       await onConnect(await driveProvider(token, id))
@@ -93,7 +100,7 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
       } else {
         const folders = (await listDriveFolders(token)).sort((a, b) =>
           Number(b.name.toLowerCase() === 'plume') - Number(a.name.toLowerCase() === 'plume') ||
-          a.name.localeCompare(b.name, 'fr'))
+          a.name.localeCompare(b.name))
         setGoogleSession({ token, folders })
       }
     })
@@ -105,23 +112,42 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
   }
 
   async function useDirectory(handle: Directory) {
+    await verifyDirectoryWritable(handle)
     const saved = await getDirectory()
-    const id = saved && await handle.isSameEntry(saved.handle) ? saved.id : crypto.randomUUID()
-    await onConnect(directoryProvider(handle, `folder:${id}`))
+    const id = saved && await handle.isSameEntry(saved.handle).catch(() => false) ? saved.id : crypto.randomUUID()
     await rememberDirectory(id, handle).catch(() => undefined)
+    setSavedDirectory({ id, handle })
+    await onConnect(directoryProvider(handle, `folder:${id}`))
+  }
+
+  async function testFolderWrite() {
+    if (!savedDirectory) return
+    setTestingWrite(true)
+    setError('')
+    try {
+      await verifyDirectoryWritable(savedDirectory.handle as Directory)
+      onStatus?.(tr("Accès en écriture vérifié sur ce dossier."))
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : tr("Impossible d’écrire dans ce dossier. Vérifie les droits d’accès ou choisis un autre dossier."))
+    } finally {
+      setTestingWrite(false)
+    }
   }
 
   return <section className="setting-card">
     <h2>{tr("Stockage synchronisé")}</h2>
     <p>{connected || tr("Ouvre le dossier des notes utilisées par Plume Android.")}</p>
     {connected ? <div className="setting-actions">
-      <button className="soft-button" disabled={disabled} onClick={onSync}><RefreshCw size={17} />{busy ? tr("Synchronisation…") : tr("Synchroniser")}</button>
-      <button className="chip" disabled={disabled} onClick={onDisconnect}>{tr("Déconnecter")}</button>
+      <button type="button" className="soft-button" disabled={disabled} onClick={onSync}><RefreshCw size={17} />{busy ? tr("Synchronisation…") : tr("Synchroniser")}</button>
+      {isFolderConnected && savedDirectory && <button type="button" className="chip" disabled={disabled} onClick={() => void testFolderWrite()}>
+        <CheckCircle2 size={16} />{tr("Tester l’écriture")}
+      </button>}
+      <button type="button" className="chip" disabled={disabled} onClick={onDisconnect}>{tr("Déconnecter")}</button>
     </div> : <>
       <div className="chips" aria-label={tr("Fournisseur")}>
-        <button className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => selectProvider('dav')}>kDrive / WebDAV</button>
-        <button className={`chip ${mode === 'drive' ? 'selected' : ''}`} aria-pressed={mode === 'drive'} disabled={disabled} onClick={() => selectProvider('drive')}>Google Drive</button>
-        <button className={`chip ${mode === 'folder' ? 'selected' : ''}`} aria-pressed={mode === 'folder'} disabled={disabled} onClick={() => selectProvider('folder')}>{tr("Dossier sur l’ordinateur")}</button>
+        <button type="button" className={`chip ${mode === 'folder' ? 'selected' : ''}`} aria-pressed={mode === 'folder'} disabled={disabled} onClick={() => selectProvider('folder')}>{tr("Dossier sur l’ordinateur")}</button>
+        <button type="button" className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => selectProvider('dav')}>kDrive / WebDAV</button>
+        <button type="button" className={`chip ${mode === 'drive' ? 'selected' : ''}`} aria-pressed={mode === 'drive'} disabled={disabled} onClick={() => selectProvider('drive')}>Google Drive</button>
       </div>
       {mode === 'dav' && <form className="storage-fields" onSubmit={event => {
         event.preventDefault()
@@ -154,30 +180,55 @@ export function StorageSettings({ connected, busy, onConnect, onSync, onDisconne
         {googleSession && googleSession.folders.length > 0 && <>
           <p>{tr("Ou choisis un dossier déjà accessible à Plume.")}</p>
           <div className="setting-actions">
-            {googleSession.folders.map(item => <button key={item.id} className="chip" disabled={disabled}
+            {googleSession.folders.map(item => <button type="button" key={item.id} className="chip" disabled={disabled}
               title={item.id} onClick={() => openDriveFolder(item.id)}><FolderOpen size={16} />{item.name}</button>)}
           </div>
         </>}
-        <button className="chip" disabled={disabled || googleLoading}
+        <button type="button" className="chip" disabled={disabled || googleLoading}
           onClick={googleReady ? () => authorizeGoogle() : () => void prepareGoogle()}>
           <Cloud size={17} />{googleLoading ? tr("Chargement de Google…") : !googleReady ? tr("Recharger la connexion Google") :
             googleSession ? tr("Changer de compte Google") : tr("Choisir dans Google Drive")}
         </button>
         <details>
           <summary>{tr("Que faire si Google affiche origin_mismatch ?")}</summary>
-          <p>{tr("Dans Google Cloud, ajoute")}<code>{window.location.origin}</code> {tr("aux origines JavaScript autorisées du client OAuth Web de Plume, puis relance la connexion.")}</p>
+          <p>{tr("Dans Google Cloud, ajoute")} <code>{window.location.origin}</code> {tr("aux origines JavaScript autorisées du client OAuth Web de Plume, puis relance la connexion.")}</p>
         </details>
       </div>}
-      {mode === 'folder' && <div className="setting-actions">
-        <button className="soft-button" disabled={disabled || !folderPicker} onClick={() => void connect(async () => {
-          if (folderPicker) await useDirectory(await folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' }))
-        })}><FolderOpen size={17} />{tr("Choisir le dossier Plume")}</button>
-        {savedDirectory && <button className="chip" disabled={disabled} onClick={() => void connect(async () => {
-          const handle = savedDirectory.handle as Directory
-          if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error(tr("Autorisation du dossier refusée."))
-          await onConnect(directoryProvider(handle, `folder:${savedDirectory.id}`))
-        })}>{tr("Rouvrir")}{savedDirectory.handle.name}</button>}
-        {!folderPicker && <p>{tr("L’accès en écriture au dossier est disponible dans Chrome et Edge compatibles.")}</p>}
+      {mode === 'folder' && <div className="storage-fields">
+        <div className="setting-actions">
+          <button type="button" className="soft-button" disabled={disabled || !folderPicker || isEmbeddedFrame} onClick={() => void connect(async () => {
+            await useDirectory(await openComputerFolder())
+          })}><FolderOpen size={17} />{tr("Choisir le dossier Plume")}</button>
+          {savedDirectory && !isEmbeddedFrame && <button type="button" className="chip" disabled={disabled} onClick={() => void connect(async () => {
+            const handle = savedDirectory.handle as Directory
+            try {
+              await ensureDirectoryWriteAccess(handle)
+              await verifyDirectoryWritable(handle)
+              await onConnect(directoryProvider(handle, `folder:${savedDirectory.id}`))
+            } catch (failure) {
+              if (failure instanceof DOMException && failure.name === 'NotFoundError') {
+                await clearDirectory().catch(() => undefined)
+                setSavedDirectory(undefined)
+                throw new Error(tr("Ce dossier n’existe plus ou a été déplacé. Sélectionne-le à nouveau."))
+              }
+              throw failure
+            }
+          })}>{tr("Rouvrir")} {savedDirectory.handle.name}</button>}
+          {savedDirectory && <button type="button" className="chip" disabled={disabled} aria-label={tr("Oublier le dossier")}
+            onClick={() => void clearDirectory().then(() => setSavedDirectory(undefined))}>
+            <Trash2 size={15} />{local("Oublier", "Forget", "Olvidar")}
+          </button>}
+        </div>
+        {isEmbeddedFrame ? <div className="setting-notice">
+          <p>{tr("L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.")}</p>
+          <a className="chip" href={window.location.href} target="_blank" rel="noopener noreferrer">
+            <ExternalLink size={15} />{tr("Ouvrir dans un nouvel onglet")}
+          </a>
+        </div> : !folderPicker ? (
+          <p>{tr("L’accès en écriture au dossier est disponible dans Chrome et Edge compatibles.")}</p>
+        ) : (
+          <p>{tr("Les modifications sont enregistrées automatiquement en lecture/écriture dans ce dossier (.md, .txt, images et index Android).")}</p>
+        )}
       </div>}
     </>}
     {error && <p className="storage-error" role="alert">{tr(error)}</p>}

@@ -1,0 +1,917 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import {
+  ArrowLeft, Bold, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
+  EllipsisVertical, Eraser, Eye, FileText, FolderOpen, Heading, Highlighter, History,
+  Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, ListChecks,
+  ListOrdered, Lock, Minus, NotebookPen, Palette, Pin, Plus, Quote, Redo2, Search,
+  Share2, Sparkles, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Unlock, X,
+} from 'lucide-react'
+import { ChecklistEditor } from './ChecklistEditor'
+import { NoteImages } from './NoteImages'
+import { WordImageBlock } from './WordImageBlock'
+import { exportNote, type ExportFormat } from './backup'
+import { changeMarkdownTask, previewMarkdown } from './checklist'
+import { imageSegments, insertImageLines, type NoteImage } from './images'
+import { hydrateRichImages, plainRichHtml, richImageMarker } from './inlineImages'
+import { language, local, tr } from './locale'
+import {
+  colors, escapeHtml, htmlToText, markdownHtml, noteMarkdown, sanitize,
+  type FontStyle, type Note, type NoteColor, type NoteRevision, type NoteType,
+} from './notes'
+import {
+  colorDisplayName, fontStackFor, lineHeightFor, noteStats, suggestAutoColor,
+  type EditorFontChoice, type LineSpacingChoice,
+} from './prefs'
+
+interface EditorProps {
+  note: Note
+  colorLabels: Partial<Record<NoteColor, string>>
+  editorFont: EditorFontChoice
+  lineSpacing: LineSpacingChoice
+  smartPaste: boolean
+  smartAutoColor: boolean
+  startInChecklist?: boolean
+  onBack: () => void
+  onChange: (changes: Partial<Note>) => void
+  onTrash: () => void
+  onDuplicate: () => void
+  onSaveAsTemplate: (note: Note) => void
+  onToggleVault: (note: Note) => void
+  onCopyToStorage?: () => void
+  onError: (message: string) => void
+}
+
+function IconButton({ label, children, onClick, active = false }: { label: string; children: React.ReactNode; onClick: () => void; active?: boolean }) {
+  return <button type="button" className={`icon-button ${active ? 'active' : ''}`} aria-label={label} title={label} onClick={onClick}>{children}</button>
+}
+
+function noteStyle(note: Note): CSSProperties {
+  const [, paper, dark, accent] = colors[note.color]
+  return { '--note-paper': paper, '--note-dark': dark, '--note-accent': accent } as CSSProperties
+}
+
+export function EditorView({
+  note,
+  colorLabels,
+  editorFont,
+  lineSpacing,
+  smartPaste,
+  smartAutoColor,
+  startInChecklist = false,
+  onBack,
+  onChange,
+  onTrash,
+  onDuplicate,
+  onSaveAsTemplate,
+  onToggleVault,
+  onCopyToStorage,
+  onError,
+}: EditorProps) {
+  const [imageUrls, setImageUrls] = useState<Record<string, string>>({})
+  useEffect(() => {
+    const urls = Object.fromEntries((note.images ?? []).flatMap(image =>
+      image.blob ? [[image.filename, URL.createObjectURL(image.blob)]] : []))
+    setImageUrls(urls)
+    return () => Object.values(urls).forEach(url => URL.revokeObjectURL(url))
+  }, [note.images])
+
+  const [preview, setPreview] = useState(false)
+  const [checklistMode, setChecklistMode] = useState(startInChecklist)
+  const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
+  const [showFind, setShowFind] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findIndex, setFindIndex] = useState(0)
+  const [showProperties, setShowProperties] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [dismissedAutoColor, setDismissedAutoColor] = useState(false)
+
+  const exportDialog = useRef<HTMLDialogElement>(null)
+  const imagePicker = useRef<HTMLInputElement>(null)
+  const [tagDraft, setTagDraft] = useState<string | null>(null)
+  const rich = useRef<HTMLDivElement>(null)
+  const markdown = useRef<HTMLTextAreaElement>(null)
+  const markdownParts = useRef(new Map<number, HTMLTextAreaElement>())
+  const pendingCaret = useRef<number | null>(null)
+  const imagePosition = useRef<{ rich: Range | null; offset: number } | undefined>(undefined)
+  const [openImage, setOpenImage] = useState<{ id: string }>()
+  const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  const [linkLabel, setLinkLabel] = useState('')
+  const selection = useRef<Range | null>(null)
+  const markdownSelection = useRef<[number, number] | null>(null)
+  const lastRevAt = useRef(0)
+
+  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize' | 'images'>
+  const revision = (item: Note): Revision => ({
+    title: item.title, content: item.content, html: item.html, type: item.type, paperSize: item.paperSize, images: item.images,
+  })
+  const currentRevision = useRef(revision(note))
+  const history = useRef<{ undo: Revision[]; redo: Revision[] }>({ undo: [], redo: [] })
+
+  function maybeAppendVersion(prev: Revision, existingRevs: NoteRevision[] | undefined): NoteRevision[] | undefined {
+    const now = Date.now()
+    if (now - lastRevAt.current < 45_000 && Math.abs(prev.content.length - note.content.length) < 40) return undefined
+    lastRevAt.current = now
+    const entry: NoteRevision = {
+      id: crypto.randomUUID(),
+      title: prev.title,
+      content: prev.content,
+      html: prev.html,
+      createdAt: now,
+    }
+    return [entry, ...(existingRevs ?? [])].slice(0, 20)
+  }
+
+  function update(changes: Partial<Revision>) {
+    const next = { ...currentRevision.current, ...changes }
+    if (Object.entries(next).every(([key, value]) => Object.is(value, currentRevision.current[key as keyof Revision]))) return
+    const saved = history.current
+    const prev = currentRevision.current
+    saved.undo.push(prev)
+    if (saved.undo.length > 50) saved.undo.shift()
+    saved.redo = []
+    currentRevision.current = next
+    const nextRevs = maybeAppendVersion(prev, note.revisions)
+    onChange(nextRevs ? { ...changes, revisions: nextRevs } : changes)
+  }
+
+  function restore(direction: 'undo' | 'redo') {
+    const saved = history.current
+    const next = saved[direction].pop()
+    if (!next) return
+    saved[direction === 'undo' ? 'redo' : 'undo'].push(currentRevision.current)
+    currentRevision.current = next
+    onChange(next)
+    if (next.type === 'SIMPLE' && rich.current) {
+      rich.current.innerHTML = next.html ?? escapeHtml(next.content)
+      hydrateRichImages(rich.current, imageUrls, widths)
+    }
+  }
+
+  const viewing = preview || note.readOnly
+  const widths = Object.fromEntries((note.images ?? []).map(image => [
+    image.filename,
+    Math.max(25, Math.min(100, Number(image.displayWidthPercent) || 92)),
+  ]))
+  const editing = note.type === 'SIMPLE' && !viewing && !checklistMode
+
+  useEffect(() => {
+    if (editing && rich.current) rich.current.innerHTML = note.html ?? escapeHtml(note.content)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing])
+
+  useEffect(() => {
+    if (rich.current) hydrateRichImages(rich.current, imageUrls, widths)
+  }, [editing, imageUrls, note.images])
+
+  const richPreviewRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (richPreviewRef.current) hydrateRichImages(richPreviewRef.current, imageUrls, widths)
+  }, [viewing, imageUrls, note.images, note.html, note.content])
+
+  const segments = imageSegments(note.content, new Set((note.images ?? []).map(image => image.filename)))
+  const placedFiles = new Set(segments.flatMap(segment => segment.filename ? [segment.filename] : []))
+
+  useEffect(() => {
+    if (pendingCaret.current === null) return
+    const target = [...segments].reverse().find(segment => !segment.filename && segment.offset <= pendingCaret.current!)
+    const field = target && markdownParts.current.get(target.offset)
+    if (!field || !target) return
+    const localPos = pendingCaret.current - target.offset
+    field.focus()
+    field.setSelectionRange(localPos, localPos)
+    pendingCaret.current = null
+  })
+
+  function markdownRange(): [number, number] {
+    const field = markdown.current
+    const offset = Number(field?.dataset.offset ?? 0)
+    return field ? [offset + field.selectionStart, offset + field.selectionEnd] : [note.content.length, note.content.length]
+  }
+
+  function captureImagePosition() {
+    const selected = window.getSelection()
+    const range = selected?.rangeCount ? selected.getRangeAt(0) : null
+    imagePosition.current = {
+      rich: range && rich.current?.contains(range.commonAncestorContainer) ? range.cloneRange() : null,
+      offset: markdownRange()[0],
+    }
+  }
+
+  function placeImages(added: NoteImage[], images: NoteImage[]) {
+    const position = imagePosition.current
+    imagePosition.current = undefined
+    if (!editing) {
+      const result = insertImageLines(currentRevision.current.content, position?.offset ?? markdownRange()[0], added)
+      pendingCaret.current = result.caret
+      update({ images, content: result.text })
+      return
+    }
+    const surface = rich.current
+    if (!surface) return
+    const range = position?.rich ?? document.createRange()
+    if (!position?.rich || !surface.contains(range.commonAncestorContainer)) {
+      range.selectNodeContents(surface)
+      range.collapse(false)
+    }
+    range.collapse(true)
+    const fragment = document.createDocumentFragment()
+    fragment.append(document.createElement('br'))
+    for (const image of added) fragment.append(richImageMarker(image.filename), document.createElement('br'))
+    const last = fragment.lastChild!
+    range.insertNode(fragment)
+    range.setStartAfter(last)
+    range.collapse(true)
+    surface.focus()
+    const sel = window.getSelection()
+    sel?.removeAllRanges()
+    sel?.addRange(range)
+    recordRichText(images)
+  }
+
+  function recordRichText(images?: NoteImage[]) {
+    const surface = rich.current
+    if (!surface) return
+    const html = sanitize(plainRichHtml(surface))
+    const hasFormatting = /<(?!\/?(?:div|br)(?:\s|>|\/))[a-z]/i.test(html)
+    update({ content: surface.innerText, html: hasFormatting ? html : null, ...(images ? { images } : {}) })
+  }
+
+  function insertMarkdown(transform: (text: string) => string, selected?: [number, number] | null) {
+    const [start, end] = selected ?? markdownRange()
+    const next = transform(note.content.slice(start, end))
+    pendingCaret.current = start + next.length
+    update({ content: note.content.slice(0, start) + next + note.content.slice(end) })
+  }
+
+  function formatLines(transform: (line: string, index: number) => string) {
+    const [from, to] = markdownRange()
+    const start = from === 0 ? 0 : note.content.lastIndexOf('\n', from - 1) + 1
+    const lineEnd = note.content.indexOf('\n', Math.max(start, to - Number(from < to)))
+    const end = lineEnd < 0 ? note.content.length : lineEnd
+    insertMarkdown(value => value.split('\n').map(transform).join('\n'), [start, end])
+  }
+
+  function format(command: string, value?: string) {
+    rich.current?.focus()
+    document.execCommand(command, false, value)
+    recordRichText()
+  }
+
+  function openLink() {
+    const current = window.getSelection()
+    const candidate = current?.rangeCount ? current.getRangeAt(0) : null
+    selection.current = candidate && rich.current?.contains(candidate.commonAncestorContainer) ? candidate.cloneRange() : null
+    markdownSelection.current = markdownRange()
+    setLinkLabel(editing ? selection.current?.toString() ?? '' : note.content.slice(...markdownSelection.current))
+    setLinkDraft('')
+  }
+
+  function insertLink() {
+    let url: URL
+    try { url = new URL(linkDraft ?? '') } catch { return }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return
+    const label = linkLabel.trim() || url.href
+    if (editing) {
+      const surface = rich.current
+      surface?.focus()
+      const current = window.getSelection()
+      if (selection.current && surface?.contains(selection.current.commonAncestorContainer)) {
+        current?.removeAllRanges()
+        current?.addRange(selection.current)
+      } else if (surface && current) {
+        const range = document.createRange()
+        range.selectNodeContents(surface)
+        range.collapse(false)
+        current.removeAllRanges()
+        current.addRange(range)
+      }
+      format('insertHTML', `<a href="${escapeHtml(url.href)}">${escapeHtml(label)}</a>`)
+    } else {
+      insertMarkdown(() => `[${label.replace(/[\\[\]]/g, '\\$&')}](<${url.href}>)`, markdownSelection.current)
+    }
+    setLinkDraft(null)
+  }
+
+  function openInlineImage(target: EventTarget | null) {
+    if (!(target instanceof HTMLImageElement)) return false
+    const filename = Object.keys(imageUrls).find(name => imageUrls[name] === target.src)
+    const image = note.images?.find(item => item.filename === filename)
+    if (!image) return false
+    setOpenImage({ id: image.id })
+    return true
+  }
+
+  function setType(type: NoteType) {
+    if (type === note.type) return
+    setPreview(false)
+    if (type === 'MARKDOWN') update({ type, content: noteMarkdown(note), html: null })
+    else {
+      const html = markdownHtml(note.content.replace(/^!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\)$/gm,
+        (marker, name: string) => note.images?.some(image => image.filename === name) ? richImageMarker(name).outerHTML : marker))
+      update({ type, content: htmlToText(html), html })
+    }
+  }
+
+  function deleteImage(image: NoteImage) {
+    const images = note.images?.filter(item => item.filename !== image.filename)
+    if (note.type === 'SIMPLE' && rich.current) {
+      for (const marker of rich.current.querySelectorAll<HTMLElement>('[data-plume-image]')) {
+        if (marker.dataset.plumeImage === image.filename) marker.remove()
+      }
+      recordRichText(images)
+      return
+    }
+    const content = note.content.split('\n').filter(line => {
+      const target = line.trim().match(/^!\[[^\]]*\]\(\.?plume-assets\/([^\s)]+)\)$/)?.[1]
+      return target !== image.filename
+    }).join('\n')
+    update({ images, content })
+  }
+
+  function resizeImage(image: NoteImage, width: number) {
+    update({
+      images: (currentRevision.current.images ?? []).map(item =>
+        item.filename === image.filename ? { ...item, displayWidthPercent: width } : item,
+      ),
+    })
+  }
+
+  function shiftImageDown(offset: number) {
+    const before = note.content.slice(0, offset)
+    const after = note.content.slice(offset)
+    update({ content: `${before}\n${after}` })
+  }
+
+  function addTag() {
+    const t = tagDraft?.trim().replace(/^#/, '').trim()
+    if (t && !note.tags.includes(t)) onChange({ tags: [...note.tags, t] })
+    setTagDraft(null)
+  }
+
+  const findMatches: number[] = []
+  if (showFind && findQuery.trim()) {
+    const q = findQuery.toLowerCase()
+    const haystack = note.content.toLowerCase()
+    let pos = 0
+    while ((pos = haystack.indexOf(q, pos)) !== -1) {
+      findMatches.push(pos)
+      pos += Math.max(1, q.length)
+    }
+  }
+
+  function jumpToFind(nextIdx: number) {
+    if (!findMatches.length) return
+    const wrapped = (nextIdx + findMatches.length) % findMatches.length
+    setFindIndex(wrapped)
+    const offset = findMatches[wrapped]
+    if (note.type === 'MARKDOWN' && !viewing && !checklistMode) {
+      const target = [...segments].reverse().find(segment => !segment.filename && segment.offset <= offset)
+      const field = target && markdownParts.current.get(target.offset)
+      if (field && target) {
+        const localStart = offset - target.offset
+        field.focus()
+        field.setSelectionRange(localStart, localStart + findQuery.length)
+      }
+    }
+  }
+
+  async function shareNote() {
+    const text = `${note.title ? `${note.title}\n\n` : ''}${noteMarkdown(note)}`
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: note.title || tr('Sans titre'), text })
+        return
+      } catch {
+        // Fallback to export dialog if cancelled or unsupported
+      }
+    }
+    exportDialog.current?.showModal()
+  }
+
+  const effectiveFontStyle = note.fontStyle ?? (editorFont === 'DEFAULT' ? undefined : editorFont)
+  const sheetStyle = {
+    '--text-size': `${note.paperSize ?? 16}px`,
+    '--editor-font': fontStackFor(effectiveFontStyle),
+    '--editor-line': String(lineHeightFor(lineSpacing)),
+  } as CSSProperties
+
+  const suggestedColor = smartAutoColor && !dismissedAutoColor ? suggestAutoColor(note) : null
+  const stats = noteStats(note)
+  const formattedDate = new Intl.DateTimeFormat(language(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).format(note.updatedAt)
+
+  return (
+    <main
+      className="editor"
+      style={noteStyle(note)}
+      onKeyDown={event => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+          event.preventDefault()
+          setShowFind(true)
+          return
+        }
+        if (note.readOnly || !(event.metaKey || event.ctrlKey) || (event.key.toLowerCase() !== 'z' && event.key.toLowerCase() !== 'y')) return
+        if (!(event.target instanceof HTMLTextAreaElement) && event.target !== rich.current && !(event.target instanceof HTMLInputElement && event.target.className === 'note-title')) return
+        event.preventDefault()
+        restore(event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo')
+      }}
+    >
+      <header className="topbar editor-bar">
+        <IconButton label={tr('Retour aux notes')} onClick={onBack}><ArrowLeft /></IconButton>
+        <div className="type-toggle" aria-label={tr('Type de note')}>
+          <button
+            className={`chip ${note.type === 'SIMPLE' ? 'selected' : ''}`}
+            disabled={note.readOnly}
+            onClick={() => setType('SIMPLE')}
+            aria-pressed={note.type === 'SIMPLE'}
+          >
+            Simple
+          </button>
+          <button
+            className={`chip ${note.type === 'MARKDOWN' ? 'selected' : ''}`}
+            disabled={note.readOnly}
+            onClick={() => setType('MARKDOWN')}
+            aria-pressed={note.type === 'MARKDOWN'}
+          >
+            MD
+          </button>
+        </div>
+        <div className="toolbar">
+          <IconButton
+            label={checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}
+            active={checklistMode}
+            onClick={() => { setChecklistMode(!checklistMode); setPreview(false) }}
+          >
+            <ListChecks />
+          </IconButton>
+          {!note.readOnly && !checklistMode && (
+            <IconButton label={preview ? tr('Modifier') : tr('Aperçu')} active={preview} onClick={() => setPreview(!preview)}>
+              {preview ? <NotebookPen /> : <Eye />}
+            </IconButton>
+          )}
+          <div className="menu-anchor">
+            <IconButton label={tr('Couleur de la note')} active={panel === 'colors'} onClick={() => setPanel(panel === 'colors' ? null : 'colors')}>
+              <Palette />
+            </IconButton>
+            {panel === 'colors' && (
+              <div className="dropdown swatches" aria-label={tr('Couleurs')}>
+                {(Object.keys(colors) as NoteColor[]).map(color => (
+                  <button
+                    key={color}
+                    aria-label={colorDisplayName(color, colorLabels)}
+                    title={colorDisplayName(color, colorLabels)}
+                    onClick={() => { onChange({ color }); setPanel(null) }}
+                    style={{ background: colors[color][1], color: colors[color][3] }}
+                  >
+                    {color === note.color && <Check size={19} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="menu-anchor">
+            <IconButton label={tr('Options de la note')} active={panel === 'menu'} onClick={() => setPanel(panel === 'menu' ? null : 'menu')}>
+              <EllipsisVertical />
+            </IconButton>
+            {panel === 'menu' && (
+              <div className="dropdown">
+                <button onClick={() => { setShowFind(true); setPanel(null) }}><Search size={17} />{tr('Rechercher dans la note')}</button>
+                {!viewing && <button onClick={() => { setPanel(null); captureImagePosition(); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
+                <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>
+                <button onClick={() => { setShowHistory(true); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
+                <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>
+                <button onClick={() => { onToggleVault(note); setPanel(null) }}>
+                  {note.vaulted ? <Unlock size={17} /> : <Lock size={17} />}
+                  {note.vaulted ? tr('Sortir du coffre') : tr('Masquer dans le coffre')}
+                </button>
+                <button onClick={() => { onSaveAsTemplate(note); setPanel(null) }}><Sparkles size={17} />{tr('Enregistrer comme modèle')}</button>
+                <button onClick={() => { onDuplicate(); setPanel(null) }}><Copy size={17} />{tr('Dupliquer la note')}</button>
+                <button onClick={() => { void shareNote(); setPanel(null) }}><Share2 size={17} />{tr('Partager')}</button>
+                <button onClick={() => { exportDialog.current?.showModal(); setPanel(null) }}><Download size={18} />{tr('Exporter')}</button>
+                {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setPanel(null) }}><FolderOpen size={18} />{tr('Copier vers le dossier synchronisé')}</button>}
+                <button className="danger" onClick={() => { setPanel(null); onTrash() }}><Trash2 size={18} />{tr('Supprimer la note')}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {showFind && (
+        <div className="find-bar">
+          <Search size={16} />
+          <input
+            autoFocus
+            type="search"
+            placeholder={tr('Rechercher dans la note')}
+            value={findQuery}
+            onChange={event => { setFindQuery(event.target.value); setFindIndex(0) }}
+            onKeyDown={event => { if (event.key === 'Enter') jumpToFind(findIndex + 1) }}
+          />
+          <span className="find-count">{findMatches.length ? `${findIndex + 1}/${findMatches.length}` : '0/0'}</span>
+          <button type="button" className="icon-button" aria-label="Previous" onClick={() => jumpToFind(findIndex - 1)}><ChevronUp size={16} /></button>
+          <button type="button" className="icon-button" aria-label="Next" onClick={() => jumpToFind(findIndex + 1)}><ChevronDown size={16} /></button>
+          <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => setShowFind(false)}><X size={16} /></button>
+        </div>
+      )}
+
+      <div className="editor-sheet" style={sheetStyle}>
+        <input
+          className="note-title"
+          aria-label={tr('Titre')}
+          placeholder={tr('Titre')}
+          value={note.title}
+          readOnly={note.readOnly}
+          onChange={event => update({ title: event.target.value })}
+        />
+
+        <div className="chips editor-tags">
+          {note.tags.map(t => (
+            <button
+              key={t}
+              className="chip"
+              aria-label={`${local('Retirer le tag', 'Remove tag', 'Quitar etiqueta')} ${t}`}
+              disabled={note.readOnly}
+              onClick={() => onChange({ tags: note.tags.filter(value => value !== t) })}
+            >
+              #{t}<X size={13} />
+            </button>
+          ))}
+          {!note.readOnly && (tagDraft === null ? (
+            <button className="chip" onClick={() => setTagDraft('')}><Plus size={14} />Tag</button>
+          ) : (
+            <form onSubmit={event => { event.preventDefault(); addTag() }}>
+              <input autoFocus aria-label={tr('Nouveau tag')} value={tagDraft} onChange={event => setTagDraft(event.target.value)} onBlur={addTag} />
+            </form>
+          ))}
+          {suggestedColor && (
+            <button
+              type="button"
+              className="chip suggested-color-chip"
+              style={{ background: colors[suggestedColor][1], color: colors[suggestedColor][3] }}
+              onClick={() => { onChange({ color: suggestedColor }); setDismissedAutoColor(true) }}
+            >
+              <Sparkles size={13} />{tr('Appliquer la couleur conseillée')} ({colorDisplayName(suggestedColor, colorLabels)})
+            </button>
+          )}
+        </div>
+
+        {checklistMode ? (
+          <ChecklistEditor
+            content={note.content}
+            type={note.type}
+            readOnly={note.readOnly}
+            onChange={nextContent => update({ content: nextContent, html: note.type === 'SIMPLE' ? null : note.html })}
+          />
+        ) : viewing ? (
+          <div
+            ref={note.type === 'SIMPLE' ? richPreviewRef : undefined}
+            className="note-body markdown-preview"
+            aria-label={tr('Aperçu de la note')}
+            onClick={event => {
+              if (openInlineImage(event.target)) return
+              if (note.readOnly || note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
+              update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
+            }}
+            dangerouslySetInnerHTML={{
+              __html: note.type === 'MARKDOWN'
+                ? previewMarkdown(note.content, imageUrls, note.readOnly, widths)
+                : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
+            }}
+          />
+        ) : note.type === 'MARKDOWN' ? (
+          <div className={segments.length > 1 ? 'markdown-parts' : undefined}>
+            {segments.map((segment, index) => {
+              if (segment.filename) {
+                const image = note.images?.find(item => item.filename === segment.filename)
+                return (
+                  <WordImageBlock
+                    key={`${segment.filename}_${segment.offset}`}
+                    image={image}
+                    url={imageUrls[segment.filename]}
+                    widthPercent={widths[segment.filename] ?? 92}
+                    readOnly={note.readOnly}
+                    onResize={width => image && resizeImage(image, width)}
+                    onShiftDown={() => shiftImageDown(segment.offset)}
+                    onOpenViewer={() => image && setOpenImage({ id: image.id })}
+                    onDelete={() => image && deleteImage(image)}
+                  />
+                )
+              }
+              return (
+                <textarea
+                  key={index}
+                  ref={element => {
+                    if (element) markdownParts.current.set(segment.offset, element)
+                    else markdownParts.current.delete(segment.offset)
+                  }}
+                  data-offset={segment.offset}
+                  rows={Math.max(1, segment.text.split('\n').length)}
+                  onFocus={event => { markdown.current = event.currentTarget }}
+                  className={segments.length === 1 ? 'note-body markdown-editor' : 'markdown-segment'}
+                  aria-label={index === 0 ? tr('Contenu Markdown') : tr('Suite du contenu Markdown')}
+                  placeholder={tr('Écrivez votre note…')}
+                  value={segment.text}
+                  onChange={event => update({
+                    content: note.content.slice(0, segment.offset) +
+                      event.target.value +
+                      (segments[index + 1]?.filename && event.target.value && !event.target.value.endsWith('\n') ? '\n' : '') +
+                      note.content.slice(segment.offset + segment.text.length),
+                  })}
+                />
+              )
+            })}
+          </div>
+        ) : (
+          <div
+            ref={rich}
+            className="note-body rich-editor"
+            role="textbox"
+            aria-label={tr('Contenu de la note')}
+            aria-multiline="true"
+            contentEditable
+            suppressContentEditableWarning
+            data-placeholder={tr('Écrivez votre note…')}
+            onClick={event => {
+              if (openInlineImage(event.target)) return
+              if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return
+              event.target.toggleAttribute('checked', event.target.checked)
+              recordRichText()
+            }}
+            onInput={() => recordRichText()}
+            onPaste={event => {
+              if (!smartPaste) {
+                event.preventDefault()
+                document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+                recordRichText()
+                return
+              }
+              const html = event.clipboardData.getData('text/html')
+              if (html) {
+                event.preventDefault()
+                document.execCommand('insertHTML', false, sanitize(html))
+              } else {
+                event.preventDefault()
+                document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+              }
+              recordRichText()
+            }}
+          />
+        )}
+
+        {(!note.readOnly || !!note.images?.length) && (
+          <NoteImages
+            images={note.images ?? []}
+            onError={onError}
+            pickerRef={imagePicker}
+            inlineFiles={placedFiles}
+            onBeforePick={captureImagePosition}
+            openRequest={openImage}
+            onResize={viewing ? undefined : resizeImage}
+            onAdd={viewing ? undefined : added => placeImages(added, [...(currentRevision.current.images ?? []), ...added])}
+            onDelete={viewing ? undefined : deleteImage}
+            onInsert={viewing ? undefined : image => {
+              captureImagePosition()
+              placeImages([image], currentRevision.current.images ?? [])
+            }}
+          />
+        )}
+
+        <footer className="editor-stats-footer">
+          {formattedDate} · {stats.words} {tr('Mots').toLowerCase()} · {stats.chars} {tr('Caractères').toLowerCase()}
+        </footer>
+      </div>
+
+      {!viewing && !checklistMode && (
+        <div className="format-toolbar" aria-label={tr('Mise en forme')}>
+          <button aria-label={tr('Annuler la modification')} title={tr('Annuler')} disabled={!history.current.undo.length} onClick={() => restore('undo')}><Undo2 size={19} /></button>
+          <button aria-label={tr('Rétablir la modification')} title={tr('Rétablir')} disabled={!history.current.redo.length} onClick={() => restore('redo')}><Redo2 size={19} /></button>
+          {([
+            [tr('Gras'), 'bold', Bold, '**', '**'],
+            [tr('Italique'), 'italic', Italic, '*', '*'],
+            [tr('Souligné'), 'underline', Underline, '<u>', '</u>'],
+            [tr('Barré'), 'strikeThrough', Strikethrough, '~~', '~~'],
+            [tr('Titre de section'), 'formatBlock', Heading, '## ', ''],
+            [tr('Liste à puces'), 'insertUnorderedList', ListChecks, '- ', ''],
+            [tr('Liste numérotée'), 'insertOrderedList', ListOrdered, '1. ', ''],
+            [tr('Citation'), 'formatBlock', Quote, '> ', ''],
+          ] as const).map(([label, command, Icon, pre, post]) => (
+            <button
+              key={label}
+              aria-label={label}
+              title={label}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => editing
+                ? format(command, command === 'formatBlock' ? (pre === '## ' ? 'h2' : 'blockquote') : undefined)
+                : post ? insertMarkdown(value => pre + (value || 'texte') + post) : formatLines((line, index) => (pre === '1. ' ? `${index + 1}. ` : pre) + line)}
+            >
+              <Icon size={19} />
+            </button>
+          ))}
+          <label className="format-size">
+            <Type size={18} />
+            <select aria-label={tr('Taille du texte')} value={note.paperSize ?? 16} onChange={event => update({ paperSize: Number(event.target.value) })}>
+              {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size}</option>)}
+            </select>
+          </label>
+          <button aria-label={tr('Indenter')} title={tr('Indenter')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('indent') : formatLines(line => '  ' + line)}><IndentIncrease size={19} /></button>
+          <button aria-label={tr('Désindenter')} title={tr('Désindenter')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('outdent') : formatLines(line => line.replace(/^ {1,4}/, ''))}><IndentDecrease size={19} /></button>
+          <button
+            aria-label="Checklist"
+            title="Checklist"
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => editing
+              ? format('insertHTML', '<div><input type="checkbox" contenteditable="false"> ' + tr('Tâche') + '</div>')
+              : formatLines(line => '- [ ] ' + (line || tr('Tâche')))}
+          >
+            <Check size={19} />
+          </button>
+          <button
+            aria-label={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
+            title={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => { captureImagePosition(); imagePicker.current?.click() }}
+          >
+            <ImageIcon size={19} />
+          </button>
+          <button aria-label={tr('Insérer un lien')} title={tr('Insérer un lien')} onMouseDown={event => event.preventDefault()} onClick={openLink}><Link size={19} /></button>
+          {!editing && (
+            <button aria-label={tr('Bloc de code')} title={tr('Bloc de code')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '\n```\n' + value + '\n```\n')}>
+              <Code size={19} />
+            </button>
+          )}
+          {editing && (
+            <label className="format-color" title={tr('Couleur du texte')}>
+              <Palette size={18} />
+              <input
+                aria-label={tr('Couleur du texte')}
+                type="color"
+                defaultValue="#c14e22"
+                onPointerDown={() => {
+                  const current = window.getSelection()
+                  selection.current = current?.rangeCount ? current.getRangeAt(0).cloneRange() : null
+                }}
+                onChange={event => {
+                  const range = selection.current
+                  if (range && rich.current?.contains(range.commonAncestorContainer)) {
+                    rich.current.focus()
+                    const current = window.getSelection()
+                    current?.removeAllRanges()
+                    current?.addRange(range)
+                  }
+                  format('foreColor', event.target.value)
+                }}
+              />
+            </label>
+          )}
+          {editing ? (
+            <button aria-label={tr('Effacer le formatage')} title={tr('Effacer le formatage')} onMouseDown={event => event.preventDefault()} onClick={() => format('removeFormat')}><Eraser size={19} /></button>
+          ) : (
+            <>
+              <button aria-label={tr('Code en ligne')} title={tr('Code en ligne')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '`' + (value || 'code') + '`')}><Code size={16} /></button>
+              <button aria-label={tr('Tableau')} title={tr('Tableau')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(() => '\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n|  |  |\n')}><Table2 size={19} /></button>
+            </>
+          )}
+          <button aria-label={tr('Séparateur')} title={tr('Séparateur')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}><Minus size={19} /></button>
+          <button
+            aria-label={tr('Insérer la date et l’heure')}
+            title={tr('Insérer la date et l’heure')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => {
+              const value = new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
+              if (editing) format('insertText', value)
+              else insertMarkdown(() => value)
+            }}
+          >
+            <Clock3 size={19} />
+          </button>
+          <button
+            aria-label={tr('Surligner')}
+            title={tr('Surligner')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => editing ? format('hiliteColor', '#fff176') : insertMarkdown(value => '<mark>' + (value || 'texte') + '</mark>')}
+          >
+            <Highlighter size={19} />
+          </button>
+        </div>
+      )}
+
+      <dialog ref={exportDialog} className="setting-card templates-dialog" aria-label={tr('Exporter la note')}>
+        <h2>{tr('Exporter la note')}</h2>
+        <div className="template-list">
+          {([['md', 'Markdown (.md)'], ['html', tr('Page HTML (.html)')], ['pdf', tr('PDF · Imprimer ou enregistrer')],
+            ['txt', tr('Texte brut (.txt)')], ['zip', tr('Archive ZIP avec les images')]] as [ExportFormat, string][]).map(([fmt, label]) => (
+            <button
+              key={fmt}
+              className="chip"
+              onClick={() => {
+                exportDialog.current?.close()
+                void exportNote(note, fmt, document.documentElement.lang).catch(error =>
+                  onError(error instanceof Error ? tr(error.message) : tr('Export impossible.')))
+              }}
+            >
+              {label}
+            </button>
+          ))}
+          <button className="chip" onClick={() => exportDialog.current?.close()}>{tr('Fermer')}</button>
+        </div>
+      </dialog>
+
+      {linkDraft !== null && (
+        <div className="comparison-backdrop" onClick={() => setLinkDraft(null)}>
+          <form className="setting-card storage-fields comparison" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); insertLink() }}>
+            <h2>{tr('Insérer un lien')}</h2>
+            <label>{tr('Texte du lien')}<input value={linkLabel} onChange={event => setLinkLabel(event.target.value)} /></label>
+            <label>{tr('Adresse du lien')}<input autoFocus type="url" required pattern="https?://.+" value={linkDraft} onChange={event => setLinkDraft(event.target.value)} /></label>
+            <div className="setting-actions">
+              <button className="soft-button">{tr('Insérer')}</button>
+              <button className="chip" type="button" onClick={() => setLinkDraft(null)}>{tr('Annuler')}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showProperties && (
+        <div className="comparison-backdrop" onClick={() => setShowProperties(false)}>
+          <section className="setting-card comparison" role="dialog" aria-modal="true" aria-label={tr('Propriétés de la note')} onClick={event => event.stopPropagation()}>
+            <div className="modal-header">
+              <h2>{tr('Propriétés de la note')}</h2>
+              <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => setShowProperties(false)}><X size={18} /></button>
+            </div>
+            <label className="sort-field">
+              {tr('Police de l’éditeur')}
+              <select
+                value={note.fontStyle ?? 'DEFAULT'}
+                onChange={event => {
+                  const val = event.target.value
+                  onChange({ fontStyle: val === 'DEFAULT' ? undefined : (val as FontStyle) })
+                }}
+              >
+                <option value="DEFAULT">{tr('Défaut')}</option>
+                <option value="SANS">{tr('Moderne')}</option>
+                <option value="SERIF">{tr('Éditorial')}</option>
+                <option value="MONO">{tr('Monospace')}</option>
+              </select>
+            </label>
+            <label className="sort-field">
+              {tr('Taille du texte')}
+              <select value={note.paperSize ?? 16} onChange={event => update({ paperSize: Number(event.target.value) })}>
+                {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size} px</option>)}
+              </select>
+            </label>
+            <label className="sort-field">
+              <input type="checkbox" checked={Boolean(note.readOnly)} onChange={event => onChange({ readOnly: event.target.checked })} />
+              {tr('Lecture seule')}
+            </label>
+            <div className="stats-grid">
+              <div><span>{tr('Mots')}</span><strong>{stats.words}</strong></div>
+              <div><span>{tr('Lignes')}</span><strong>{stats.lines}</strong></div>
+              <div><span>{tr('Caractères')}</span><strong>{stats.chars}</strong></div>
+              <div><span>{tr('Mode')}</span><strong>{note.type}</strong></div>
+              <div><span>{tr('Statut')}</span><strong>{note.connection ? tr('Synchronisée') : tr('Locale')}</strong></div>
+              <div><span>{tr('Créée le')}</span><strong>{new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(note.createdAt)}</strong></div>
+              <div><span>{tr('Modifiée le')}</span><strong>{formattedDate}</strong></div>
+              {note.connection?.filename && <div><span>File</span><strong>{note.connection.filename}</strong></div>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {showHistory && (
+        <div className="comparison-backdrop" onClick={() => setShowHistory(false)}>
+          <section className="setting-card comparison" role="dialog" aria-modal="true" aria-label={tr('Historique des versions')} onClick={event => event.stopPropagation()}>
+            <div className="modal-header">
+              <h2>{tr('Historique des versions')}</h2>
+              <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => setShowHistory(false)}><X size={18} /></button>
+            </div>
+            {!(note.revisions?.length) ? (
+              <p className="subtle">{tr('Aucune version enregistrée pour cette note.')}</p>
+            ) : (
+              <div className="vault-list">
+                {note.revisions.map(rev => (
+                  <article key={rev.id} className="vault-item">
+                    <div className="vault-item-main">
+                      <strong>{new Intl.DateTimeFormat(language(), { dateStyle: 'short', timeStyle: 'short' }).format(rev.createdAt)} — {rev.title || tr('Sans titre')}</strong>
+                      <p>{rev.content.slice(0, 120)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => {
+                        onChange({ title: rev.title, content: rev.content, html: rev.html })
+                        if (note.type === 'SIMPLE' && rich.current) {
+                          rich.current.innerHTML = rev.html ?? escapeHtml(rev.content)
+                        }
+                        setShowHistory(false)
+                      }}
+                    >
+                      {tr('Restaurer')}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </main>
+  )
+}

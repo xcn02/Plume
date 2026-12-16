@@ -9,20 +9,58 @@ export interface StorageProvider {
   list(): Promise<RemoteFile[]>
   read(file: RemoteFile): Promise<string>
   write(name: string, text: string, expected?: { file: RemoteFile; text: string }): Promise<RemoteFile>
+  deleteFile?(file: RemoteFile): Promise<void>
 }
 
 export type Directory = FileSystemDirectoryHandle & {
   values(): AsyncIterable<FileSystemHandle>
-  requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>
+  queryPermission?(options: { mode: 'readwrite' | 'read' }): Promise<PermissionState>
+  requestPermission(options: { mode: 'readwrite' | 'read' }): Promise<PermissionState>
+  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>
 }
 export const folderPicker = (window as Window & {
   showDirectoryPicker?: (options: { mode: 'readwrite'; id: string }) => Promise<Directory>
 }).showDirectoryPicker
+export const isEmbeddedFrame = (() => {
+  try { return window.self !== window.top } catch { return true }
+})()
 export const isNoteFile = (name: string) => /\.(md|markdown|txt)$/i.test(name)
 export const indexName = '.plume-index.json'
 const changed = 'Le fichier distant a changé. Relance la synchronisation.'
+const writeDenied = 'Autorisation d’écriture du dossier refusée.'
+const writeBlocked = 'Impossible d’écrire dans ce dossier. Vérifie les droits d’accès ou choisis un autre dossier.'
 
 const missingFile = (error: unknown) => error instanceof DOMException && error.name === 'NotFoundError'
+const permissionError = (error: unknown) => error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'NoModificationAllowedError' || error.name === 'SecurityError')
+
+export async function ensureDirectoryWriteAccess(directory: Directory): Promise<void> {
+  try {
+    const current = await directory.queryPermission?.({ mode: 'readwrite' })
+    if (current === 'granted') return
+    const next = await directory.requestPermission({ mode: 'readwrite' })
+    if (next !== 'granted') throw new Error(writeDenied)
+  } catch (error) {
+    if (error instanceof Error && error.message === writeDenied) throw error
+    if (permissionError(error)) throw new Error(writeDenied)
+    throw error
+  }
+}
+
+export async function verifyDirectoryWritable(directory: Directory): Promise<void> {
+  await ensureDirectoryWriteAccess(directory)
+  const probeName = `.plume-write-check-${crypto.randomUUID().slice(0, 8)}.tmp`
+  try {
+    const handle = await directory.getFileHandle(probeName, { create: true })
+    const writer = await handle.createWritable()
+    try { await writer.write('ok'); await writer.close() }
+    catch (error) { await writer.abort().catch(() => undefined); throw error }
+    await directory.removeEntry(probeName).catch(() => undefined)
+  } catch (error) {
+    await directory.removeEntry(probeName).catch(() => undefined)
+    if (permissionError(error)) throw new Error(writeBlocked)
+    throw error
+  }
+}
 
 async function checkedAsset(name: string, blob: Blob) {
   const mime = imageType(name)
@@ -49,16 +87,22 @@ export function directoryProvider(directory: Directory, key: string): StoragePro
       } catch (error) { if (!missingFile(error)) throw error }
     },
     async writeAsset(name, blob) {
+      await ensureDirectoryWriteAccess(directory)
       await checkedAsset(name, blob)
       const current = await this.readAsset!(name)
       if (current) { await ensureSameAsset(current, blob); return }
-      const assets = await directory.getDirectoryHandle(assetFolder, { create: true })
-      const handle = await assets.getFileHandle(name, { create: true })
-      const existing = await handle.getFile()
-      if (existing.size) { await ensureSameAsset(existing, blob); return }
-      const writer = await handle.createWritable()
-      try { await writer.write(blob); await writer.close() }
-      catch (error) { await writer.abort().catch(() => undefined); throw error }
+      try {
+        const assets = await directory.getDirectoryHandle(assetFolder, { create: true })
+        const handle = await assets.getFileHandle(name, { create: true })
+        const existing = await handle.getFile()
+        if (existing.size) { await ensureSameAsset(existing, blob); return }
+        const writer = await handle.createWritable()
+        try { await writer.write(blob); await writer.close() }
+        catch (error) { await writer.abort().catch(() => undefined); throw error }
+      } catch (error) {
+        if (permissionError(error)) throw new Error(writeBlocked)
+        throw error
+      }
     },
     async list() {
       const result = []
@@ -69,21 +113,38 @@ export function directoryProvider(directory: Directory, key: string): StoragePro
     },
     read,
     async write(name, text, expected) {
+      await ensureDirectoryWriteAccess(directory)
       let handle: FileSystemFileHandle | undefined
       try { handle = await directory.getFileHandle(name) } catch (error) {
-        if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error
+        if (!missingFile(error)) throw error
       }
       if (expected ? !handle || await read(expected.file) !== expected.text : handle) throw new Error(changed)
-      handle ??= await directory.getFileHandle(name, { create: true })
-      const writer = await handle.createWritable()
       try {
-        await writer.write(text)
-        await writer.close()
+        handle ??= await directory.getFileHandle(name, { create: true })
+        const writer = await handle.createWritable()
+        try {
+          await writer.write(text)
+          await writer.close()
+        } catch (error) {
+          await writer.abort().catch(() => undefined)
+          throw error
+        }
       } catch (error) {
-        await writer.abort().catch(() => undefined)
+        if (permissionError(error)) throw new Error(writeBlocked)
         throw error
       }
       return { id: name, name }
+    },
+    async deleteFile(file) {
+      await ensureDirectoryWriteAccess(directory)
+      try {
+        await directory.removeEntry(file.name)
+      } catch (error) {
+        if (!missingFile(error)) {
+          if (permissionError(error)) throw new Error(writeBlocked)
+          throw error
+        }
+      }
     },
   }
 }
@@ -267,6 +328,27 @@ export async function driveProvider(token: string, folderId: string): Promise<St
   if (folder.mimeType !== 'application/vnd.google-apps.folder' || folder.trashed) {
     throw new Error('Ce lien ne désigne pas un dossier Drive accessible.')
   }
+  let assetsFolderId: string | undefined
+  async function findAssetsFolder(createIfMissing: boolean): Promise<string | undefined> {
+    if (assetsFolderId) return assetsFolderId
+    const found = await driveFiles<{ id: string; name: string }>(
+      token,
+      `'${folderId}' in parents and name='${assetFolder}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+      'id,name',
+    )
+    if (found[0]?.id) {
+      assetsFolderId = found[0].id
+      return assetsFolderId
+    }
+    if (!createIfMissing) return undefined
+    const created = await (await request(`${driveBase}/files?fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ name: assetFolder, parents: [folderId], mimeType: 'application/vnd.google-apps.folder' }),
+    })).json()
+    assetsFolderId = created.id
+    return assetsFolderId
+  }
   const read = async (entry: RemoteFile) => (await request(`${fileUrl(entry.id)}?alt=media`)).text()
   async function list(): Promise<RemoteFile[]> {
     const files = await driveFiles<RemoteFile & { mimeType: string }>(
@@ -274,9 +356,38 @@ export async function driveProvider(token: string, folderId: string): Promise<St
     )
     return files.filter(file => !file.mimeType.startsWith('application/vnd.google-apps.'))
   }
+  async function readAsset(name: string) {
+    if (!imageType(name)) return undefined
+    const assetsId = await findAssetsFolder(false)
+    if (!assetsId) return undefined
+    const safeName = name.replace(/['\\]/g, '\\$&')
+    const found = await driveFiles<{ id: string; name: string }>(
+      token,
+      `'${assetsId}' in parents and name='${safeName}' and trashed=false`,
+      'id,name',
+    )
+    if (!found[0]?.id) return undefined
+    return checkedAsset(name, await (await request(`${fileUrl(found[0].id)}?alt=media`)).blob())
+  }
   return {
     key: `drive:${folderId}`, label: `Google Drive · ${folder.name}`, list,
     read,
+    readAsset,
+    async writeAsset(name, blob) {
+      const body = await checkedAsset(name, blob)
+      const current = await readAsset(name)
+      if (current) { await ensureSameAsset(current, body); return }
+      const assetsId = await findAssetsFolder(true)
+      if (!assetsId) throw new Error('Dossier .plume-assets introuvable sur Google Drive.')
+      const metadata = JSON.stringify({ name, parents: [assetsId], mimeType: body.type })
+      const form = new FormData()
+      form.append('metadata', new Blob([metadata], { type: 'application/json; charset=utf-8' }))
+      form.append('file', body, name)
+      await request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+        method: 'POST',
+        body: form,
+      })
+    },
     async write(name, text, expected) {
       const upload = 'https://www.googleapis.com/upload/drive/v3/files'
       if (expected) {
@@ -301,7 +412,21 @@ export async function driveProvider(token: string, folderId: string): Promise<St
   }
 }
 
-export function openComputerFolder() {
-  if (!folderPicker) throw new Error('L’accès au dossier est disponible dans Chrome et Edge compatibles.')
-  return folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' })
+export async function openComputerFolder(): Promise<Directory> {
+  if (!folderPicker) {
+    throw new Error('L’accès en écriture au dossier est disponible dans Chrome et Edge compatibles.')
+  }
+  if (isEmbeddedFrame) {
+    throw new Error('L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.')
+  }
+  try {
+    const dir = await folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' })
+    await ensureDirectoryWriteAccess(dir)
+    return dir
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'SecurityError') {
+      throw new Error('L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.')
+    }
+    throw error
+  }
 }
