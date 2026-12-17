@@ -24,26 +24,17 @@ jobs:
 
       - name: Prepare release signing keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > release.keystore
-            KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-            if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
-              keytool -changealias \
-                -keystore release.keystore \
-                -storepass "$KEYSTORE_PASSWORD" \
-                -alias "$KEY_ALIAS" \
-                -destalias "upload" \
-                -keypass "$KEY_PASS" \
-              || keytool -changealias \
-                -keystore release.keystore \
-                -storepass "$KEYSTORE_PASSWORD" \
-                -alias "$KEY_ALIAS" \
-                -destalias "upload"
+  KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+  KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+  KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+  KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+run: |
+  echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > release.keystore
+
+  keytool -list \
+    -keystore release.keystore \
+    -storepass "$KEYSTORE_PASSWORD" \
+    -alias "$KEY_ALIAS"
             fi
             echo "KEYSTORE_PATH=${{ github.workspace }}/release.keystore" >> $GITHUB_ENV
             echo "STORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
