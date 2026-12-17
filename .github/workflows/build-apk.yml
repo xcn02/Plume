@@ -24,29 +24,29 @@ jobs:
 
       - name: Prepare release signing keystore
         env:
-          OFFLINE_KEYSTORE_BASE64: ${{ secrets.OFFLINE_KEYSTORE_BASE64 }}
-          OFFLINE_KEYSTORE_PASSWORD: ${{ secrets.OFFLINE_KEYSTORE_PASSWORD }}
-          OFFLINE_KEY_ALIAS: ${{ secrets.OFFLINE_KEY_ALIAS }}
-          OFFLINE_KEY_PASSWORD: ${{ secrets.OFFLINE_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$OFFLINE_KEYSTORE_BASE64" ]; then
-            echo "$OFFLINE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > release.keystore
-            KEY_PASS="${OFFLINE_KEY_PASSWORD:-$OFFLINE_KEYSTORE_PASSWORD}"
-            if [ -n "$OFFLINE_KEY_ALIAS" ] && [ "$OFFLINE_KEY_ALIAS" != "upload" ]; then
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > release.keystore
+            KEY_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
               keytool -changealias \
                 -keystore release.keystore \
-                -storepass "$OFFLINE_KEYSTORE_PASSWORD" \
-                -alias "$OFFLINE_KEY_ALIAS" \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -alias "$KEY_ALIAS" \
                 -destalias "upload" \
                 -keypass "$KEY_PASS" \
               || keytool -changealias \
                 -keystore release.keystore \
-                -storepass "$OFFLINE_KEYSTORE_PASSWORD" \
-                -alias "$OFFLINE_KEY_ALIAS" \
+                -storepass "$KEYSTORE_PASSWORD" \
+                -alias "$KEY_ALIAS" \
                 -destalias "upload"
             fi
             echo "KEYSTORE_PATH=${{ github.workspace }}/release.keystore" >> $GITHUB_ENV
-            echo "STORE_PASSWORD=$OFFLINE_KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "STORE_PASSWORD=$KEYSTORE_PASSWORD" >> $GITHUB_ENV
             echo "KEY_PASSWORD=$KEY_PASS" >> $GITHUB_ENV
           else
             keytool -genkey -v -keystore debug.keystore -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
