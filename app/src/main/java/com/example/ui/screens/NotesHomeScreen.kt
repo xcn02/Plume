@@ -33,6 +33,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.Card
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.stickynotes.StickyNote
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -151,7 +155,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun NotesHomeScreen(
+internal fun NotesHomeScreen(
     uiState: NotesHomeUiState,
     onSearchChange: (String) -> Unit,
     onSelectFilterType: (NoteFilterType) -> Unit,
@@ -171,6 +175,8 @@ fun NotesHomeScreen(
     onOpenSettings: () -> Unit = {},
     onOpenPrivateNotes: () -> Unit = {},
     onOpenExternalFile: (String) -> Unit = {},
+    linkedStickyNotes: LinkedStickyNotes? = null,
+    onOpenStickyNote: (Long) -> Unit = {},
     onLinkWorkspaceFolder: (Uri) -> Unit = {},
     onUnlinkWorkspaceFolder: () -> Unit = {},
     onCreateFileInWorkspace: (String) -> Unit = {},
@@ -1051,10 +1057,15 @@ fun NotesHomeScreen(
 }
 
             val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val hasStickySource = linkedStickyNotes?.uri != null
+            val stickyQuery = uiState.searchQuery.trim()
+            val stickyCards = linkedStickyNotes?.notes.orEmpty().filter {
+                it.title.contains(stickyQuery, ignoreCase = true) || it.text.contains(stickyQuery, ignoreCase = true)
+            }
             val allEmpty = uiState.pinnedNotes.isEmpty() &&
                 uiState.otherNotes.isEmpty() &&
                 uiState.externalOpenFiles.isEmpty() &&
-                !hasLinkedFolder
+                !hasLinkedFolder && !hasStickySource
 
             val hasActiveFilters = uiState.colorFilter != null ||
                 uiState.tagFilter != null ||
@@ -1094,61 +1105,76 @@ fun NotesHomeScreen(
                             tabsChecklistMode = nonBlank.isNotEmpty() &&
                                 nonBlank.all { ChecklistHelper.isChecklistLine(it) }
                         }
-                        VerticalTabsWorkspace(
-                            pinnedNotes = uiState.pinnedNotes,
-                            otherNotes = uiState.otherNotes,
-                            externalOpenFiles = uiState.externalOpenFiles,
-                            uiPrefs = uiState.uiPreferences,
-                            selectedTabKey = selectedTabKey,
-                            isPreviewMode = tabsPreviewMode,
-                            isChecklistMode = tabsChecklistMode,
-                            onToggleChecklistMode = {
-                                val nextChecklist = !tabsChecklistMode
-                                if (nextChecklist) {
-                                    when (val entry = activeTabEntry) {
-                                        is TabEntry.DbNote -> {
-                                            val converted = ChecklistHelper.ensureChecklistContent(
-                                                entry.note.content,
-                                                entry.note.type
-                                            )
-                                            if (converted != entry.note.content) {
-                                                onFlushInlineNoteContent(entry.note.id, converted)
-                                            }
-                                        }
-                                        is TabEntry.ExtFile -> {
-                                            val converted = ChecklistHelper.ensureChecklistContent(
-                                                entry.file.content,
-                                                entry.file.noteType
-                                            )
-                                            if (converted != entry.file.content) {
-                                                onFlushInlineExternalContent(entry.file.uriString, converted)
-                                            }
-                                        }
-                                        null -> Unit
+                        Column(Modifier.fillMaxSize()) {
+                            if (hasStickySource) {
+                                SectionHeader("Simple Sticky Notes")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(stickyCards, key = { it.id }) { note ->
+                                        StickySourceCard(note, strings, { onOpenStickyNote(note.id) }, Modifier.width(190.dp))
                                     }
                                 }
-                                tabsChecklistMode = nextChecklist
-                            },
-                            onSelectTabKey = { selectedTabKey = it },
-                            onActiveEntryChanged = { activeTabEntry = it },
-                            onInlineNoteContentChange = onInlineNoteContentChange,
-                            onInlineNoteContentAndFormattingChange = onInlineNoteContentAndFormattingChange,
-                            onInlineNoteFormattingChange = onInlineNoteFormattingChange,
-                            onFlushInlineNoteContent = onFlushInlineNoteContent,
-                            onFlushInlineNoteContentAndFormatting = onFlushInlineNoteContentAndFormatting,
-                            onInlineExternalContentChange = onInlineExternalContentChange,
-                            onFlushInlineExternalContent = onFlushInlineExternalContent,
-                            onLongPressDbTab = { note ->
-                                renameDialogNote = note
-                                renameTitleDraft = note.title
-                            },
-                            onOpenDbNote = onOpenNote,
-                            onOpenExternalFile = onOpenExternalFile,
-                            onSmartPasteMessage = { msg ->
-                                scope.launch { snackbarHostState.showSnackbar(msg) }
-                            },
-                            bottomContentPadding = navBottomInset
-                        )
+                            }
+                            Box(Modifier.weight(1f)) {
+                                VerticalTabsWorkspace(
+                                    pinnedNotes = uiState.pinnedNotes,
+                                    otherNotes = uiState.otherNotes,
+                                    externalOpenFiles = uiState.externalOpenFiles,
+                                    uiPrefs = uiState.uiPreferences,
+                                    selectedTabKey = selectedTabKey,
+                                    isPreviewMode = tabsPreviewMode,
+                                    isChecklistMode = tabsChecklistMode,
+                                    onToggleChecklistMode = {
+                                        val nextChecklist = !tabsChecklistMode
+                                        if (nextChecklist) {
+                                            when (val entry = activeTabEntry) {
+                                                is TabEntry.DbNote -> {
+                                                    val converted = ChecklistHelper.ensureChecklistContent(
+                                                        entry.note.content,
+                                                        entry.note.type
+                                                    )
+                                                    if (converted != entry.note.content) {
+                                                        onFlushInlineNoteContent(entry.note.id, converted)
+                                                    }
+                                                }
+                                                is TabEntry.ExtFile -> {
+                                                    val converted = ChecklistHelper.ensureChecklistContent(
+                                                        entry.file.content,
+                                                        entry.file.noteType
+                                                    )
+                                                    if (converted != entry.file.content) {
+                                                        onFlushInlineExternalContent(entry.file.uriString, converted)
+                                                    }
+                                                }
+                                                null -> Unit
+                                            }
+                                        }
+                                        tabsChecklistMode = nextChecklist
+                                    },
+                                    onSelectTabKey = { selectedTabKey = it },
+                                    onActiveEntryChanged = { activeTabEntry = it },
+                                    onInlineNoteContentChange = onInlineNoteContentChange,
+                                    onInlineNoteContentAndFormattingChange = onInlineNoteContentAndFormattingChange,
+                                    onInlineNoteFormattingChange = onInlineNoteFormattingChange,
+                                    onFlushInlineNoteContent = onFlushInlineNoteContent,
+                                    onFlushInlineNoteContentAndFormatting = onFlushInlineNoteContentAndFormatting,
+                                    onInlineExternalContentChange = onInlineExternalContentChange,
+                                    onFlushInlineExternalContent = onFlushInlineExternalContent,
+                                    onLongPressDbTab = { note ->
+                                        renameDialogNote = note
+                                        renameTitleDraft = note.title
+                                    },
+                                    onOpenDbNote = onOpenNote,
+                                    onOpenExternalFile = onOpenExternalFile,
+                                    onSmartPasteMessage = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    },
+                                    bottomContentPadding = navBottomInset
+                                )
+                            }
+                        }
                     }
 
                     HomeViewMode.GRID -> {
@@ -1194,6 +1220,12 @@ fun NotesHomeScreen(
                                     }
                                 }
                             }
+                            if (hasStickySource) {
+                                item(span = StaggeredGridItemSpan.FullLine) { SectionHeader("Simple Sticky Notes") }
+                                items(stickyCards, key = { "sticky_${it.id}" }) { note ->
+                                    StickySourceCard(note, strings, { onOpenStickyNote(note.id) })
+                                }
+                            }
                             if (uiState.pinnedNotes.isNotEmpty()) {
                                 item(span = StaggeredGridItemSpan.FullLine) {
                                     SectionHeader(strings.pinnedSection)
@@ -1207,7 +1239,7 @@ fun NotesHomeScreen(
                                 }
                             }
                             if (uiState.otherNotes.isNotEmpty()) {
-                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty()) {
+                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty() || hasStickySource) {
                                     item(span = StaggeredGridItemSpan.FullLine) {
                                         SectionHeader(strings.otherSection)
                                     }
@@ -1265,6 +1297,12 @@ fun NotesHomeScreen(
                                     }
                                 }
                             }
+                            if (hasStickySource) {
+                                item { SectionHeader("Simple Sticky Notes") }
+                                items(stickyCards, key = { "sticky_${it.id}" }) { note ->
+                                    StickySourceCard(note, strings, { onOpenStickyNote(note.id) })
+                                }
+                            }
                             if (uiState.pinnedNotes.isNotEmpty()) {
                                 item { SectionHeader(strings.pinnedSection) }
                                 items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
@@ -1284,7 +1322,7 @@ fun NotesHomeScreen(
                                 }
                             }
                             if (uiState.otherNotes.isNotEmpty()) {
-                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty()) {
+                                if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty() || hasStickySource) {
                                     item { SectionHeader(strings.otherSection) }
                                 }
                                 items(uiState.otherNotes, key = { it.id }) { note ->
@@ -1596,6 +1634,25 @@ private fun WorkspaceHeaderRow(
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(strings.newFileInFolderAction, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickySourceCard(
+    note: StickyNote,
+    strings: com.example.ui.theme.PlumeStrings,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(onClick = onClick, modifier = modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(note.title.ifBlank { strings.untitledNote }, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (note.text.isNotBlank()) {
+                Text(note.text, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
             }
         }
     }

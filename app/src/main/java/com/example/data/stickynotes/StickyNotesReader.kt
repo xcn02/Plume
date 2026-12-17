@@ -14,7 +14,13 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
 
-internal data class StickyNote(val title: String, val text: String, val images: List<ByteArray>)
+internal data class StickyNote(
+    val id: Long,
+    val title: String,
+    val text: String,
+    val images: List<ByteArray>,
+    val formattedText: List<StickyTextRun> = emptyList()
+)
 
 internal class DirectStickyNotesAccessUnavailable(cause: Throwable) : IOException(cause)
 
@@ -119,8 +125,10 @@ internal object StickyNotesReader {
                     while (cursor.moveToNext()) {
                         cancellation.throwIfCanceled()
                         val size = cursor.getLong(3)
-                        val images = if (size in 1..MAX_RTF_BYTES && remainingImageBytes > 0) {
-                            readImages(database, cursor.getLong(2), cancellation)
+                        val id = cursor.getLong(2)
+                        val richText = if (size in 1..MAX_RTF_BYTES) readRtf(database, id, cancellation) else null
+                        val images = if (richText != null && remainingImageBytes > 0) {
+                            readStickyNotesRtfImages(richText)
                                 .takeWhile { image ->
                                     remainingImageBytes -= image.size
                                     remainingImageBytes >= 0
@@ -129,18 +137,21 @@ internal object StickyNotesReader {
                         } else {
                             emptyList()
                         }
-                        add(StickyNote(cursor.getString(0).orEmpty(), cursor.getString(1).orEmpty(), images))
+                        add(StickyNote(
+                            id, cursor.getString(0).orEmpty(), cursor.getString(1).orEmpty(), images,
+                            richText?.let(::readStickyFormatting).orEmpty()
+                        ))
                     }
                 }
             }
         }
     }
 
-    private fun readImages(
+    private fun readRtf(
         database: SQLiteDatabase,
         rowId: Long,
         cancellation: CancellationSignal
-    ): Sequence<ByteArray> {
+    ): String? {
         val richText = try {
             // A large RTF blob can exceed the capacity of an Android CursorWindow.
             database.compileStatement(
@@ -158,8 +169,7 @@ internal object StickyNotesReader {
             null
         }
         cancellation.throwIfCanceled()
-        return richText?.toString(Charsets.ISO_8859_1)?.let(::readStickyNotesRtfImages)
-            ?: emptySequence()
+        return richText?.toString(Charsets.ISO_8859_1)
     }
 
 }

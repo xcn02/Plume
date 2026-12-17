@@ -166,6 +166,7 @@ fun SyncSettingsScreen(
     onClearFeedback: () -> Unit,
     onBack: () -> Unit = {},
     onOpenVault: () -> Unit = {},
+    stickyNotesSettings: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
     safConflictPreview: SafConflictPreview? = null,
     safConflictBusy: Boolean = false,
@@ -889,7 +890,7 @@ fun SyncSettingsScreen(
                     }
                 }
 
-                StickyNotesPanel(french = uiState.uiPreferences.language == AppLanguage.FR)
+                stickyNotesSettings()
 
                 // 9. Appearance & Language
                 Card(

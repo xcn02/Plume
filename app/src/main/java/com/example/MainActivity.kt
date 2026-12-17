@@ -33,6 +33,9 @@ import com.example.data.model.NoteType
 import com.example.ui.screens.NoteEditorScreen
 import com.example.ui.screens.NotesHomeScreen
 import com.example.ui.screens.SyncSettingsScreen
+import com.example.ui.screens.StickyNoteScreen
+import com.example.ui.screens.StickyNotesPanel
+import com.example.ui.screens.rememberLinkedStickyNotes
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.PlumeTheme
 import com.example.ui.theme.ProvidePlumeStrings
@@ -50,6 +53,9 @@ object NotesRoute
 
 @Serializable
 object VaultRoute
+
+@Serializable
+data class StickyNoteRoute(val id: Long)
 
 @Serializable
 object SyncRoute
@@ -153,6 +159,7 @@ private fun PlumeRootNavigation(
     onConsumedWidgetIntent: () -> Unit
 ) {
     val navController = rememberNavController()
+    val linkedStickyNotes = rememberLinkedStickyNotes()
 
     LaunchedEffect(widgetIntent) {
         val intent = widgetIntent ?: return@LaunchedEffect
@@ -268,6 +275,8 @@ private fun PlumeRootNavigation(
                             val homeState by notesVm.uiState.collectAsStateWithLifecycle()
                             NotesHomeScreen(
                                 uiState = homeState,
+                                linkedStickyNotes = linkedStickyNotes,
+                                onOpenStickyNote = { id -> navController.navigate(StickyNoteRoute(id)) },
                                 onSearchChange = notesVm::setSearchQuery,
                                 onSelectFilterType = notesVm::setTypeFilter,
                                 onToggleColorFilter = notesVm::toggleColorFilter,
@@ -376,6 +385,7 @@ private fun PlumeRootNavigation(
                             val strings = com.example.ui.theme.LocalPlumeStrings.current
                             SyncSettingsScreen(
                                 uiState = syncState,
+                                stickyNotesSettings = { StickyNotesPanel(linkedStickyNotes, uiPrefs.language) },
                                 safConflictPreview = conflictPreview,
                                 safConflictBusy = conflictBusy,
                                 onOpenSafConflict = syncVm::openSafConflict,
@@ -430,6 +440,16 @@ private fun PlumeRootNavigation(
                                 onOpenVault = {
                                     navController.navigate(VaultRoute) { launchSingleTop = true }
                                 }
+                            )
+                        }
+
+                        composable<StickyNoteRoute> { entry ->
+                            val route = entry.toRoute<StickyNoteRoute>()
+                            StickyNoteScreen(
+                                note = linkedStickyNotes.notes.find { it.id == route.id },
+                                loading = linkedStickyNotes.loading,
+                                language = uiPrefs.language,
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
