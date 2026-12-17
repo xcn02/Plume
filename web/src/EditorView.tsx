@@ -36,6 +36,7 @@ interface EditorProps {
   startInChecklist?: boolean
   external?: 'sticky' | 'markdown'
   sourceStatus?: string
+  savesCopy?: boolean
   sourcePreviewHtml?: string
   onBack: () => void
   onChange: (changes: Partial<Note>) => void
@@ -67,6 +68,7 @@ export function EditorView({
   startInChecklist = false,
   external,
   sourceStatus,
+  savesCopy,
   sourcePreviewHtml,
   onBack,
   onChange,
@@ -657,7 +659,7 @@ export function EditorView({
         </div>
         <div className="toolbar">
           {external && !note.readOnly && <button type="button" className="chip" disabled={!onFlushSave} onClick={onFlushSave}>
-            {tr('Enregistrer')}
+            {savesCopy ? local('Exporter la copie', 'Export copy', 'Exportar copia') : tr('Enregistrer')}
           </button>}
           {external !== 'sticky' && <IconButton
             label={checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}

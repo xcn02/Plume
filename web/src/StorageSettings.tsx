@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { CheckCircle2, Cloud, ExternalLink, FolderOpen, RefreshCw, Trash2 } from 'lucide-react'
 import { clearDirectory, getDirectory, rememberDirectory } from './notes'
 import {
-  directoryProvider, driveFolderId, driveProvider, ensureDirectoryWriteAccess, folderPicker, googleToken,
+  directoryProvider, driveFolderId, driveProvider, ensureDirectoryWriteAccess, folderAccessError, googleToken,
   isEmbeddedFrame, kDriveShareUrl, listDriveFolders, loadGoogleIdentity, openComputerFolder,
   verifyDirectoryWritable, webDavProvider, type Directory, type DriveFolder, type StorageProvider,
 } from './providers'
@@ -33,6 +33,7 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
   useEffect(() => { getDirectory().then(setSavedDirectory).catch(() => undefined) }, [connected])
   const [error, setError] = useState('')
   const disabled = busy || connecting || testingWrite
+  const folderIssue = folderAccessError()
   const shareUrl = kDriveShareUrl(address)
 
   useEffect(() => {
@@ -196,8 +197,10 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
       </div>}
       {mode === 'folder' && <div className="storage-fields">
         <div className="setting-actions">
-          <button type="button" className="soft-button" disabled={disabled || !folderPicker || isEmbeddedFrame} onClick={() => void connect(async () => {
-            await useDirectory(await openComputerFolder())
+          <button type="button" className="soft-button" disabled={connecting || testingWrite} onClick={() => void connect(async () => {
+            const handle = await openComputerFolder()
+            if (busy) throw new Error("Plume termine de charger ou de synchroniser les notes. Réessaie dans un instant.")
+            await useDirectory(handle)
           })}><FolderOpen size={17} />{tr("Choisir le dossier Plume")}</button>
           {savedDirectory && !isEmbeddedFrame && <button type="button" className="chip" disabled={disabled} onClick={() => void connect(async () => {
             const handle = savedDirectory.handle as Directory
@@ -224,8 +227,8 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
           <a className="chip" href={window.location.href} target="_blank" rel="noopener noreferrer">
             <ExternalLink size={15} />{tr("Ouvrir dans un nouvel onglet")}
           </a>
-        </div> : !folderPicker ? (
-          <p>{tr("L’accès en écriture au dossier est disponible dans Chrome et Edge compatibles.")}</p>
+        </div> : folderIssue ? (
+          <p role="status">{tr(folderIssue)}</p>
         ) : (
           <p>{tr("Les modifications sont enregistrées automatiquement en lecture/écriture dans ce dossier (.md, .txt, images et index Android).")}</p>
         )}

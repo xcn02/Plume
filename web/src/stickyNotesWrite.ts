@@ -1,6 +1,7 @@
 import initSqlJs from 'sql.js'
 import wasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url'
 import { parseStickyNotesDb } from './stickyNotes'
+import { formatStickyRtf } from './stickyNotesFormatting'
 
 let sqlite: ReturnType<typeof initSqlJs> | undefined
 const encodeRtf = (text: string) => text.split('').map(char => {
@@ -89,6 +90,35 @@ function patchRtf(data: Uint8Array | null, before: string, after: string) {
     raw.slice(cut.end), char => char.charCodeAt(0))
 }
 
+function patchStickyBody(data: Uint8Array | null, before: string, after: string) {
+  const previous = before.replaceAll('\r\n', '\n')
+  const next = after.replaceAll('\r\n', '\n')
+  const lines = previous.split('\n')
+  const desired = next.split('\n')
+  let updated = data
+  if (lines.length === desired.length && lines.length > 1) {
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === desired[i]) continue
+      const oldText = lines.join('\n')
+      lines[i] = desired[i]
+      updated = patchRtf(updated, oldText, lines.join('\n'))
+    }
+  } else {
+    updated = patchRtf(data, previous, next)
+  }
+  if (!updated) return patchRtf(null, '', next)
+  if (data?.length) {
+    const latin1 = (bytes: Uint8Array) => Array.from({ length: Math.ceil(bytes.length / 8192) }, (_, index) =>
+      String.fromCharCode(...bytes.subarray(index * 8192, (index + 1) * 8192))).join('')
+    const original = formatStickyRtf(latin1(data))?.text.trimEnd()
+    const result = formatStickyRtf(latin1(updated))?.text.trimEnd()
+    if (original === previous.trimEnd() && result !== next.trimEnd()) {
+      throw new Error('Impossible de vérifier le texte produit sans altérer la mise en forme.')
+    }
+  }
+  return updated
+}
+
 export async function writeStickyNote(
   bytes: ArrayBuffer, rowId: string, title: string, text: string,
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -105,11 +135,14 @@ export async function writeStickyNote(
       db.run('UPDATE NOTES SET TITLE = ?, UPDATED = ? WHERE rowid = CAST(? AS INTEGER)', [title, now, rowId])
     } else {
       if (row[0] !== null && !(row[0] instanceof Uint8Array)) throw new Error('Le format de cette note empêche une modification sûre du texte.')
-      const rtf = patchRtf(row[0], original.text, text)
+      const rtf = patchStickyBody(row[0], original.text, text)
       db.run('UPDATE NOTES SET TITLE = ?, TEXT = ?, DATA = ?, UPDATED = ? WHERE rowid = CAST(? AS INTEGER)',
         [title, text, rtf, now, rowId])
     }
     if (db.getRowsModified() !== 1) throw new Error('Cette note n’est plus disponible.')
+    if (db.exec('PRAGMA quick_check')[0]?.values[0]?.[0] !== 'ok') {
+      throw new Error('Le contrôle d’intégrité SQLite a échoué.')
+    }
     return new Uint8Array(db.export())
   } finally { db.close() }
 }

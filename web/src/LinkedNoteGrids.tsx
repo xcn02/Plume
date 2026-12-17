@@ -3,7 +3,7 @@ import { FileText, FolderOpen, StickyNote } from 'lucide-react'
 import type { Note } from './notes'
 import { local } from './locale'
 import { forgetSource, grantSource, linkedSource, rememberSource, writeLinkedFile } from './linkedSources'
-import { folderPicker, type Directory } from './providers'
+import { folderAccessError, isEmbeddedFrame, openComputerFolder, type Directory } from './providers'
 import type { StickyNoteEntry } from './stickyNotes'
 
 type MarkdownFile = { handle: FileSystemFileHandle; title: string; text: string }
@@ -99,7 +99,7 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
   }
 
   async function linkMarkor(reopen: boolean) {
-    const handle = reopen && markorHandle ? markorHandle : await folderPicker?.call(window, { mode: 'readwrite', id: 'plume-markor' })
+    const handle = reopen && markorHandle ? markorHandle : await openComputerFolder('plume-markor')
     if (!handle) return
     await grantSource(handle, 'readwrite')
     const loaded = await readMarkor(handle)
@@ -124,16 +124,28 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       if (markor) setMarkor({ ...markor, entries: markor.entries.map(entry =>
         entry === current.entry ? { ...entry, text: current.text } : entry) })
     } else {
-      if (!sticky || sticky.source instanceof File) return
-      await grantSource(sticky.source, 'readwrite')
-      const bytes = await (await sticky.source.getFile()).arrayBuffer()
+      if (!sticky) return
+      const source = sticky.source
+      if (!(source instanceof File)) await grantSource(source, 'readwrite')
+      const bytes = await (source instanceof File ? await source.arrayBuffer() : await (await source.getFile()).arrayBuffer())
       const expected = sticky.checksum
       const unchanged = async (file: File) => await digest(await file.arrayBuffer()) === expected
       if (await digest(bytes) !== expected) throw new Error('La base a changé. Actualise la source avant de réessayer.')
       const { writeStickyNote } = await import('./stickyNotesWrite')
       const changed = await writeStickyNote(bytes, current.entry.rowId, current.title, current.text)
-      await writeLinkedFile(sticky.source, unchanged, new Blob([changed], { type: 'application/vnd.sqlite3' }))
-      const loaded = await readSticky(sticky.source)
+      const edited = new File([changed], 'Notes-edited.db', { type: 'application/vnd.sqlite3' })
+      if (source instanceof File) {
+        const url = URL.createObjectURL(edited)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = edited.name
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        onMessage(msg('Copie de la base téléchargée.', 'Edited database copy downloaded.', 'Copia editada descargada.'))
+        return
+      }
+      await writeLinkedFile(source, unchanged, edited)
+      const loaded = await readSticky(source)
       setSticky(loaded)
     }
     setDraft(undefined)
@@ -156,7 +168,7 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
     setEditorNote({ id: crypto.randomUUID(), title: next.title, content: next.text, html: aligned ? rich?.html ?? null : null,
       type: next.kind === 'sticky' ? 'SIMPLE' : 'MARKDOWN', color: 'PAPER', pinned: false, deleted: false,
       createdAt: now, updatedAt: now, tags: [], images,
-      readOnly: next.kind === 'sticky' && sticky?.source instanceof File })
+      readOnly: false })
   }
 
   const dirty = Boolean(draft && editorNote && (editorNote.content !== draft.entry.text ||
@@ -177,7 +189,7 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       <h2>{msg('Sources de notes', 'Note sources', 'Fuentes de notas')}</h2>
       <h3>Markor {markorHandle && `· ${markorHandle.name}`}</h3>
       <div className="setting-actions">
-        <button type="button" className="chip" disabled={busy || !folderPicker} onClick={() => void run(() => linkMarkor(false))}>
+        <button type="button" className="chip" disabled={busy} onClick={() => void run(() => linkMarkor(false))}>
           {msg('Lier un dossier Markor', 'Link a Markor folder', 'Vincular una carpeta Markor')}
         </button>
         {markorHandle && <button type="button" className="chip" disabled={busy} onClick={() => void run(() => linkMarkor(true))}>
@@ -187,16 +199,18 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
           await forgetSource('markor'); setMarkorHandle(undefined); setMarkor(undefined)
         })}>{msg('Délier Markor', 'Unlink Markor', 'Desvincular Markor')}</button>}
       </div>
-      {!folderPicker && <p>{msg('La liaison en écriture nécessite un navigateur compatible avec l’accès aux dossiers.', 'Linking a writable folder requires a browser with folder access.', 'Vincular una carpeta editable requiere un navegador compatible.')}</p>}
+      {folderAccessError() && <p>{folderAccessError()}{isEmbeddedFrame && <> {' '}
+        <a href={window.location.href} target="_blank" rel="noopener noreferrer">{msg('Ouvrir Plume dans un onglet', 'Open Plume in a tab', 'Abrir Plume en una pestaña')}</a>
+      </>}</p>}
       <h3>{name} {stickyHandle && `· ${stickyHandle.name}`}</h3>
       <div className="setting-actions">
-        {picker ? <button type="button" className="chip" disabled={busy} onClick={() => void run(async () => {
+        {picker && !isEmbeddedFrame ? <button type="button" className="chip" disabled={busy} onClick={() => void run(async () => {
           const [handle] = await picker.call(window, { multiple: false, types: [{ description: 'SQLite', accept: { 'application/vnd.sqlite3': ['.db', '.sqlite', '.sqlite3'] } }] })
           if (handle) await linkSticky(handle)
         })}>{msg('Lier Notes.db', 'Link Notes.db', 'Vincular Notes.db')}</button> :
           <button type="button" className="chip" disabled={busy} onClick={() => {
             sessionOnly.current = false; fileInput.current?.click()
-          }}>{msg('Lier Notes.db en lecture seule', 'Link Notes.db read-only', 'Vincular Notes.db en modo de lectura')}</button>}
+          }}>{msg('Lier Notes.db (édition en copie)', 'Link Notes.db (edit a copy)', 'Vincular Notes.db (editar copia)')}</button>}
         <input ref={fileInput} hidden type="file" accept=".db,.sqlite,.sqlite3" onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
@@ -240,6 +254,7 @@ export function useLinkedNoteGrids(query: string, onMessage: (message: string) =
       : undefined,
     editorStatus: draft ? error || (busy ? msg('Enregistrement…', 'Saving…', 'Guardando…') : '') : '',
     stickyEditor: draft?.kind === 'sticky',
+    savesCopy: draft?.kind === 'sticky' && sticky?.source instanceof File,
     previewHtml: draft?.kind === 'sticky' ? draft.entry.formatting?.html : undefined,
   }
 }

@@ -447,6 +447,7 @@ private fun PlumeRootNavigation(
                             val route = entry.toRoute<StickyNoteRoute>()
                             StickyNoteScreen(
                                 note = linkedStickyNotes.notes.find { it.id == route.id },
+                                source = linkedStickyNotes.uri,
                                 loading = linkedStickyNotes.loading,
                                 language = uiPrefs.language,
                                 onBack = { navController.popBackStack() }

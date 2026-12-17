@@ -489,20 +489,22 @@ export async function driveProvider(token: string, folderId: string): Promise<St
   }
 }
 
-export async function openComputerFolder(): Promise<Directory> {
-  if (!folderPicker) {
-    throw new Error('L’accès en écriture au dossier est disponible dans Chrome et Edge compatibles.')
-  }
-  if (isEmbeddedFrame) {
-    throw new Error('L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.')
-  }
+export function folderAccessError(): string | undefined {
+  if (isEmbeddedFrame) return 'L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.'
+  if (!window.isSecureContext) return 'Ouvre Plume Web en HTTPS pour choisir un dossier.'
+  if (!folderPicker) return 'Ce navigateur ne donne pas accès aux dossiers en écriture. Essaie Chrome ou Edge sur ordinateur.'
+}
+
+export async function openComputerFolder(id = 'plume-notes'): Promise<Directory> {
+  const available = folderAccessError()
+  if (available || !folderPicker) throw new Error(available)
   try {
-    const dir = await folderPicker.call(window, { mode: 'readwrite', id: 'plume-notes' })
+    const dir = await folderPicker.call(window, { mode: 'readwrite', id })
     await ensureDirectoryWriteAccess(dir)
     return dir
   } catch (error) {
     if (error instanceof DOMException && error.name === 'SecurityError') {
-      throw new Error('L’ouverture directe d’un dossier est bloquée dans un cadre intégré. Ouvre Plume Web dans un onglet dédié pour activer l’accès en écriture.')
+      throw new Error('Chrome bloque le sélecteur. Vérifie que Plume est ouvert directement et que le navigateur autorise l’accès aux fichiers.')
     }
     throw error
   }

@@ -22,7 +22,7 @@ import {
   type Layout, type LineSpacingChoice, type SortKey, type SyncLogEntry, type Theme, type VaultAutoLock,
 } from './prefs'
 import {
-  directoryProvider, ensureDirectoryWriteAccess, folderPicker, openComputerFolder,
+  directoryProvider, ensureDirectoryWriteAccess, folderAccessError, folderPicker, openComputerFolder,
   type Directory, type StorageProvider,
 } from './providers'
 import { previewStorageConflict, syncStorage, type ConflictChoice, type ConflictStrategy } from './sync'
@@ -621,6 +621,7 @@ export function App() {
       <EditorView key={linkedNotes.note.id} note={linkedNotes.note} colorLabels={colorLabels}
         editorFont={editorFont} lineSpacing={lineSpacing} smartPaste={false} smartAutoColor={false}
         external={linkedNotes.stickyEditor ? 'sticky' : 'markdown'} sourceStatus={linkedNotes.editorStatus}
+        savesCopy={linkedNotes.savesCopy}
         sourcePreviewHtml={linkedNotes.previewHtml}
         onBack={linkedNotes.closeEditor} onChange={linkedNotes.updateEditor}
         onFlushSave={linkedNotes.saveEditor} onError={setMessage} />
@@ -776,10 +777,10 @@ export function App() {
                 <div className="folder-shortcut">
                   <button
                     className="soft-button secondary"
-                    disabled={!ready || importing || syncing}
+                    disabled={importing || syncing}
                     onClick={() => {
-                      if (folderPicker || savedFolder) void chooseComputerFolder(!!savedFolder)
-                      else setPage('settings')
+                      if (folderAccessError() || !ready) setPage('settings')
+                      else void chooseComputerFolder(!!savedFolder)
                     }}
                   >
                     <FolderOpen size={18} />{savedFolder ? `${tr('Rouvrir')} ${savedFolder.handle.name}` : tr('Ouvrir un dossier sur l’ordinateur')}

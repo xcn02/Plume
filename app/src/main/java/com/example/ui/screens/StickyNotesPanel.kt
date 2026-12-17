@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +38,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +62,11 @@ import com.example.data.stickynotes.DirectStickyNotesAccessUnavailable
 import com.example.data.stickynotes.StickyNote
 import com.example.data.stickynotes.StickyNotesReader
 import com.example.data.stickynotes.StickyNotesWalMode
+import com.example.data.stickynotes.StickyNotesWriter
+import com.example.data.stickynotes.StickyNoteConflict
+import com.example.data.stickynotes.StickyNoteUnsupportedFormatting
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -188,7 +196,37 @@ internal fun StickyNotesPanel(source: LinkedStickyNotes, language: AppLanguage) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StickyNoteScreen(note: StickyNote?, loading: Boolean, language: AppLanguage, onBack: () -> Unit) {
+internal fun StickyNoteScreen(note: StickyNote?, source: Uri?, loading: Boolean, language: AppLanguage, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var editing by rememberSaveable(note?.id) { mutableStateOf(false) }
+    var draftTitle by rememberSaveable(note?.id) { mutableStateOf(note?.title.orEmpty()) }
+    var draftText by rememberSaveable(note?.id) { mutableStateOf(note?.text.orEmpty()) }
+    var message by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var preparedPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val createCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.sqlite3")) { target ->
+        val copy = preparedPath?.let(::File)
+        preparedPath = null
+        scope.launch {
+            try {
+                if (target != null && target != source && copy != null) {
+                    withContext(Dispatchers.IO) {
+                        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException()
+                        output.use { destination -> copy.inputStream().use { it.copyTo(destination) } }
+                    }
+                    message = language.stickyLabel("Copie modifiée enregistrée. Lie-la pour continuer à l’éditer.", "Edited copy saved. Link it to keep editing.")
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message = language.stickyLabel("Impossible d’enregistrer la copie.", "Could not save the copy.")
+            } finally {
+                copy?.delete()
+                saving = false
+            }
+        }
+    }
     var expandedImage by remember(note?.id) { mutableStateOf<ByteArray?>(null) }
     val title = note?.title?.takeIf { it.isNotBlank() }
         ?: language.stickyLabel("Sans titre", "Untitled")
@@ -206,10 +244,47 @@ internal fun StickyNoteScreen(note: StickyNote?, loading: Boolean, language: App
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { Text(language.stickyLabel("Simple Sticky Notes · Lecture seule", "Simple Sticky Notes · Read only")) }
+            item { Text("Simple Sticky Notes") }
+            if (message.isNotBlank()) item { Text(message) }
+            if (source != null && note != null) item {
+                if (!editing) {
+                    OutlinedButton(onClick = { editing = true }) { Text(language.stickyLabel("Modifier", "Edit")) }
+                } else {
+                    Text(language.stickyLabel("Les modifications sont enregistrées dans une nouvelle base.", "Changes are saved to a new database."))
+                    OutlinedTextField(draftTitle, { draftTitle = it }, Modifier.fillMaxWidth(),
+                        enabled = !saving, label = { Text(language.stickyLabel("Titre", "Title")) })
+                    OutlinedTextField(draftText, { draftText = it }, Modifier.fillMaxWidth(),
+                        enabled = !saving, label = { Text(language.stickyLabel("Texte", "Text")) })
+                    OutlinedButton(enabled = !saving && (draftTitle != note.title || draftText != note.text), onClick = {
+                        saving = true
+                        message = ""
+                        scope.launch {
+                            try {
+                                val copy = withContext(Dispatchers.IO) {
+                                    StickyNotesWriter.prepareCopy(context.contentResolver, source, context.cacheDir, note, draftTitle, draftText)
+                                }
+                                preparedPath = copy.absolutePath
+                                createCopy.launch("Notes-edited.db")
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                preparedPath?.let { File(it).delete() }
+                                preparedPath = null
+                                saving = false
+                                message = when (error) {
+                                    is StickyNoteConflict -> language.stickyLabel("La note a changé depuis son ouverture. Actualise la base.", "The note changed. Refresh the database.")
+                                    is StickyNoteUnsupportedFormatting -> language.stickyLabel("Ce passage traverse la mise en forme. Modifie un passage à la fois.", "This change crosses formatting runs. Edit one passage at a time.")
+                                    else -> language.stickyLabel("Impossible de préparer la copie.", "Could not prepare the copy.")
+                                }
+                            }
+                        }
+                    }) { Text(language.stickyLabel("Enregistrer une copie", "Save a copy")) }
+                    TextButton(onClick = { editing = false }, enabled = !saving) { Text(language.stickyLabel("Voir l’aperçu", "Preview")) }
+                }
+            }
             if (loading && note == null) item { CircularProgressIndicator() }
             else if (note == null) item { Text(language.stickyLabel("Note indisponible.", "Note unavailable.")) }
-            if (note != null) {
+            if (note != null && !editing) {
                 item {
                     SelectionContainer {
                         if (note.formattedText.isEmpty()) Text(note.text)
