@@ -48,7 +48,7 @@ internal object StickyNotesWriter {
                         val updated = System.currentTimeMillis() / 86_400_000.0 + 25_569.0
                         if (text == note.text) {
                             db.execSQL("UPDATE NOTES SET TITLE = ?, UPDATED = ? WHERE rowid = ?",
-                                arrayOf(title, updated, note.id))
+                                arrayOf<Any>(title, updated, note.id))
                         } else {
                             val length = cursor.getLong(2)
                             if (length > 16L * 1024 * 1024) throw StickyNoteUnsupportedFormatting()
@@ -62,7 +62,7 @@ internal object StickyNotesWriter {
                             }
                             val patched = patchStickyBody(data?.toString(Charsets.ISO_8859_1), note.text, text)
                             db.execSQL("UPDATE NOTES SET TITLE = ?, TEXT = ?, DATA = ?, UPDATED = ? WHERE rowid = ?",
-                                arrayOf(title, text, patched.toByteArray(Charsets.ISO_8859_1), updated, note.id))
+                                arrayOf<Any>(title, text, patched.toByteArray(Charsets.ISO_8859_1), updated, note.id))
                         }
                     }
                     db.setTransactionSuccessful()
