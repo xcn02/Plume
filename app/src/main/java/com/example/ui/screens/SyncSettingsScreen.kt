@@ -469,6 +469,13 @@ fun SyncSettingsScreen(
                     }
                 }
 
+                SafConflictCard(
+                    uiState.safConflicts,
+                    safConflictBusy,
+                    uiState.uiPreferences.language,
+                    onOpenSafConflict
+                )
+
                 // WebDAV
                 WebDavConfigCard(
                     initial = uiState.syncSettings.webDav,
@@ -1077,13 +1084,6 @@ fun SyncSettingsScreen(
                         }
                     }
                 }
-
-                SafConflictCard(
-                    uiState.safConflicts,
-                    safConflictBusy,
-                    uiState.uiPreferences.language,
-                    onOpenSafConflict
-                )
 
                 // 10. Sync Logs
                 if (uiState.syncLogs.isNotEmpty()) {

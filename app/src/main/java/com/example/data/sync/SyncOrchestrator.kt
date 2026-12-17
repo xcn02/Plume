@@ -102,7 +102,7 @@ class SyncOrchestrator(
         }
 
         if (settings.saf.enabled && settings.saf.folderUri.isNotBlank()) {
-            val res = runCatching { safSync.sync(settings) }
+            val res = runCatching { safSync.sync(settings, language = prefsRepo.uiPreferences.first().language) }
             res.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             res.onSuccess {
                 summaries.add("DAVx5/SAF: $it")
@@ -204,16 +204,30 @@ class SyncOrchestrator(
             }
 
             if (remote == null || note.syncStatus == SyncStatus.PENDING) {
+                if (remote == null && note.syncStatus == SyncStatus.CONFLICT) continue
+                val payload = if (note.isVaulted) {
+                    NoteFileCodec.serializeVaultNote(note)
+                } else {
+                    NoteFileCodec.serializePublicNoteContent(note)
+                }
                 if (remote != null && note.remoteEtag != null && remote.etag != null &&
                     remote.etag.trim('"') != note.remoteEtag.trim('"')
                 ) {
+                    val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
+                    if (remoteText == payload) {
+                        noteDao.upsertNote(note.copy(
+                            remoteFilename = filename,
+                            remoteEtag = remote.etag.trim('"'),
+                            syncStatus = SyncStatus.SYNCED
+                        ))
+                        processed.add(filename)
+                        continue
+                    }
                     when (settings.conflictStrategy) {
                         com.example.data.model.ConflictStrategy.KEEP_BOTH -> {
-                            val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
-                            saveConflictCopy(filename, remoteText, indexMap[filename], remote.lastModified)
+                            saveConflictCopy(note.id, filename, remoteText, indexMap[filename], remote.lastModified)
                         }
                         com.example.data.model.ConflictStrategy.PREFER_REMOTE -> {
-                            val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
                             val parsed = NoteFileCodec.parseImportedNote(
                                 filename = filename,
                                 rawText = remoteText,
@@ -235,11 +249,6 @@ class SyncOrchestrator(
                             // Proceed to overwrite remote with local version
                         }
                     }
-                }
-                val payload = if (note.isVaulted) {
-                    NoteFileCodec.serializeVaultNote(note)
-                } else {
-                    NoteFileCodec.serializePublicNoteContent(note)
                 }
                 val newEtag = if (remote != null && note.remoteEtag == null) {
                     check(webDavClient.downloadFile(config, filename).getOrThrow() == payload) {
@@ -292,7 +301,9 @@ class SyncOrchestrator(
         }
 
         // 3. Update remote index
-        val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
+        val latest = noteDao.getAllNotesIncludingDeleted().filter {
+            !it.isDeleted && (it.syncStatus != SyncStatus.CONFLICT || it.remoteFilename in remoteByName)
+        }
         val newIndex = NoteFileCodec.encodeIndex(latest)
         if (newIndex != indexText) {
             webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, newIndex, indexItem).getOrThrow()
@@ -590,13 +601,15 @@ class SyncOrchestrator(
     }
 
     private suspend fun saveConflictCopy(
+        noteId: String,
         filename: String,
         rawText: String,
         indexEntry: PlumeIndexEntry?,
         lastModified: Long
     ) {
+        val conflictId = UUID.nameUUIDFromBytes("webdav-conflict:$noteId:${contentHash(rawText)}".toByteArray()).toString()
+        if (noteDao.getNoteById(conflictId) != null) return
         val parsed = NoteFileCodec.parseImportedNote(filename, rawText, indexEntry, lastModified)
-        val conflictId = UUID.randomUUID().toString()
         val conflictTitle = "${parsed.title.ifBlank { "Note" }} (Conflit)"
         noteDao.upsertNote(
             parsed.copy(

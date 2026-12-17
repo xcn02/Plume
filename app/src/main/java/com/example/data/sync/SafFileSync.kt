@@ -2,6 +2,7 @@ package com.example.data.sync
 
 import com.example.data.local.NoteDao
 import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.AppLanguage
 import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteEntity
 import com.example.data.model.SafSyncRecord
@@ -53,7 +54,11 @@ internal class SafFileSync(
         )
     }
 
-    suspend fun sync(settings: SyncSettings, resolution: SafConflictResolution? = null): String {
+    suspend fun sync(
+        settings: SyncSettings,
+        resolution: SafConflictResolution? = null,
+        language: AppLanguage = AppLanguage.FR
+    ): String {
         val folder = settings.saf.folderUri
         val review = resolution?.preview
         check(review == null || (settings.saf.enabled && review.record.folderUri == folder)) {
@@ -67,6 +72,8 @@ internal class SafFileSync(
         val notes = dao.getAllNotesIncludingDeleted().associateBy { it.id }
         val records = dao.getSafSyncRecords(folder).associateBy { it.noteId }
         val byDocument = records.values.groupBy { it.documentUri }
+        val activeRecordsByName = records.values.filterNot { it.deleted }.groupBy { it.filename }
+        val listedUris = listing.mapTo(mutableSetOf()) { it.uri.toString() }
         val byName = notes.values.filter { it.remoteFilename.isNotBlank() }.groupBy { it.remoteFilename }
         val remote = mutableMapOf<String, SafFileEntry>()
         val unlinked = mutableSetOf<String>()
@@ -92,7 +99,11 @@ internal class SafFileSync(
                 byName[file.name].orEmpty().forEach { add(it.id) }
             }
             check(candidates.size <= 1) { "Identité SAF ambiguë : plusieurs notes correspondent au même fichier" }
-            val id = candidates.singleOrNull() ?: UUID.randomUUID().toString().also { unlinked.add(it) }
+            val knownName = if (candidates.isEmpty()) activeRecordsByName[file.name].orEmpty()
+                .filter { it.documentUri !in listedUris } else emptyList()
+            check(knownName.size <= 1) { "Identité SAF ambiguë : plusieurs notes correspondent au même nom" }
+            val id = candidates.singleOrNull() ?: knownName.singleOrNull()?.noteId
+                ?: UUID.randomUUID().toString().also { unlinked.add(it) }
             check(remote.put(id, file) == null) { "Identité SAF ambiguë : plusieurs fichiers correspondent à la même note" }
         }
 
@@ -180,6 +191,8 @@ internal class SafFileSync(
                     conflicts++
                     continue
                 }
+                // Legacy WebDAV conflict snapshots stay local unless the user edits them.
+                if (previous == null && note.syncStatus == SyncStatus.CONFLICT) continue
                 if (previous == null && note.syncStatus == SyncStatus.SYNCED && safOnly) continue
                 val extension = when {
                     note.isVaulted -> "plume.enc"
@@ -348,7 +361,12 @@ internal class SafFileSync(
         check(conflicts == 0) { "$conflicts conflit(s) SAF. Les versions ont été conservées." }
         if (resolved) return "Conflit SAF résolu."
         syncSafAssets(folder, settings)
-        return "$pushed↑ $pulled↓ $deleted×"
+        val french = language == AppLanguage.FR
+        return buildList {
+            if (pushed > 0) add(if (!french) "$pushed sent" else if (pushed == 1) "1 note envoyée" else "$pushed notes envoyées")
+            if (pulled > 0) add(if (!french) "$pulled received" else if (pulled == 1) "1 note reçue" else "$pulled notes reçues")
+            if (deleted > 0) add(if (!french) "$deleted deleted" else if (deleted == 1) "1 fichier supprimé" else "$deleted fichiers supprimés")
+        }.joinToString(" · ").ifEmpty { if (french) "Aucun changement" else "No changes" }
     }
 
     private suspend fun syncSafAssets(folder: String, settings: SyncSettings) {

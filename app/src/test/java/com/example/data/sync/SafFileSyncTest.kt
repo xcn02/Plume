@@ -5,8 +5,11 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.PlumeDatabase
 import com.example.data.model.NoteEntity
+import com.example.data.model.NoteType
 import com.example.data.model.SafConfig
 import com.example.data.model.SyncSettings
+import com.example.data.model.SyncStatus
+import com.example.data.model.WebDavConfig
 import com.example.ui.components.RichSpan
 import com.example.ui.components.RichTextCodec
 import kotlinx.coroutines.runBlocking
@@ -21,6 +24,80 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class SafFileSyncTest {
+    @Test
+    fun externalMarkdownSaveUpdatesTheOriginalAndRepeatedSyncDoesNotWrite() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), PlumeDatabase::class.java
+        ).build()
+        try {
+            val dao = database.noteDao()
+            val provider = FakeDocuments()
+            val settings = SyncSettings(saf = SafConfig(enabled = true, folderUri = "content://test/tree"))
+            val engine = SafFileSync(dao, provider)
+            val note = NoteEntity(
+                id = UUID.randomUUID().toString(), title = "Test",
+                content = "Original", type = NoteType.MARKDOWN
+            )
+            dao.upsertNote(note)
+            engine.sync(settings)
+            val (oldUri, original) = provider.contents.entries.single { it.value.first.endsWith(".md") }
+            val savedUri = Uri.parse("content://test/document/replacement")
+            provider.contents.remove(oldUri)
+            val edited = "# Test\r\n\r\n**Retouche kDrive**"
+            provider.contents[savedUri] = original.first to edited
+
+            assertEquals("1 note reçue", engine.sync(settings))
+            val writes = provider.writes
+            repeat(2) { assertEquals("Aucun changement", engine.sync(settings)) }
+            val imported = dao.getAllNotesIncludingDeleted().single()
+            assertEquals(note.id, imported.id)
+            assertEquals("**Retouche kDrive**", imported.content)
+            assertEquals(edited, provider.contents.getValue(savedUri).second)
+            assertEquals(writes, provider.writes)
+            assertTrue(engine.conflicts(settings).isEmpty())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun replacementOfNonCanonicalFileReusesTheSafRecordWithoutAnIndex() = runBlocking {
+        val database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(), PlumeDatabase::class.java
+        ).build()
+        try {
+            val dao = database.noteDao()
+            val provider = FakeDocuments()
+            val settings = SyncSettings(
+                saf = SafConfig(enabled = true, folderUri = "content://test/tree"),
+                webDav = WebDavConfig(enabled = true)
+            )
+            val engine = SafFileSync(dao, provider)
+            val oldUri = Uri.parse("content://test/document/external")
+            provider.contents[oldUri] = "test.md" to "Original"
+            engine.sync(settings)
+            val original = dao.getAllNotesIncludingDeleted().single()
+            dao.upsertNote(original.copy(remoteFilename = "autre-connecteur.md"))
+            dao.upsertNote(NoteEntity(
+                id = UUID.randomUUID().toString(), title = "Ancienne copie",
+                content = "Sauvegarde", syncStatus = SyncStatus.CONFLICT
+            ))
+            provider.contents.clear()
+            provider.contents[Uri.parse("content://test/document/replacement")] = "test.md" to "Actualisé"
+
+            engine.sync(settings)
+            val writes = provider.writes
+            engine.sync(settings)
+            assertEquals(2, dao.getAllNotesIncludingDeleted().size)
+            assertEquals("Actualisé", dao.getNoteById(original.id)?.content)
+            assertEquals(listOf("test.md"), provider.contents.values.map { it.first }.filter { it.endsWith(".md") })
+            assertEquals(2, provider.contents.size)
+            assertEquals(writes, provider.writes)
+        } finally {
+            database.close()
+        }
+    }
+
     @Test
     fun renameAndEditWithoutTimestampChangePreserveIdentityAndConflicts() = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(

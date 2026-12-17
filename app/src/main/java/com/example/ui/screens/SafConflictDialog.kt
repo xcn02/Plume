@@ -36,7 +36,7 @@ internal fun SafConflictCard(
     if (conflicts.isEmpty()) return
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val label = if (language == AppLanguage.FR) "Conflits SAF" else "SAF conflicts"
+            val label = if (language == AppLanguage.FR) "Conflits à résoudre" else "Conflicts to resolve"
             Text("$label (${conflicts.size})", style = MaterialTheme.typography.titleMedium)
             conflicts.forEach { conflict ->
                 TextButton(onClick = { onOpen(conflict.id) }, enabled = !busy) {
@@ -79,11 +79,11 @@ internal fun SafConflictDialog(
     var choice by remember(preview) { mutableStateOf<SafConflictChoice?>(null) }
     var merged by remember(preview) { mutableStateOf(preview.localContent) }
     val choices = if (preview.localTrashed) {
-        if (french) listOf("Supprimer cette version distante", "Restaurer la version distante")
+        if (french) listOf("Supprimer le fichier du dossier", "Restaurer depuis le dossier")
         else listOf("Delete this remote version", "Restore the remote version")
-    } else if (french) listOf("Garder la version locale", "Garder la version distante",
-        "Fusionner manuellement", "Garder les deux versions")
-    else listOf("Keep local version", "Keep remote version", "Merge manually", "Keep both versions")
+    } else if (french) listOf("Garder la version Plume", "Garder la version du dossier",
+        "Fusionner manuellement", "Garder les deux (créer une copie)")
+    else listOf("Keep Plume version", "Keep folder version", "Merge manually", "Keep both (create a copy)")
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -93,9 +93,9 @@ internal fun SafConflictDialog(
                 Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (french) "Version locale" else "Local version", style = MaterialTheme.typography.titleSmall)
+                Text(if (french) "Dans Plume" else "In Plume", style = MaterialTheme.typography.titleSmall)
                 Text(preview.localContent)
-                Text(if (french) "Version distante" else "Remote version", style = MaterialTheme.typography.titleSmall)
+                Text(if (french) "Dans le dossier synchronisé" else "In the synced folder", style = MaterialTheme.typography.titleSmall)
                 Text(preview.remoteContent)
                 SafConflictChoice.entries.take(choices.size).forEachIndexed { index, option ->
                     FilterChip(
