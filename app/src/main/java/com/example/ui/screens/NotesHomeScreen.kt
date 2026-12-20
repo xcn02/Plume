@@ -247,6 +247,10 @@ internal fun NotesHomeScreen(
         contract = ActivityResultContracts.CreateDocument("text/markdown"),
         onResult = handleTabExportUri
     )
+    val tabExportRtfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/rtf"),
+        onResult = handleTabExportUri
+    )
     val tabExportHtmlLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/html"),
         onResult = handleTabExportUri
@@ -1555,6 +1559,7 @@ internal fun NotesHomeScreen(
                 val suggestedName = NoteExportFormatter.buildExportFilename(activeDbTabNote, format)
                 when (format) {
                     NoteExportFormat.MARKDOWN -> tabExportMdLauncher.launch(suggestedName)
+                    NoteExportFormat.RTF -> tabExportRtfLauncher.launch(suggestedName)
                     NoteExportFormat.HTML -> tabExportHtmlLauncher.launch(suggestedName)
                     NoteExportFormat.PDF -> tabExportPdfLauncher.launch(suggestedName)
                     NoteExportFormat.TEXT -> tabExportTxtLauncher.launch(suggestedName)

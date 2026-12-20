@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CornerDownRight, Maximize2, Trash2 } from 'lucide-react'
+import { Copy, CornerDownRight, Maximize2, Scissors, Trash2 } from 'lucide-react'
 import { tr } from './locale'
 import type { NoteImage } from './images'
 
@@ -12,6 +12,9 @@ interface Props {
   onShiftDown: () => void
   onOpenViewer: () => void
   onDelete: () => void
+  onCopy?: () => void
+  onCut?: () => void
+  onPasteClipboard?: (data: DataTransfer | null) => boolean
 }
 
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
@@ -25,10 +28,14 @@ export function WordImageBlock({
   onShiftDown,
   onOpenViewer,
   onDelete,
+  onCopy,
+  onCut,
+  onPasteClipboard,
 }: Props) {
   const [selected, setSelected] = useState(false)
   const [liveWidth, setLiveWidth] = useState<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const lastClipboardOpRef = useRef(0)
   const dragRef = useRef<{
     pointerId: number
     startX: number
@@ -38,6 +45,14 @@ export function WordImageBlock({
   } | null>(null)
 
   const currentWidth = liveWidth ?? widthPercent
+
+  function triggerOnce(action?: () => void) {
+    if (!action) return
+    const now = Date.now()
+    if (now - lastClipboardOpRef.current < 120) return
+    lastClipboardOpRef.current = now
+    action()
+  }
 
   useEffect(() => {
     if (!selected) return
@@ -103,11 +118,49 @@ export function WordImageBlock({
           onOpenViewer()
           return
         }
-        if (selected) onOpenViewer()
-        else setSelected(true)
+        if (selected) {
+          onOpenViewer()
+        } else {
+          setSelected(true)
+          containerRef.current?.focus({ preventScroll: true })
+        }
+      }}
+      onCopy={event => {
+        if (!selected || !onCopy) return
+        event.preventDefault()
+        event.stopPropagation()
+        triggerOnce(onCopy)
+      }}
+      onCut={event => {
+        if (!selected || readOnly || !onCut) return
+        event.preventDefault()
+        event.stopPropagation()
+        triggerOnce(onCut)
+      }}
+      onPaste={event => {
+        if (!selected || readOnly || !onPasteClipboard) return
+        if (onPasteClipboard(event.clipboardData)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
       }}
       onKeyDown={event => {
-        if (!selected || readOnly) return
+        if (!selected) return
+        const mod = event.metaKey || event.ctrlKey
+        const key = event.key.toLowerCase()
+        if (mod && key === 'c' && onCopy) {
+          event.preventDefault()
+          event.stopPropagation()
+          triggerOnce(onCopy)
+          return
+        }
+        if (readOnly) return
+        if (mod && key === 'x' && onCut) {
+          event.preventDefault()
+          event.stopPropagation()
+          triggerOnce(onCut)
+          return
+        }
         if (event.key === 'Enter') {
           event.preventDefault()
           onShiftDown()
@@ -146,6 +199,16 @@ export function WordImageBlock({
           <button type="button" className="chip" onClick={onShiftDown}>
             <CornerDownRight size={14} />{tr('Ligne avant')}
           </button>
+          {onCopy && (
+            <button type="button" className="chip" onClick={() => triggerOnce(onCopy)}>
+              <Copy size={14} />{tr('Copier')}
+            </button>
+          )}
+          {onCut && (
+            <button type="button" className="chip" onClick={() => triggerOnce(onCut)}>
+              <Scissors size={14} />{tr('Couper')}
+            </button>
+          )}
           <button type="button" className="chip" onClick={onOpenViewer}>
             <Maximize2 size={14} />{tr('Plein écran')}
           </button>

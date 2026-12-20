@@ -726,7 +726,8 @@ class EditorViewModel(
     suspend fun prepareShareExportIntent(format: NoteExportFormat): Intent? {
         val current = _uiState.value as? EditorUiState.Ready ?: return null
         saveImmediately()
-        return backupManager.createShareExportIntent(current.note, format)
+        val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+        return backupManager.createShareExportIntent(current.note, format, vaultKey)
     }
 
     fun exportNoteToUri(
@@ -738,7 +739,8 @@ class EditorViewModel(
         val current = _uiState.value as? EditorUiState.Ready ?: return
         viewModelScope.launch {
             saveImmediately()
-            val res = backupManager.exportNoteToUri(current.note, destUri, format)
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            val res = backupManager.exportNoteToUri(current.note, destUri, format, vaultKey)
             val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
             _uiState.value = latest.copy(
                 statusMessage = if (res.isSuccess) successMsg else errorMsg

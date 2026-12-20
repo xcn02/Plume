@@ -240,6 +240,17 @@ class ImageAttachmentManager(private val context: Context) {
         return attachment
     }
 
+    suspend fun createClipboardImageUri(
+        attachment: NoteAttachment,
+        vaultKey: SecretKey?
+    ): Uri? = withContext(Dispatchers.IO) {
+        val plainBytes = loadPlainBytes(attachment, vaultKey) ?: return@withContext null
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val outFile = File(exportDir, "clip_${attachment.id.take(8)}_${attachment.filename}")
+        outFile.writeBytes(plainBytes)
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+    }
+
     suspend fun createShareImageIntent(
         attachment: NoteAttachment,
         vaultKey: SecretKey?

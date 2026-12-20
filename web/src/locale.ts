@@ -328,6 +328,12 @@ const english: Record<string, string> = {
   "Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).": "Could not read this file. Make sure it is a valid Notes.db database (64 MiB max).",
   "Sélectionne un fichier Notes.db exporté depuis Simple Sticky Notes pour le consulter en lecture seule.": "Select a Notes.db file from Simple Sticky Notes to browse it in read-only mode.",
   "Chargement de la base…": "Loading database…",
+  "Document RTF (.rtf)": "RTF Document (.rtf)",
+  "Copier": "Copy",
+  "Couper": "Cut",
+  "Copier l’image": "Copy image",
+  "Couper l’image": "Cut image",
+  "Image coupée dans le presse-papiers.": "Image cut to clipboard.",
 }
 
 const spanish: Record<string, string> = {
@@ -658,6 +664,12 @@ const spanish: Record<string, string> = {
   "Impossible de lire ce fichier. Vérifie qu’il s’agit bien d’une base Notes.db valide (64 Mio max).": "No se pudo leer este archivo. Comprueba que sea una base Notes.db válida (64 MiB máx.).",
   "Sélectionne un fichier Notes.db exporté depuis Simple Sticky Notes pour le consulter en lecture seule.": "Selecciona un archivo Notes.db de Simple Sticky Notes para consultarlo en modo de solo lectura.",
   "Chargement de la base…": "Cargando la base…",
+  "Document RTF (.rtf)": "Documento RTF (.rtf)",
+  "Copier": "Copiar",
+  "Couper": "Cortar",
+  "Copier l’image": "Copiar imagen",
+  "Couper l’image": "Cortar imagen",
+  "Image coupée dans le presse-papiers.": "Imagen cortada al portapapeles.",
 }
 
 function readStoredLanguage(): Language {

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -76,6 +77,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -290,6 +292,9 @@ fun InlineNoteImageBlock(
     onResize: (Int) -> Unit,
     onShiftDown: () -> Unit,
     onDelete: () -> Unit,
+    onCopy: () -> Unit = {},
+    onCut: () -> Unit = {},
+    onPasteClipboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -351,13 +356,25 @@ fun InlineNoteImageBlock(
                     .focusRequester(focusRequester)
                     .focusable()
                     .onPreviewKeyEvent { keyEvent ->
-                        if (isSelected && !readOnly && keyEvent.type == KeyEventType.KeyDown) {
-                            when (keyEvent.key) {
-                                Key.Enter, Key.NumPadEnter -> {
+                        if (isSelected && keyEvent.type == KeyEventType.KeyDown) {
+                            when {
+                                keyEvent.isCtrlPressed && keyEvent.key == Key.C -> {
+                                    onCopy()
+                                    true
+                                }
+                                !readOnly && keyEvent.isCtrlPressed && keyEvent.key == Key.X -> {
+                                    onCut()
+                                    true
+                                }
+                                !readOnly && keyEvent.isCtrlPressed && keyEvent.key == Key.V -> {
+                                    onPasteClipboard()
+                                    true
+                                }
+                                !readOnly && (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) -> {
                                     onShiftDown()
                                     true
                                 }
-                                Key.Backspace, Key.Delete -> {
+                                !readOnly && (keyEvent.key == Key.Backspace || keyEvent.key == Key.Delete) -> {
                                     onDelete()
                                     true
                                 }
@@ -492,6 +509,17 @@ fun InlineNoteImageBlock(
                                 contentDescription = strings.shiftImageDownAction,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.testTag("inline_image_copy_${attachment.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = strings.copyImageAction,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(

@@ -109,7 +109,8 @@ export function EditorView({
   const markdown = useRef<HTMLTextAreaElement>(null)
   const markdownParts = useRef(new Map<number, HTMLTextAreaElement>())
   const pendingCaret = useRef<number | null>(null)
-  const imagePosition = useRef<{ rich: Range | null; richIndex: number; offset: number } | undefined>(undefined)
+  const imagePosition = useRef<{ rich: Range | null; richIndex: number; offset: number; afterSimpleSegmentIndex?: number } | undefined>(undefined)
+  const copiedImageRef = useRef<Blob | null>(null)
   const [openImage, setOpenImage] = useState<{ id: string }>()
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [linkLabel, setLinkLabel] = useState('')
@@ -291,7 +292,17 @@ export function EditorView({
 
     let nextSegs: SimpleSegment[]
     let focusIndex: number
-    if (surface && position?.rich && surface.contains(position.rich.commonAncestorContainer)) {
+    if (position?.afterSimpleSegmentIndex !== undefined && liveSegs[position.afterSimpleSegmentIndex]) {
+      const insertAt = position.afterSimpleSegmentIndex + 1
+      nextSegs = [
+        ...liveSegs.slice(0, insertAt),
+        { html: '', text: '' },
+        ...imageSegs,
+        { html: '', text: '' },
+        ...liveSegs.slice(insertAt),
+      ]
+      focusIndex = insertAt + 1 + imageSegs.length
+    } else if (surface && position?.rich && surface.contains(position.rich.commonAncestorContainer)) {
       const beforeRange = document.createRange()
       beforeRange.setStart(surface, 0)
       beforeRange.setEnd(position.rich.startContainer, position.rich.startOffset)
@@ -452,12 +463,59 @@ export function EditorView({
     update(rebuilt)
   }
 
-  function insertImageFiles(files: File[], richRange: Range | null, caretOffset?: number, richIndex?: number) {
+  async function blobToPngBlob(blob: Blob): Promise<Blob> {
+    if (blob.type === 'image/png') return blob
+    const url = URL.createObjectURL(blob)
+    try {
+      const img = new Image()
+      img.src = url
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, img.naturalWidth)
+      canvas.height = Math.max(1, img.naturalHeight)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return blob
+      ctx.drawImage(img, 0, 0)
+      return await new Promise<Blob>(resolve => canvas.toBlob(res => resolve(res ?? blob), 'image/png'))
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  async function copyImageToClipboard(image: NoteImage, cut = false) {
+    const sourceBlob = image.blob
+    if (!sourceBlob) {
+      onError(tr('Image indisponible'))
+      return
+    }
+    copiedImageRef.current = sourceBlob
+    if (cut) {
+      deleteImage(image)
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        const pngBlob = await blobToPngBlob(sourceBlob)
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+      }
+    } catch {
+      // Fallback buffer in copiedImageRef keeps in-app paste working even if Clipboard API is restricted.
+    }
+    onError(tr(cut ? 'Image coupée dans le presse-papiers.' : 'Image copiée dans le presse-papiers.'))
+  }
+
+  function insertImageFiles(
+    files: File[],
+    richRange: Range | null,
+    caretOffset?: number,
+    richIndex?: number,
+    afterSimpleSegmentIndex?: number,
+  ) {
     if (!files.length) return
     imagePosition.current = {
       rich: richRange,
       richIndex: richIndex ?? activeRichIndex.current,
       offset: caretOffset ?? markdownRange()[0],
+      afterSimpleSegmentIndex,
     }
     void (async () => {
       const added: NoteImage[] = []
@@ -473,18 +531,32 @@ export function EditorView({
     })()
   }
 
-  function pasteImagesFromClipboard(clipboardData: DataTransfer | null, caretOffset?: number, richIndex?: number): boolean {
+  function pasteImagesFromClipboard(
+    clipboardData: DataTransfer | null,
+    caretOffset?: number,
+    richIndex?: number,
+    afterSimpleSegmentIndex?: number,
+  ): boolean {
     if (note.readOnly || checklistMode) return false
-    const files = clipboardImageFiles(clipboardData)
+    let files = clipboardImageFiles(clipboardData)
+    if (!files.length) {
+      const hasText = Boolean(clipboardData?.getData('text/plain') || clipboardData?.getData('text/html'))
+      const hasAnyFiles = Boolean(clipboardData?.files?.length)
+      if (!hasText && !hasAnyFiles && copiedImageRef.current) {
+        const fallback = copiedImageRef.current
+        files = [new File([fallback], 'clipboard-image.png', { type: fallback.type || 'image/png' })]
+      }
+    }
     if (!files.length) return false
     const currentSel = window.getSelection()
-    const richRange = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
+    const richRange = afterSimpleSegmentIndex === undefined && currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
     const owner = richRange ? findRichOwner(richRange.commonAncestorContainer) : null
     insertImageFiles(
       files,
       owner && richRange ? richRange.cloneRange() : null,
       caretOffset,
       owner?.index ?? richIndex,
+      afterSimpleSegmentIndex,
     )
     return true
   }
@@ -860,6 +932,9 @@ export function EditorView({
                     onShiftDown={() => shiftImageDown(segment.offset)}
                     onOpenViewer={() => image && setOpenImage({ id: image.id })}
                     onDelete={() => image && deleteImage(image)}
+                    onCopy={() => image && void copyImageToClipboard(image)}
+                    onCut={() => image && void copyImageToClipboard(image, true)}
+                    onPasteClipboard={data => !external && pasteImagesFromClipboard(data, segment.offset + segment.text.length)}
                   />
                 )
               }
@@ -910,6 +985,9 @@ export function EditorView({
                     onShiftDown={() => shiftSimpleImageDown(index)}
                     onOpenViewer={() => image && setOpenImage({ id: image.id })}
                     onDelete={() => image && deleteImage(image)}
+                    onCopy={() => image && void copyImageToClipboard(image)}
+                    onCut={() => image && void copyImageToClipboard(image, true)}
+                    onPasteClipboard={data => !external && pasteImagesFromClipboard(data, undefined, index, index)}
                   />
                 )
               }
@@ -1103,9 +1181,14 @@ export function EditorView({
       )}
 
       <dialog ref={exportDialog} className="setting-card templates-dialog" aria-label={tr('Exporter la note')}>
-        <h2>{tr('Exporter la note')}</h2>
+        <div className="modal-header">
+          <h2>{tr('Exporter la note')}</h2>
+          <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => exportDialog.current?.close()}>
+            <X size={18} />
+          </button>
+        </div>
         <div className="template-list">
-          {([['md', 'Markdown (.md)'], ['html', tr('Page HTML (.html)')], ['pdf', tr('PDF · Imprimer ou enregistrer')],
+          {([['md', 'Markdown (.md)'], ['rtf', tr('Document RTF (.rtf)')], ['html', tr('Page HTML (.html)')], ['pdf', tr('PDF · Imprimer ou enregistrer')],
             ['txt', tr('Texte brut (.txt)')], ['zip', tr('Archive ZIP avec les images')]] as [ExportFormat, string][]).map(([fmt, label]) => (
             <button
               key={fmt}
@@ -1119,7 +1202,6 @@ export function EditorView({
               {label}
             </button>
           ))}
-          <button className="chip" onClick={() => exportDialog.current?.close()}>{tr('Fermer')}</button>
         </div>
       </dialog>
 

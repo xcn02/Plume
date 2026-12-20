@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.SecretKey
 
 data class ExternalFilePayload(
     val uriString: String,
@@ -190,7 +191,8 @@ class BackupManager(
 
     suspend fun createShareExportIntent(
         note: Note,
-        format: NoteExportFormat
+        format: NoteExportFormat,
+        vaultKey: SecretKey? = null
     ): Intent = withContext(Dispatchers.IO) {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val filename = NoteExportFormatter.buildExportFilename(note, format)
@@ -201,6 +203,10 @@ class BackupManager(
                 outFile.outputStream().use { out ->
                     writeNotePdfToStream(note, out)
                 }
+            }
+            NoteExportFormat.RTF -> {
+                val images = loadExportImages(note, vaultKey)
+                outFile.writeText(NoteExportFormatter.toFormattedRtf(note, images), Charsets.US_ASCII)
             }
             NoteExportFormat.HTML -> {
                 outFile.writeText(NoteExportFormatter.toFormattedHtml(note), Charsets.UTF_8)
@@ -233,7 +239,8 @@ class BackupManager(
     suspend fun exportNoteToUri(
         note: Note,
         destUri: Uri,
-        format: NoteExportFormat
+        format: NoteExportFormat,
+        vaultKey: SecretKey? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val stream = runCatching { context.contentResolver.openOutputStream(destUri, "wt") }.getOrNull()
@@ -242,6 +249,10 @@ class BackupManager(
             stream.use { out ->
                 when (format) {
                     NoteExportFormat.PDF -> writeNotePdfToStream(note, out)
+                    NoteExportFormat.RTF -> {
+                        val images = loadExportImages(note, vaultKey)
+                        out.write(NoteExportFormatter.toFormattedRtf(note, images).toByteArray(Charsets.US_ASCII))
+                    }
                     NoteExportFormat.HTML -> out.write(NoteExportFormatter.toFormattedHtml(note).toByteArray(Charsets.UTF_8))
                     NoteExportFormat.MARKDOWN -> out.write(NoteExportFormatter.toFormattedMarkdown(note).toByteArray(Charsets.UTF_8))
                     NoteExportFormat.TEXT -> out.write(NoteExportFormatter.toPlainText(note).toByteArray(Charsets.UTF_8))
@@ -249,6 +260,36 @@ class BackupManager(
                 out.flush()
             }
         }
+    }
+
+    private suspend fun loadExportImages(
+        note: Note,
+        vaultKey: SecretKey?
+    ): Map<String, NoteExportFormatter.RtfImagePayload> {
+        val manager = imageAttachmentManager ?: return emptyMap()
+        if (note.attachments.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, NoteExportFormatter.RtfImagePayload>()
+        for (att in note.attachments) {
+            val bytes = manager.loadPlainBytes(att, vaultKey) ?: continue
+            var width = att.width
+            var height = att.height
+            if (width <= 0 || height <= 0) {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    width = opts.outWidth
+                    height = opts.outHeight
+                }
+            }
+            result[att.filename] = NoteExportFormatter.RtfImagePayload(
+                filename = att.filename,
+                bytes = bytes,
+                width = width,
+                height = height,
+                displayWidthPercent = att.displayWidthPercent
+            )
+        }
+        return result
     }
 
     private fun writeNotePdfToStream(

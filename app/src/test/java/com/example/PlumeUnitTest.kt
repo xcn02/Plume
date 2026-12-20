@@ -979,6 +979,96 @@ class PlumeUnitTest {
             app.notesRepository.hardDeleteNote(created.id)
         }
     }
+
+    @Test
+    fun `noteExportFormatter generates editable RTF with formatting and embedded PNG and JPEG images`() {
+        val fakePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10)
+
+        val mdNote = com.example.data.model.Note(
+            id = "rtf-md-1",
+            title = "Rapport Plume",
+            content = "# Intro\nTexte **gras** et *italique*\n- [x] Fait\n![Image](.plume-assets/img_inline.png)\nFin",
+            type = NoteType.MARKDOWN,
+            color = com.example.data.model.NoteColor.SAGE,
+            tags = listOf("projet"),
+            isPinned = false,
+            isVaulted = false,
+            isDeleted = false,
+            createdAt = 1000L,
+            updatedAt = 2000L,
+            remoteFilename = "rtf-md-1.md",
+            remoteEtag = null,
+            syncStatus = com.example.data.model.SyncStatus.SYNCED
+        )
+
+        assertEquals(
+            "Rapport Plume.rtf",
+            com.example.data.sync.NoteExportFormatter.buildExportFilename(
+                mdNote,
+                com.example.data.sync.NoteExportFormat.RTF
+            )
+        )
+        assertEquals("application/rtf", com.example.data.sync.NoteExportFormat.RTF.mimeType)
+
+        val mdRtf = com.example.data.sync.NoteExportFormatter.toFormattedRtf(
+            mdNote,
+            mapOf(
+                "img_inline.png" to com.example.data.sync.NoteExportFormatter.RtfImagePayload(
+                    filename = "img_inline.png",
+                    bytes = fakePng,
+                    width = 800,
+                    height = 600,
+                    displayWidthPercent = 70
+                ),
+                "img_extra.jpg" to com.example.data.sync.NoteExportFormatter.RtfImagePayload(
+                    filename = "img_extra.jpg",
+                    bytes = fakeJpeg,
+                    width = 640,
+                    height = 480,
+                    displayWidthPercent = 92
+                )
+            )
+        )
+        assertEquals(true, mdRtf.startsWith("{\\rtf1\\ansi"))
+        assertEquals(true, mdRtf.contains("{\\fonttbl"))
+        assertEquals(true, mdRtf.contains("{\\colortbl"))
+        assertEquals(true, mdRtf.contains("{\\b gras}"))
+        assertEquals(true, mdRtf.contains("{\\i italique}"))
+        assertEquals(true, mdRtf.contains("\\pict\\pngblip"))
+        assertEquals(true, mdRtf.contains("89504e470d0a1a0a"))
+        assertEquals(true, mdRtf.contains("\\pict\\jpegblip"))
+        assertEquals(true, mdRtf.contains("ffd8ffe00010"))
+
+        val simpleContent = "Urgent surligné\n![Image](.plume-assets/img_inline.png)"
+        val simpleSpans = listOf(
+            com.example.ui.components.RichSpan(start = 0, end = 6, bold = true, textColorHex = "#C14E22"),
+            com.example.ui.components.RichSpan(start = 7, end = 15, highlightHex = "#FFF176")
+        )
+        val simpleNote = mdNote.copy(
+            id = "rtf-simple-1",
+            title = "Simple RTF",
+            type = NoteType.SIMPLE,
+            content = simpleContent,
+            formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(simpleSpans)
+        )
+        val simpleRtf = com.example.data.sync.NoteExportFormatter.toFormattedRtf(
+            simpleNote,
+            mapOf(
+                "img_inline.png" to com.example.data.sync.NoteExportFormatter.RtfImagePayload(
+                    filename = "img_inline.png",
+                    bytes = fakePng,
+                    width = 400,
+                    height = 300,
+                    displayWidthPercent = 80
+                )
+            )
+        )
+        assertEquals(true, simpleRtf.contains("\\red193\\green78\\blue34"))
+        assertEquals(true, simpleRtf.contains("\\highlight"))
+        assertEquals(true, simpleRtf.contains("\\pict\\pngblip"))
+    }
 }
+
 
 

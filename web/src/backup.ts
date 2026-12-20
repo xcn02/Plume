@@ -1,9 +1,10 @@
 import { strToU8, unzip, zip, type Zippable } from 'fflate'
 import { androidColor, androidFormatting, androidPlainText, escapeHtml, hash, newNote, noteMarkdown, readFiles, sanitize, type IndexedNote, type Note } from './notes'
-import { assetFolder, imageType, maxImageBytes, stripImageLines, withoutBlob } from './images'
+import { assetFolder, imageType, maxImageBytes, stripImageLines, withoutBlob, type NoteImage } from './images'
 import { indexName } from './providers'
 import { previewMarkdown } from './checklist'
 import { hydrateRichImages } from './inlineImages'
+import { noteToRtf, type RtfImageInput } from './rtfExport'
 
 const archiveLimit = 200 * 1024 * 1024
 const noteLimit = 8 * 1024 * 1024
@@ -87,12 +88,61 @@ export async function importBackup(file: File, existing: Note[]) {
   return readFiles(notes, existing, assets)
 }
 
-export type ExportFormat = 'md' | 'txt' | 'html' | 'pdf' | 'zip'
+export type ExportFormat = 'md' | 'rtf' | 'txt' | 'html' | 'pdf' | 'zip'
+
+async function toRtfImage(image: NoteImage): Promise<RtfImageInput | null> {
+  if (!image.blob) return null
+  const mime = image.mimeType || imageType(image.filename) || image.blob.type
+  if (mime === 'image/png' || mime === 'image/jpeg') {
+    return {
+      filename: image.filename,
+      mimeType: mime,
+      bytes: new Uint8Array(await image.blob.arrayBuffer()),
+      width: image.width,
+      height: image.height,
+      displayWidthPercent: image.displayWidthPercent,
+    }
+  }
+  const url = URL.createObjectURL(image.blob)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, img.naturalWidth || image.width || 600)
+    canvas.height = Math.max(1, img.naturalHeight || image.height || 400)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.drawImage(img, 0, 0)
+    const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+    if (!png) return null
+    return {
+      filename: image.filename,
+      mimeType: 'image/png',
+      bytes: new Uint8Array(await png.arrayBuffer()),
+      width: canvas.width,
+      height: canvas.height,
+      displayWidthPercent: image.displayWidthPercent,
+    }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
 
 export async function exportNote(note: Note, format: ExportFormat, language: string) {
   const stem = filename(note.title)
   const prefix = note.title.trim()
   if (format === 'zip') return exportBackup([note], `${stem}.zip`)
+  if (format === 'rtf') {
+    const rtfImages: RtfImageInput[] = []
+    for (const image of note.images ?? []) {
+      const converted = await toRtfImage(image)
+      if (converted) rtfImages.push(converted)
+    }
+    const rtf = noteToRtf(note, rtfImages)
+    saveFile(new Blob([rtf], { type: 'application/rtf' }), `${stem}.rtf`)
+    return
+  }
   if (format === 'md' || format === 'txt') {
     const text = prefix ? `${format === 'md' ? '# ' : ''}${prefix}\n\n` : ''
     const content = format === 'md' ? noteMarkdown(note) : stripImageLines(androidPlainText(note))

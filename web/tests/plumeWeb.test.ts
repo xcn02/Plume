@@ -1,5 +1,47 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      context.parentURL?.startsWith('file:') &&
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.[a-z]+$/i.test(specifier)
+    ) {
+      const candidate = new URL(`${specifier}.ts`, context.parentURL)
+      if (existsSync(fileURLToPath(candidate))) {
+        return nextResolve(`${specifier}.ts`, context)
+      }
+    }
+    if (specifier === 'idb') {
+      return { url: 'node-test://idb', shortCircuit: true }
+    }
+    if (specifier === 'dompurify') {
+      return { url: 'node-test://dompurify', shortCircuit: true }
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url === 'node-test://idb') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: 'export const openDB = async () => ({ get: async () => undefined, put: async () => {}, delete: async () => {}, getAll: async () => [], transaction: () => ({ store: { put: async () => {}, delete: async () => {} }, done: Promise.resolve() }) });',
+      }
+    }
+    if (url === 'node-test://dompurify') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: 'export default { addHook: () => {}, sanitize: (html) => html };',
+      }
+    }
+    return nextLoad(url, context)
+  },
+})
 
 // Minimal browser globals for pure-module tests in Node
 const storage = new Map<string, string>()
@@ -8,6 +50,29 @@ Object.assign(globalThis, {
     getItem: (k: string) => storage.get(k) ?? null,
     setItem: (k: string, v: string) => { storage.set(k, v) },
     removeItem: (k: string) => { storage.delete(k) },
+  },
+  document: {
+    createElement: (tag: string) => {
+      if (tag !== 'template') return {}
+      let rawHtml = ''
+      return {
+        set innerHTML(v: string) { rawHtml = v },
+        get innerHTML() { return rawHtml },
+        get content() {
+          const textContent = rawHtml
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/(p|li|h[1-6]|pre|blockquote)>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&nbsp;/g, ' ')
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+          return { textContent }
+        },
+      }
+    },
   },
 })
 
@@ -212,4 +277,60 @@ test('Simple Sticky Notes RTF & SQLite Notes.db parser filters deleted notes and
   walDb[18] = 2
   assert.throws(() => parseStickyNotesDb(walDb), StickyNotesWalError)
 })
+
+const { noteToRtf } = await import('../src/rtfExport.ts')
+
+test('noteToRtf exports Markdown and Simple HTML notes with formatting and embedded PNG/JPEG images', () => {
+  const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+
+  const mdNote = {
+    id: 'md-1',
+    title: 'Compte rendu',
+    content: '# Réunion\nTexte **gras** et *italique*\n- [x] Validé\n![Image](.plume-assets/shot.png)\nFin',
+    html: null,
+    type: 'MARKDOWN' as const,
+    color: 'SAGE' as const,
+    tags: ['travail'],
+    pinned: false,
+    deleted: false,
+    createdAt: 1000,
+    updatedAt: 2000,
+  }
+  const mdRtf = noteToRtf(mdNote, [
+    { filename: 'shot.png', mimeType: 'image/png', bytes: fakePng, width: 800, height: 600, displayWidthPercent: 60 },
+    { filename: 'extra.jpg', mimeType: 'image/jpeg', bytes: fakeJpeg, width: 640, height: 480, displayWidthPercent: 92 },
+  ])
+  assert.ok(mdRtf.startsWith('{\\rtf1\\ansi'))
+  assert.ok(mdRtf.includes('{\\fonttbl'))
+  assert.ok(mdRtf.includes('{\\colortbl'))
+  assert.ok(mdRtf.includes('Compte rendu'))
+  assert.ok(mdRtf.includes('{\\b gras}'))
+  assert.ok(mdRtf.includes('{\\i italique}'))
+  assert.ok(mdRtf.includes('\\pict\\pngblip'))
+  assert.ok(mdRtf.includes('89504e470d0a1a0a'))
+  assert.ok(mdRtf.includes('\\pict\\jpegblip'))
+  assert.ok(mdRtf.includes('ffd8ffe00010'))
+
+  const simpleNote = {
+    id: 'simple-1',
+    title: 'Note Simple',
+    content: 'Rouge et jaune\n![Image](.plume-assets/shot.png)',
+    html: '<p><span style="color:#c14e22"><strong>Rouge</strong></span> et <mark style="background:#fff176">jaune</mark></p><p><span data-plume-image="shot.png">![Image](.plume-assets/shot.png)</span></p>',
+    type: 'SIMPLE' as const,
+    color: 'PAPER' as const,
+    tags: [],
+    pinned: false,
+    deleted: false,
+    createdAt: 1000,
+    updatedAt: 2000,
+  }
+  const simpleRtf = noteToRtf(simpleNote, [
+    { filename: 'shot.png', mimeType: 'image/png', bytes: fakePng, width: 400, height: 300, displayWidthPercent: 75 },
+  ])
+  assert.ok(simpleRtf.includes('\\red193\\green78\\blue34'))
+  assert.ok(simpleRtf.includes('\\highlight'))
+  assert.ok(simpleRtf.includes('\\pict\\pngblip'))
+})
+
 

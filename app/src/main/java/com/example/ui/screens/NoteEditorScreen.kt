@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -227,6 +228,11 @@ fun NoteEditorScreen(
     var pendingExportFormat by remember { mutableStateOf(NoteExportFormat.MARKDOWN) }
     val exportMdLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) onExportToUri(uri, pendingExportFormat)
+    }
+    val exportRtfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/rtf")
     ) { uri ->
         if (uri != null) onExportToUri(uri, pendingExportFormat)
     }
@@ -1406,6 +1412,43 @@ fun NoteEditorScreen(
                                                 onOpenViewer = { viewerAttachmentIndex = seg.attachmentIndex },
                                                 onResize = { pct -> onResizeAttachment(seg.attachment.id, pct) },
                                                 onShiftDown = { onInsertNewlineBeforeOffset(seg.lineStartOffset) },
+                                                onCopy = {
+                                                    scope.launch {
+                                                        val uri = imageAttachmentManager.createClipboardImageUri(seg.attachment, vaultKey)
+                                                        if (uri != null) {
+                                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "Plume Image", uri))
+                                                            Toast.makeText(context, strings.imageCopiedToast, Toast.LENGTH_SHORT).show()
+                                                        } else {
+                                                            Toast.makeText(context, strings.imageImportError, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                },
+                                                onCut = {
+                                                    scope.launch {
+                                                        val uri = imageAttachmentManager.createClipboardImageUri(seg.attachment, vaultKey)
+                                                        if (uri != null) {
+                                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "Plume Image", uri))
+                                                            Toast.makeText(context, strings.imageCopiedToast, Toast.LENGTH_SHORT).show()
+                                                            if (selectedAttachmentId == seg.attachment.id) {
+                                                                selectedAttachmentId = null
+                                                            }
+                                                            onRemoveAttachment(seg.attachment.id)
+                                                        } else {
+                                                            Toast.makeText(context, strings.imageImportError, Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    }
+                                                },
+                                                onPasteClipboard = {
+                                                    if (!uiState.isExternalFile && !note.isReadOnly) {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                                        if (clipUris.isNotEmpty()) {
+                                                            onAddImagesFromUris(clipUris, seg.lineEndOffset)
+                                                        }
+                                                    }
+                                                },
                                                 onDelete = {
                                                     if (selectedAttachmentId == seg.attachment.id) {
                                                         selectedAttachmentId = null
@@ -1647,6 +1690,7 @@ fun NoteEditorScreen(
                         val suggestedName = NoteExportFormatter.buildExportFilename(note, format)
                         when (format) {
                             NoteExportFormat.MARKDOWN -> exportMdLauncher.launch(suggestedName)
+                            NoteExportFormat.RTF -> exportRtfLauncher.launch(suggestedName)
                             NoteExportFormat.HTML -> exportHtmlLauncher.launch(suggestedName)
                             NoteExportFormat.PDF -> exportPdfLauncher.launch(suggestedName)
                             NoteExportFormat.TEXT -> exportTxtLauncher.launch(suggestedName)

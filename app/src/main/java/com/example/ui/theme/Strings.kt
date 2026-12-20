@@ -253,7 +253,9 @@ data class EditorRichStrings(
     val pasteImageFromClipboardAction: String = "Coller depuis le presse-papiers",
     val downloadImageAction: String = "Télécharger l'image",
     val imageDownloadedToast: String = "Image enregistrée dans Téléchargements",
-    val imageDownloadError: String = "Impossible de télécharger l'image"
+    val imageDownloadError: String = "Impossible de télécharger l'image",
+    val copyImageAction: String = "Copier l'image",
+    val imageCopiedToast: String = "Image copiée dans le presse-papiers"
 )
 
 @Immutable
@@ -283,6 +285,8 @@ data class WorkspaceExportStrings(
     val exportFormatTitle: String,
     val exportFormatMd: String,
     val exportFormatMdDesc: String,
+    val exportFormatRtf: String,
+    val exportFormatRtfDesc: String,
     val exportFormatHtml: String,
     val exportFormatHtmlDesc: String,
     val exportFormatPdf: String,
@@ -549,6 +553,8 @@ class PlumeStrings(
     val exportFormatTitle: String get() = workspace.exportFormatTitle
     val exportFormatMd: String get() = workspace.exportFormatMd
     val exportFormatMdDesc: String get() = workspace.exportFormatMdDesc
+    val exportFormatRtf: String get() = workspace.exportFormatRtf
+    val exportFormatRtfDesc: String get() = workspace.exportFormatRtfDesc
     val exportFormatHtml: String get() = workspace.exportFormatHtml
     val exportFormatHtmlDesc: String get() = workspace.exportFormatHtmlDesc
     val exportFormatPdf: String get() = workspace.exportFormatPdf
@@ -628,6 +634,8 @@ class PlumeStrings(
     val downloadImageAction: String get() = editor.downloadImageAction
     val imageDownloadedToast: String get() = editor.imageDownloadedToast
     val imageDownloadError: String get() = editor.imageDownloadError
+    val copyImageAction: String get() = editor.copyImageAction
+    val imageCopiedToast: String get() = editor.imageCopiedToast
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -892,7 +900,9 @@ val FrenchStrings = PlumeStrings(
         pasteImageFromClipboardAction = "Coller depuis le presse-papiers",
         downloadImageAction = "Télécharger l'image",
         imageDownloadedToast = "Image enregistrée dans Téléchargements",
-        imageDownloadError = "Impossible de télécharger l'image"
+        imageDownloadError = "Impossible de télécharger l'image",
+        copyImageAction = "Copier l'image",
+        imageCopiedToast = "Image copiée dans le presse-papiers"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -920,6 +930,8 @@ val FrenchStrings = PlumeStrings(
         exportFormatTitle = "Exporter la note",
         exportFormatMd = "Markdown (.md)",
         exportFormatMdDesc = "Conserve titres, gras, italique, surlignage et listes",
+        exportFormatRtf = "Document RTF (.rtf)",
+        exportFormatRtfDesc = "Éditable avec mise en forme et images intégrées",
         exportFormatHtml = "Page Web HTML (.html)",
         exportFormatHtmlDesc = "Conserve toute la mise en page, couleurs et polices",
         exportFormatPdf = "Document PDF (.pdf)",
@@ -1201,7 +1213,9 @@ val EnglishStrings = PlumeStrings(
         pasteImageFromClipboardAction = "Paste from clipboard",
         downloadImageAction = "Download image",
         imageDownloadedToast = "Image saved to Downloads",
-        imageDownloadError = "Could not download image"
+        imageDownloadError = "Could not download image",
+        copyImageAction = "Copy image",
+        imageCopiedToast = "Image copied to clipboard"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",
@@ -1229,6 +1243,8 @@ val EnglishStrings = PlumeStrings(
         exportFormatTitle = "Export note",
         exportFormatMd = "Markdown (.md)",
         exportFormatMdDesc = "Preserves headings, bold, italic, highlights & lists",
+        exportFormatRtf = "RTF Document (.rtf)",
+        exportFormatRtfDesc = "Editable document with formatting and embedded images",
         exportFormatHtml = "HTML Web Page (.html)",
         exportFormatHtmlDesc = "Preserves full layout, colors, and fonts",
         exportFormatPdf = "PDF Document (.pdf)",

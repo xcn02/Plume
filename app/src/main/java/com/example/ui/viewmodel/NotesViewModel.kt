@@ -451,12 +451,14 @@ class NotesViewModel(
 
     suspend fun prepareShareExportIntent(note: Note, format: NoteExportFormat): Intent {
         val latest = notesRepository.getNoteById(note.id) ?: note
-        return backupManager.createShareExportIntent(latest, format)
+        val vaultKey = if (latest.isVaulted) notesRepository.getActiveVaultKey() else null
+        return backupManager.createShareExportIntent(latest, format, vaultKey)
     }
 
     suspend fun exportNoteToUri(note: Note, destUri: Uri, format: NoteExportFormat): Result<Unit> {
         val latest = notesRepository.getNoteById(note.id) ?: note
-        return backupManager.exportNoteToUri(latest, destUri, format)
+        val vaultKey = if (latest.isVaulted) notesRepository.getActiveVaultKey() else null
+        return backupManager.exportNoteToUri(latest, destUri, format, vaultKey)
     }
 
     fun updateInlineExternalContent(uriString: String, newContent: String) {

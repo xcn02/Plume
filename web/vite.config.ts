@@ -30,6 +30,11 @@ export default defineConfig({
         { src: 'plume-512.png', sizes: '512x512', type: 'image/png' },
       ],
     },
-    workbox: { globPatterns: ['**/*.{html,js,css,png,ttf,woff2,wasm,webmanifest}'] },
+    workbox: {
+      cleanupOutdatedCaches: true,
+      clientsClaim: true,
+      skipWaiting: true,
+      globPatterns: ['**/*.{html,js,css,png,ttf,woff2,wasm,webmanifest}'],
+    },
   })],
 })

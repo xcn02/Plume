@@ -376,7 +376,7 @@ export function SettingsView(props: SettingsProps) {
 
       <section className="setting-card credits-card">
         <div className="credits-header">
-          <span className="credits-badge"><ShieldCheck size={18} /> Plume v1.5 · Web</span>
+          <span className="credits-badge"><ShieldCheck size={18} /> Plume v1.6 · Web</span>
         </div>
         <h2>{tr('À propos & Crédits')}</h2>
         <p>{tr('Carnet de notes hors ligne minimaliste : texte enrichi, Markdown, coffre-fort chiffré AES-256 et synchronisation libre.')}</p>
