@@ -2,10 +2,12 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -85,10 +89,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
@@ -280,6 +288,7 @@ object InlineNoteMediaHelper {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InlineNoteImageBlock(
     attachment: NoteAttachment,
@@ -298,6 +307,8 @@ fun InlineNoteImageBlock(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val focusRequester = remember(attachment.id) { FocusRequester() }
     val aspect = if (attachment.width > 0 && attachment.height > 0) {
@@ -310,6 +321,8 @@ fun InlineNoteImageBlock(
         mutableFloatStateOf(attachment.displayWidthPercent.coerceIn(25, 100).toFloat())
     }
     var isDragging by remember(attachment.id) { mutableStateOf(false) }
+    var showContextMenu by remember(attachment.id) { mutableStateOf(false) }
+    var hasClipboardImage by remember(attachment.id) { mutableStateOf(false) }
 
     LaunchedEffect(isSelected) {
         if (isSelected && !readOnly) {
@@ -402,13 +415,24 @@ fun InlineNoteImageBlock(
                                     )
                             }
                         )
-                        .clickable {
-                            if (readOnly || isSelected) {
-                                onOpenViewer()
-                            } else {
-                                onSelect()
+                        .combinedClickable(
+                            onClick = {
+                                showContextMenu = false
+                                if (readOnly || isSelected) {
+                                    onOpenViewer()
+                                } else {
+                                    onSelect()
+                                }
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (!isSelected && !readOnly) {
+                                    onSelect()
+                                }
+                                hasClipboardImage = !readOnly && SmartPasteHelper.hasClipboardImage(context)
+                                showContextMenu = true
                             }
-                        }
+                        )
                         .testTag("inline_image_${attachment.id}")
                 ) {
                     AttachmentThumbnailImage(
@@ -479,6 +503,76 @@ fun InlineNoteImageBlock(
                                     .background(Color.White, RectangleShape)
                                     .border(1.5.dp, borderColor, RectangleShape)
                             )
+                        }
+                    }
+                }
+
+                if (showContextMenu) {
+                    Popup(
+                        alignment = Alignment.TopStart,
+                        offset = IntOffset(0, with(density) { (-54).dp.roundToPx() }),
+                        onDismissRequest = { showContextMenu = false },
+                        properties = PopupProperties(focusable = true)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 4.dp,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                            modifier = Modifier.testTag("inline_image_context_menu_${attachment.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        showContextMenu = false
+                                        onCopy()
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("inline_image_menu_copy_${attachment.id}")
+                                ) {
+                                    Text(
+                                        text = strings.copyShortAction,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                if (!readOnly) {
+                                    TextButton(
+                                        onClick = {
+                                            showContextMenu = false
+                                            onCut()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("inline_image_menu_cut_${attachment.id}")
+                                    ) {
+                                        Text(
+                                            text = strings.cutShortAction,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                                if (!readOnly && hasClipboardImage) {
+                                    TextButton(
+                                        onClick = {
+                                            showContextMenu = false
+                                            onPasteClipboard()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("inline_image_menu_paste_${attachment.id}")
+                                    ) {
+                                        Text(
+                                            text = strings.pasteShortAction,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

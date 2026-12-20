@@ -154,6 +154,7 @@ import com.example.ui.components.RichTextCodec
 import com.example.ui.components.RichTextStyleState
 import com.example.ui.components.SimpleRichTextVisualTransformation
 import com.example.ui.components.SmartColorAdvisor
+import com.example.ui.components.RichImageClipboardScope
 import com.example.ui.components.SmartPasteHelper
 import com.example.ui.components.SmartPasteResult
 import com.example.ui.components.TemplateEditorDialog
@@ -1346,51 +1347,58 @@ fun NoteEditorScreen(
                                 }
                             }
 
-                            BasicTextField(
-                                value = bodyFieldValue,
-                                onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
-                                textStyle = bodyTextStyle,
-                                visualTransformation = visualTransformation,
-                                cursorBrush = SolidColor(note.color.accent),
-                                onTextLayout = { bodyTextLayout = it },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 320.dp)
-                                    .contentReceiver(bodyContentReceiver)
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown &&
-                                            keyEvent.isCtrlPressed &&
-                                            keyEvent.key == Key.V &&
-                                            !uiState.isExternalFile &&
-                                            !note.isReadOnly
-                                        ) {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
-                                            if (clipUris.isNotEmpty()) {
-                                                onAddImagesFromUris(clipUris, bodyFieldValue.selection.max)
-                                                return@onPreviewKeyEvent true
-                                            }
-                                        }
-                                        false
-                                    }
-                                    .onGloballyPositioned { bodyTopY = it.positionInParent().y }
-                                    .testTag("editor_body_input"),
-                                decorationBox = { inner ->
-                                    if (bodyFieldValue.text.isEmpty()) {
-                                        Text(
-                                            text = if (note.type == NoteType.MARKDOWN) {
-                                                strings.markdownBodyPlaceholder
-                                            } else {
-                                                strings.simpleBodyPlaceholder
-                                            },
-                                            style = bodyTextStyle.copy(
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                            )
-                                        )
-                                    }
-                                    inner()
+                            RichImageClipboardScope(
+                                enabled = !uiState.isExternalFile && !note.isReadOnly,
+                                onPasteImages = { uris ->
+                                    onAddImagesFromUris(uris, bodyFieldValue.selection.max)
                                 }
-                            )
+                            ) {
+                                BasicTextField(
+                                    value = bodyFieldValue,
+                                    onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
+                                    textStyle = bodyTextStyle,
+                                    visualTransformation = visualTransformation,
+                                    cursorBrush = SolidColor(note.color.accent),
+                                    onTextLayout = { bodyTextLayout = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 320.dp)
+                                        .contentReceiver(bodyContentReceiver)
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                keyEvent.isCtrlPressed &&
+                                                keyEvent.key == Key.V &&
+                                                !uiState.isExternalFile &&
+                                                !note.isReadOnly
+                                            ) {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                                if (clipUris.isNotEmpty()) {
+                                                    onAddImagesFromUris(clipUris, bodyFieldValue.selection.max)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                            }
+                                            false
+                                        }
+                                        .onGloballyPositioned { bodyTopY = it.positionInParent().y }
+                                        .testTag("editor_body_input"),
+                                    decorationBox = { inner ->
+                                        if (bodyFieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = if (note.type == NoteType.MARKDOWN) {
+                                                    strings.markdownBodyPlaceholder
+                                                } else {
+                                                    strings.simpleBodyPlaceholder
+                                                },
+                                                style = bodyTextStyle.copy(
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                )
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                            }
                         } else {
                             Column(
                                 modifier = Modifier
@@ -1541,65 +1549,74 @@ fun NoteEditorScreen(
                                                 }
                                             }
 
-                                            BasicTextField(
-                                                value = localField,
-                                                onValueChange = { updatedLocal ->
-                                                    val currentFull = note.content
-                                                    val safeStart = seg.startOffset.coerceIn(0, currentFull.length)
-                                                    val safeEnd = seg.endOffset.coerceIn(safeStart, currentFull.length)
-                                                    val needsLeadingNl = safeStart == currentFull.length &&
-                                                        safeStart > 0 &&
-                                                        currentFull[safeStart - 1] != '\n' &&
-                                                        updatedLocal.text.isNotEmpty()
-                                                    val prefix = if (needsLeadingNl) "\n" else ""
-                                                    val newFullText = currentFull.substring(0, safeStart) +
-                                                        prefix + updatedLocal.text +
-                                                        currentFull.substring(safeEnd)
-                                                    val baseOff = safeStart + prefix.length
-                                                    val globalSel = TextRange(
-                                                        (baseOff + updatedLocal.selection.start).coerceIn(0, newFullText.length),
-                                                        (baseOff + updatedLocal.selection.end).coerceIn(0, newFullText.length)
-                                                    )
-                                                    val prevText = localField.text
-                                                    localField = updatedLocal
-                                                    if (updatedLocal.text == prevText) {
-                                                        bodyFieldValue = bodyFieldValue.copy(selection = globalSel)
-                                                    } else {
-                                                        handleBodyValueChange(
-                                                            TextFieldValue(newFullText, globalSel),
-                                                            checkNativePaste = true
+                                            RichImageClipboardScope(
+                                                enabled = !uiState.isExternalFile && !note.isReadOnly,
+                                                onPasteImages = { uris ->
+                                                    val offset = (seg.startOffset + localField.selection.max)
+                                                        .coerceIn(0, note.content.length)
+                                                    onAddImagesFromUris(uris, offset)
+                                                }
+                                            ) {
+                                                BasicTextField(
+                                                    value = localField,
+                                                    onValueChange = { updatedLocal ->
+                                                        val currentFull = note.content
+                                                        val safeStart = seg.startOffset.coerceIn(0, currentFull.length)
+                                                        val safeEnd = seg.endOffset.coerceIn(safeStart, currentFull.length)
+                                                        val needsLeadingNl = safeStart == currentFull.length &&
+                                                            safeStart > 0 &&
+                                                            currentFull[safeStart - 1] != '\n' &&
+                                                            updatedLocal.text.isNotEmpty()
+                                                        val prefix = if (needsLeadingNl) "\n" else ""
+                                                        val newFullText = currentFull.substring(0, safeStart) +
+                                                            prefix + updatedLocal.text +
+                                                            currentFull.substring(safeEnd)
+                                                        val baseOff = safeStart + prefix.length
+                                                        val globalSel = TextRange(
+                                                            (baseOff + updatedLocal.selection.start).coerceIn(0, newFullText.length),
+                                                            (baseOff + updatedLocal.selection.end).coerceIn(0, newFullText.length)
                                                         )
-                                                    }
-                                                },
-                                                textStyle = bodyTextStyle,
-                                                visualTransformation = segVisual,
-                                                cursorBrush = SolidColor(note.color.accent),
-                                                onTextLayout = { segmentLayouts[seg.id] = it },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = if (isLastSeg) 140.dp else 28.dp)
-                                                    .contentReceiver(segContentReceiver)
-                                                    .onPreviewKeyEvent { keyEvent ->
-                                                        if (keyEvent.type == KeyEventType.KeyDown &&
-                                                            keyEvent.isCtrlPressed &&
-                                                            keyEvent.key == Key.V &&
-                                                            !uiState.isExternalFile &&
-                                                            !note.isReadOnly
-                                                        ) {
-                                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                            val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
-                                                            if (clipUris.isNotEmpty()) {
-                                                                val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
-                                                                onAddImagesFromUris(clipUris, offset)
-                                                                return@onPreviewKeyEvent true
-                                                            }
+                                                        val prevText = localField.text
+                                                        localField = updatedLocal
+                                                        if (updatedLocal.text == prevText) {
+                                                            bodyFieldValue = bodyFieldValue.copy(selection = globalSel)
+                                                        } else {
+                                                            handleBodyValueChange(
+                                                                TextFieldValue(newFullText, globalSel),
+                                                                checkNativePaste = true
+                                                            )
                                                         }
-                                                        false
-                                                    }
-                                                    .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
-                                                    .onGloballyPositioned { segmentTopYs[seg.id] = it.positionInParent().y }
-                                                    .testTag("editor_segment_${seg.id}")
-                                            )
+                                                    },
+                                                    textStyle = bodyTextStyle,
+                                                    visualTransformation = segVisual,
+                                                    cursorBrush = SolidColor(note.color.accent),
+                                                    onTextLayout = { segmentLayouts[seg.id] = it },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .defaultMinSize(minHeight = if (isLastSeg) 140.dp else 28.dp)
+                                                        .contentReceiver(segContentReceiver)
+                                                        .onPreviewKeyEvent { keyEvent ->
+                                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                                keyEvent.isCtrlPressed &&
+                                                                keyEvent.key == Key.V &&
+                                                                !uiState.isExternalFile &&
+                                                                !note.isReadOnly
+                                                            ) {
+                                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                                val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                                                if (clipUris.isNotEmpty()) {
+                                                                    val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
+                                                                    onAddImagesFromUris(clipUris, offset)
+                                                                    return@onPreviewKeyEvent true
+                                                                }
+                                                            }
+                                                            false
+                                                        }
+                                                        .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
+                                                        .onGloballyPositioned { segmentTopYs[seg.id] = it.positionInParent().y }
+                                                        .testTag("editor_segment_${seg.id}")
+                                                )
+                                            }
                                         }
                                     }
                                 }

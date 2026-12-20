@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.BulletSpan
@@ -15,7 +16,21 @@ import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
 import android.text.style.UnderlineSpan
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.core.text.HtmlCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
 import com.example.data.model.NoteType
 
 sealed interface SmartPasteResult {
@@ -287,5 +302,108 @@ object SmartPasteHelper {
         }
 
         return sb.toString().replace(Regex("\n{3,}"), "\n\n").trimEnd()
+    }
+}
+
+private val ACCEPTED_IME_IMAGE_MIME_TYPES = arrayOf(
+    "image/*",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif"
+)
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun RichImageClipboardScope(
+    enabled: Boolean,
+    onPasteImages: (List<Uri>) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val latestOnPaste by rememberUpdatedState(onPasteImages)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val delegateToolbar = LocalTextToolbar.current
+
+    val imageAwareToolbar = remember(delegateToolbar, context) {
+        object : TextToolbar {
+            override val status: TextToolbarStatus
+                get() = delegateToolbar.status
+
+            override fun showMenu(
+                rect: Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?
+            ) {
+                val clipUris = if (latestEnabled) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                } else {
+                    emptyList()
+                }
+                val effectivePaste = if (onPasteRequested != null) {
+                    onPasteRequested
+                } else if (clipUris.isNotEmpty()) {
+                    {
+                        latestOnPaste(clipUris)
+                        delegateToolbar.hide()
+                    }
+                } else {
+                    null
+                }
+                delegateToolbar.showMenu(
+                    rect = rect,
+                    onCopyRequested = onCopyRequested,
+                    onPasteRequested = effectivePaste,
+                    onCutRequested = onCutRequested,
+                    onSelectAllRequested = onSelectAllRequested
+                )
+            }
+
+            override fun hide() {
+                delegateToolbar.hide()
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalTextToolbar provides imageAwareToolbar) {
+        InterceptPlatformTextInput(
+            interceptor = { request, nextHandler ->
+                nextHandler.startInputMethod { outAttrs ->
+                    val baseIc = request.createInputConnection(outAttrs)
+                    if (!latestEnabled || baseIc == null) {
+                        baseIc
+                    } else {
+                        EditorInfoCompat.setContentMimeTypes(outAttrs, ACCEPTED_IME_IMAGE_MIME_TYPES)
+                        @Suppress("DEPRECATION")
+                        InputConnectionCompat.createWrapper(baseIc, outAttrs) { inputContentInfo, flags, _ ->
+                            if (!latestEnabled) return@createWrapper false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1 &&
+                                (flags and InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0
+                            ) {
+                                runCatching { inputContentInfo.requestPermission() }
+                                    .onFailure { return@createWrapper false }
+                            }
+                            val mimeMatch = (0 until inputContentInfo.description.mimeTypeCount).any { idx ->
+                                inputContentInfo.description.getMimeType(idx).startsWith("image/", ignoreCase = true)
+                            }
+                            val resolvedMime = runCatching {
+                                context.contentResolver.getType(inputContentInfo.contentUri)
+                            }.getOrNull()
+                            if (mimeMatch || resolvedMime?.startsWith("image/", ignoreCase = true) == true) {
+                                latestOnPaste(listOf(inputContentInfo.contentUri))
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }
+            }
+        ) {
+            content()
+        }
     }
 }

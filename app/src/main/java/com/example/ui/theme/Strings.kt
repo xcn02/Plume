@@ -255,7 +255,10 @@ data class EditorRichStrings(
     val imageDownloadedToast: String = "Image enregistrée dans Téléchargements",
     val imageDownloadError: String = "Impossible de télécharger l'image",
     val copyImageAction: String = "Copier l'image",
-    val imageCopiedToast: String = "Image copiée dans le presse-papiers"
+    val imageCopiedToast: String = "Image copiée dans le presse-papiers",
+    val copyShortAction: String = "Copier",
+    val cutShortAction: String = "Couper",
+    val pasteShortAction: String = "Coller"
 )
 
 @Immutable
@@ -636,6 +639,9 @@ class PlumeStrings(
     val imageDownloadError: String get() = editor.imageDownloadError
     val copyImageAction: String get() = editor.copyImageAction
     val imageCopiedToast: String get() = editor.imageCopiedToast
+    val copyShortAction: String get() = editor.copyShortAction
+    val cutShortAction: String get() = editor.cutShortAction
+    val pasteShortAction: String get() = editor.pasteShortAction
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -902,7 +908,10 @@ val FrenchStrings = PlumeStrings(
         imageDownloadedToast = "Image enregistrée dans Téléchargements",
         imageDownloadError = "Impossible de télécharger l'image",
         copyImageAction = "Copier l'image",
-        imageCopiedToast = "Image copiée dans le presse-papiers"
+        imageCopiedToast = "Image copiée dans le presse-papiers",
+        copyShortAction = "Copier",
+        cutShortAction = "Couper",
+        pasteShortAction = "Coller"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1215,7 +1224,10 @@ val EnglishStrings = PlumeStrings(
         imageDownloadedToast = "Image saved to Downloads",
         imageDownloadError = "Could not download image",
         copyImageAction = "Copy image",
-        imageCopiedToast = "Image copied to clipboard"
+        imageCopiedToast = "Image copied to clipboard",
+        copyShortAction = "Copy",
+        cutShortAction = "Cut",
+        pasteShortAction = "Paste"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",
