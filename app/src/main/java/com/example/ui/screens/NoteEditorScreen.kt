@@ -116,6 +116,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -135,12 +136,17 @@ import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.NoteExportFormatter
 import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.ColorPickerSheet
+import com.example.ui.components.DetectedLink
+import com.example.ui.components.DetectedLinkBar
+import com.example.ui.components.EditorLinkDraft
 import com.example.ui.components.FullscreenImageViewerDialog
 import com.example.ui.components.ImageSourcePickerSheet
 import com.example.ui.components.InNoteSearchHelper
 import com.example.ui.components.InlineNoteImageBlock
 import com.example.ui.components.InlineNoteMediaHelper
+import com.example.ui.components.InsertEditLinkDialog
 import com.example.ui.components.InteractiveChecklistEditor
+import com.example.ui.components.LinkDetectorHelper
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
 import com.example.ui.components.MarkdownToolbar
@@ -218,8 +224,18 @@ fun NoteEditorScreen(
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    fun openUrlSafe(rawUrl: String) {
+        val target = LinkDetectorHelper.normalizeUrl(rawUrl) ?: rawUrl
+        runCatching { uriHandler.openUri(target) }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            }
+        }
+    }
 
     val saveAsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/markdown")
@@ -367,6 +383,7 @@ fun NoteEditorScreen(
             var findQuery by remember(note.id) { mutableStateOf("") }
             var activeMatchIdx by remember(note.id) { mutableIntStateOf(0) }
             var selectedAttachmentId by remember(note.id) { mutableStateOf<String?>(null) }
+            var linkEditorState by remember(note.id) { mutableStateOf<EditorLinkDraft?>(null) }
             val editorScrollState = rememberScrollState()
             var bodyTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
             var bodyTopY by remember(note.id) { mutableFloatStateOf(0f) }
@@ -851,13 +868,87 @@ fun NoteEditorScreen(
                 },
                 bottomBar = {
                     if (!uiState.isPreviewMode && !uiState.isChecklistMode && !note.isReadOnly) {
-                        MarkdownToolbar(
-                            noteType = note.type,
-                            value = bodyFieldValue,
-                            onValueChange = { updated ->
-                                handleBodyValueChange(updated, checkNativePaste = false)
-                                externalSyncVersion++
-                            },
+                        val cursorDetectedLink = remember(
+                            bodyFieldValue.text,
+                            bodyFieldValue.selection,
+                            note.type,
+                            richSpans
+                        ) {
+                            LinkDetectorHelper.findLinkAtOffset(
+                                text = bodyFieldValue.text,
+                                offset = bodyFieldValue.selection.start,
+                                isMarkdown = note.type == NoteType.MARKDOWN,
+                                richSpans = if (note.type == NoteType.SIMPLE) richSpans else emptyList()
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .imePadding()
+                                .navigationBarsPadding()
+                        ) {
+                            fun openLinkDialogForSelectionOrLink(explicitExisting: DetectedLink? = cursorDetectedLink) {
+                                if (explicitExisting != null) {
+                                    linkEditorState = EditorLinkDraft(
+                                        initialLabel = explicitExisting.label,
+                                        initialUrl = explicitExisting.url,
+                                        selectionStart = explicitExisting.start,
+                                        selectionEnd = explicitExisting.end,
+                                        existingLink = explicitExisting
+                                    )
+                                    return
+                                }
+                                val selMin = bodyFieldValue.selection.min
+                                val selMax = bodyFieldValue.selection.max
+                                if (selMax > selMin) {
+                                    val selectedText = bodyFieldValue.text.substring(selMin, selMax)
+                                    linkEditorState = EditorLinkDraft(
+                                        initialLabel = selectedText,
+                                        initialUrl = LinkDetectorHelper.normalizeUserLinkInput(selectedText) ?: "",
+                                        selectionStart = selMin,
+                                        selectionEnd = selMax,
+                                        existingLink = null
+                                    )
+                                } else {
+                                    val bareToken = LinkDetectorHelper.findBareDomainTokenAt(
+                                        bodyFieldValue.text,
+                                        selMin
+                                    )
+                                    linkEditorState = if (bareToken != null) {
+                                        EditorLinkDraft(
+                                            initialLabel = bareToken.label,
+                                            initialUrl = bareToken.url,
+                                            selectionStart = bareToken.start,
+                                            selectionEnd = bareToken.end,
+                                            existingLink = null
+                                        )
+                                    } else {
+                                        EditorLinkDraft(
+                                            initialLabel = "",
+                                            initialUrl = "",
+                                            selectionStart = selMin,
+                                            selectionEnd = selMax,
+                                            existingLink = null
+                                        )
+                                    }
+                                }
+                            }
+                            DetectedLinkBar(
+                                link = cursorDetectedLink,
+                                onOpenUrl = { url -> openUrlSafe(url) },
+                                onCopyUrl = { url ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                                    Toast.makeText(context, strings.linkCopiedToast, Toast.LENGTH_SHORT).show()
+                                },
+                                onEditLink = { existing -> openLinkDialogForSelectionOrLink(existing) }
+                            )
+                            MarkdownToolbar(
+                                noteType = note.type,
+                                value = bodyFieldValue,
+                                onValueChange = { updated ->
+                                    handleBodyValueChange(updated, checkNativePaste = false)
+                                    externalSyncVersion++
+                                },
                             canUndo = uiState.canUndo,
                             canRedo = uiState.canRedo,
                             onUndo = onUndo,
@@ -980,10 +1071,10 @@ fun NoteEditorScreen(
                                     showImageSourceSheet = true
                                 }
                             } else null,
-                            modifier = Modifier
-                                .imePadding()
-                                .navigationBarsPadding()
+                            hasActiveLink = cursorDetectedLink != null,
+                            onOpenLinkEditor = { openLinkDialogForSelectionOrLink(cursorDetectedLink) }
                         )
+                        }
                     }
                 }
             ) { innerPadding ->
@@ -1799,6 +1890,67 @@ fun NoteEditorScreen(
                         }
                     } else null,
                     onDismiss = { showImageSourceSheet = false }
+                )
+            }
+
+            val activeLinkDraft = linkEditorState
+            if (activeLinkDraft != null) {
+                InsertEditLinkDialog(
+                    initialLabel = activeLinkDraft.initialLabel,
+                    initialUrl = activeLinkDraft.initialUrl,
+                    isEditingExisting = activeLinkDraft.existingLink != null,
+                    onDismiss = { linkEditorState = null },
+                    onConfirm = { labelInput, urlInput ->
+                        val result = LinkDetectorHelper.applyLinkEdit(
+                            text = bodyFieldValue.text,
+                            spans = richSpans,
+                            isMarkdown = note.type == NoteType.MARKDOWN,
+                            selectionStart = activeLinkDraft.selectionStart,
+                            selectionEnd = activeLinkDraft.selectionEnd,
+                            existingLink = activeLinkDraft.existingLink,
+                            labelInput = labelInput,
+                            urlInput = urlInput
+                        )
+                        if (result != null) {
+                            val (newText, newSpans) = result
+                            val oldLen = bodyFieldValue.text.length
+                            val replaceEnd = (activeLinkDraft.existingLink?.end ?: activeLinkDraft.selectionEnd)
+                                .coerceIn(0, oldLen)
+                            val newCursor = (newText.length - (oldLen - replaceEnd)).coerceIn(0, newText.length)
+                            richSpans = newSpans
+                            lastLocalEditedText = newText
+                            bodyFieldValue = TextFieldValue(newText, TextRange(newCursor))
+                            externalSyncVersion++
+                            if (note.type == NoteType.SIMPLE) {
+                                onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(newSpans))
+                            } else {
+                                onContentChange(newText)
+                            }
+                            if (uiPrefs.smartAutoColorEnabled) onAutoColorCheck()
+                        }
+                        linkEditorState = null
+                    },
+                    onRemove = if (activeLinkDraft.existingLink != null) {
+                        {
+                            val (newText, newSpans) = LinkDetectorHelper.removeLink(
+                                text = bodyFieldValue.text,
+                                spans = richSpans,
+                                isMarkdown = note.type == NoteType.MARKDOWN,
+                                existingLink = activeLinkDraft.existingLink
+                            )
+                            richSpans = newSpans
+                            lastLocalEditedText = newText
+                            val safeSel = bodyFieldValue.selection.start.coerceIn(0, newText.length)
+                            bodyFieldValue = TextFieldValue(newText, TextRange(safeSel))
+                            externalSyncVersion++
+                            if (note.type == NoteType.SIMPLE) {
+                                onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(newSpans))
+                            } else {
+                                onContentChange(newText)
+                            }
+                            linkEditorState = null
+                        }
+                    } else null
                 )
             }
 

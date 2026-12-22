@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   ArrowLeft, Bold, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
-  EllipsisVertical, Eraser, Eye, FileText, FolderOpen, Heading, Highlighter, History,
+  EllipsisVertical, Eraser, ExternalLink, Eye, FileText, FolderOpen, Heading, Highlighter, History,
   Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, ListChecks,
-  ListOrdered, Lock, Minus, NotebookPen, Palette, Pin, Plus, Quote, Redo2, Search,
+  ListOrdered, Lock, Minus, NotebookPen, Palette, Pencil, Pin, Plus, Quote, Redo2, Search,
   Share2, Sparkles, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Unlock, X,
 } from 'lucide-react'
 import { ChecklistEditor } from './ChecklistEditor'
@@ -16,6 +16,10 @@ import {
   hydrateRichImages, markdownToSimpleState, plainRichHtml, rebuildSimpleState,
   simpleSegments, simpleToMarkdown, type SimpleSegment,
 } from './inlineImages'
+import {
+  findBareDomainTokenAt, findMarkdownOrRawLinkAt, hasRawUrl, linkifyHtmlTextNodes,
+  linkifyPlainTextToHtml, normalizeUserLinkInput, normalizeWebUrl,
+} from './linkUtils'
 import { language, local, tr } from './locale'
 import {
   colors, escapeHtml, htmlToText, markdownHtml, noteMarkdown, sanitize,
@@ -112,8 +116,37 @@ export function EditorView({
   const imagePosition = useRef<{ rich: Range | null; richIndex: number; offset: number; afterSimpleSegmentIndex?: number } | undefined>(undefined)
   const copiedImageRef = useRef<Blob | null>(null)
   const [openImage, setOpenImage] = useState<{ id: string }>()
+  type ActiveWebLink = {
+    href: string
+    label: string
+    anchor?: HTMLAnchorElement
+    textNode?: Text
+    start?: number
+    end?: number
+  }
+  type EditingLinkTarget =
+    | {
+        mode: 'rich'
+        anchor: HTMLAnchorElement | null
+        textNode?: Text
+        rangeStart?: number
+        rangeEnd?: number
+        isExisting: boolean
+        canRemove: boolean
+      }
+    | {
+        mode: 'markdown'
+        start: number
+        end: number
+        isExisting: boolean
+        canRemove: boolean
+      }
+
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [linkLabel, setLinkLabel] = useState('')
+  const [editingLinkTarget, setEditingLinkTarget] = useState<EditingLinkTarget | null>(null)
+  const [activeLink, setActiveLink] = useState<ActiveWebLink | null>(null)
+  const [linkCopied, setLinkCopied] = useState(false)
   const selection = useRef<{ range: Range; index: number } | null>(null)
   const markdownSelection = useRef<[number, number] | null>(null)
   const lastRevAt = useRef(0)
@@ -186,6 +219,68 @@ export function EditorView({
     Math.max(25, Math.min(100, Number(image.displayWidthPercent) || 92)),
   ]))
   const editing = note.type === 'SIMPLE' && !viewing && !checklistMode
+
+  useEffect(() => {
+    setActiveLink(null)
+    setLinkCopied(false)
+  }, [note.id, preview, note.readOnly, checklistMode])
+
+  function detectMarkdownLink(field: HTMLTextAreaElement, openOnModClick: boolean, modKey: boolean) {
+    const link = findMarkdownOrRawLinkAt(field.value, field.selectionStart, true)
+    const baseOffset = Number(field.dataset.offset ?? 0)
+    setLinkCopied(false)
+    setActiveLink(link
+      ? { href: link.href, label: link.label, start: baseOffset + link.start, end: baseOffset + link.end }
+      : null)
+    if (openOnModClick && modKey && link && field.selectionStart === field.selectionEnd) {
+      window.open(link.href, '_blank', 'noopener,noreferrer')
+    }
+  }
+
+  function detectRichLink(target: EventTarget | null, openOnModClick: boolean, modKey: boolean): boolean {
+    const anchor = target instanceof Element ? target.closest('a[href]') : null
+    const anchorEl = anchor instanceof HTMLAnchorElement ? anchor : null
+    const anchorHref = anchorEl ? normalizeWebUrl(anchorEl.getAttribute('href') ?? '') : null
+    if (anchorHref && anchorEl) {
+      const label = anchorEl.textContent?.trim() || anchorHref
+      setLinkCopied(false)
+      setActiveLink({ href: anchorHref, label, anchor: anchorEl })
+      if (openOnModClick && modKey) {
+        window.open(anchorHref, '_blank', 'noopener,noreferrer')
+        return true
+      }
+      return false
+    }
+    const sel = window.getSelection()
+    const node = sel?.anchorNode
+    if (node && node.nodeType === Node.TEXT_NODE) {
+      const textNode = node as Text
+      const parentAnchor = textNode.parentElement?.closest('a[href]')
+      const parentAnchorEl = parentAnchor instanceof HTMLAnchorElement ? parentAnchor : null
+      const parentHref = parentAnchorEl ? normalizeWebUrl(parentAnchorEl.getAttribute('href') ?? '') : null
+      if (parentHref && parentAnchorEl) {
+        setLinkCopied(false)
+        setActiveLink({
+          href: parentHref,
+          label: parentAnchorEl.textContent?.trim() || parentHref,
+          anchor: parentAnchorEl,
+        })
+        return false
+      }
+      const rawLink = findMarkdownOrRawLinkAt(textNode.textContent ?? '', sel.anchorOffset, false)
+      setLinkCopied(false)
+      setActiveLink(rawLink
+        ? { href: rawLink.href, label: rawLink.label, textNode, start: rawLink.start, end: rawLink.end }
+        : null)
+      if (openOnModClick && modKey && rawLink) {
+        window.open(rawLink.href, '_blank', 'noopener,noreferrer')
+        return true
+      }
+      return false
+    }
+    setActiveLink(null)
+    return false
+  }
 
   const richPreviewRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -363,22 +458,227 @@ export function EditorView({
     recordRichText()
   }
 
-  function openLink() {
-    const current = window.getSelection()
-    const candidate = current?.rangeCount ? current.getRangeAt(0) : null
-    const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
-    selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
-    markdownSelection.current = markdownRange()
-    setLinkLabel(editing ? selection.current?.range.toString() ?? '' : note.content.slice(...markdownSelection.current))
+  function closeLinkModal() {
+    setLinkDraft(null)
+    setEditingLinkTarget(null)
+  }
+
+  function openLink(explicitTarget?: ActiveWebLink | null) {
+    if (editing) {
+      const current = window.getSelection()
+      const candidate = current?.rangeCount ? current.getRangeAt(0) : null
+      const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
+      selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
+
+      if (explicitTarget) {
+        if (explicitTarget.anchor && explicitTarget.anchor.isConnected) {
+          setEditingLinkTarget({ mode: 'rich', anchor: explicitTarget.anchor, isExisting: true, canRemove: true })
+          setLinkLabel(explicitTarget.anchor.textContent?.trim() || explicitTarget.label)
+          setLinkDraft(explicitTarget.anchor.getAttribute('href') ?? explicitTarget.href)
+          return
+        }
+        if (explicitTarget.textNode && explicitTarget.textNode.isConnected && explicitTarget.start !== undefined && explicitTarget.end !== undefined) {
+          setEditingLinkTarget({
+            mode: 'rich',
+            anchor: null,
+            textNode: explicitTarget.textNode,
+            rangeStart: explicitTarget.start,
+            rangeEnd: explicitTarget.end,
+            isExisting: true,
+            canRemove: false,
+          })
+          setLinkLabel(explicitTarget.label)
+          setLinkDraft(explicitTarget.href)
+          return
+        }
+      }
+
+      const selectedText = selection.current ? selection.current.range.toString() : ''
+      if (selection.current && !selection.current.range.collapsed && selectedText.trim()) {
+        const containerNode = selection.current.range.commonAncestorContainer
+        const enclosingAnchor = (containerNode instanceof Element ? containerNode : containerNode.parentElement)?.closest('a[href]')
+        const enclosingEl = enclosingAnchor instanceof HTMLAnchorElement ? enclosingAnchor : null
+        if (enclosingEl && enclosingEl.textContent?.trim() === selectedText.trim()) {
+          setEditingLinkTarget({ mode: 'rich', anchor: enclosingEl, isExisting: true, canRemove: true })
+          setLinkLabel(enclosingEl.textContent ?? selectedText)
+          setLinkDraft(enclosingEl.getAttribute('href') ?? '')
+        } else {
+          setEditingLinkTarget({ mode: 'rich', anchor: null, isExisting: false, canRemove: false })
+          setLinkLabel(selectedText)
+          setLinkDraft(normalizeUserLinkInput(selectedText) ?? '')
+        }
+        return
+      }
+
+      const anchorNode = current?.anchorNode
+      const insideAnchor = (anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('a[href]')
+      const insideEl = insideAnchor instanceof HTMLAnchorElement ? insideAnchor : null
+      if (insideEl) {
+        const href = insideEl.getAttribute('href') ?? ''
+        setEditingLinkTarget({ mode: 'rich', anchor: insideEl, isExisting: true, canRemove: true })
+        setLinkLabel(insideEl.textContent ?? href)
+        setLinkDraft(href)
+        return
+      }
+
+      if (anchorNode && anchorNode.nodeType === Node.TEXT_NODE && findRichOwner(anchorNode)) {
+        const textNode = anchorNode as Text
+        const rawOrBare =
+          findMarkdownOrRawLinkAt(textNode.textContent ?? '', current?.anchorOffset ?? 0, false)
+          ?? findBareDomainTokenAt(textNode.textContent ?? '', current?.anchorOffset ?? 0)
+        if (rawOrBare) {
+          const isAlreadyRaw = Boolean(normalizeWebUrl(rawOrBare.label))
+          setEditingLinkTarget({
+            mode: 'rich',
+            anchor: null,
+            textNode,
+            rangeStart: rawOrBare.start,
+            rangeEnd: rawOrBare.end,
+            isExisting: isAlreadyRaw,
+            canRemove: false,
+          })
+          setLinkLabel(rawOrBare.label)
+          setLinkDraft(rawOrBare.href)
+          return
+        }
+      }
+
+      if (activeLink?.anchor && activeLink.anchor.isConnected) {
+        setEditingLinkTarget({ mode: 'rich', anchor: activeLink.anchor, isExisting: true, canRemove: true })
+        setLinkLabel(activeLink.anchor.textContent?.trim() || activeLink.label)
+        setLinkDraft(activeLink.anchor.getAttribute('href') ?? activeLink.href)
+        return
+      }
+
+      setEditingLinkTarget({ mode: 'rich', anchor: null, isExisting: false, canRemove: false })
+      setLinkLabel('')
+      setLinkDraft('')
+      return
+    }
+
+    const mdRange = markdownRange()
+    markdownSelection.current = mdRange
+    if (explicitTarget && explicitTarget.start !== undefined && explicitTarget.end !== undefined) {
+      const slice = note.content.slice(explicitTarget.start, explicitTarget.end)
+      setEditingLinkTarget({
+        mode: 'markdown',
+        start: explicitTarget.start,
+        end: explicitTarget.end,
+        isExisting: true,
+        canRemove: /^\[/.test(slice),
+      })
+      setLinkLabel(explicitTarget.label)
+      setLinkDraft(explicitTarget.href)
+      return
+    }
+
+    if (mdRange[1] > mdRange[0]) {
+      const selected = note.content.slice(mdRange[0], mdRange[1])
+      setEditingLinkTarget({
+        mode: 'markdown',
+        start: mdRange[0],
+        end: mdRange[1],
+        isExisting: false,
+        canRemove: false,
+      })
+      setLinkLabel(selected)
+      setLinkDraft(normalizeUserLinkInput(selected) ?? '')
+      return
+    }
+
+    const existingMdLink = findMarkdownOrRawLinkAt(note.content, mdRange[0], true)
+    if (existingMdLink) {
+      const slice = note.content.slice(existingMdLink.start, existingMdLink.end)
+      setEditingLinkTarget({
+        mode: 'markdown',
+        start: existingMdLink.start,
+        end: existingMdLink.end,
+        isExisting: true,
+        canRemove: /^\[/.test(slice),
+      })
+      setLinkLabel(existingMdLink.label)
+      setLinkDraft(existingMdLink.href)
+      return
+    }
+
+    const bareToken = findBareDomainTokenAt(note.content, mdRange[0])
+    if (bareToken) {
+      setEditingLinkTarget({
+        mode: 'markdown',
+        start: bareToken.start,
+        end: bareToken.end,
+        isExisting: false,
+        canRemove: false,
+      })
+      setLinkLabel(bareToken.label)
+      setLinkDraft(bareToken.href)
+      return
+    }
+
+    if (activeLink && activeLink.start !== undefined && activeLink.end !== undefined) {
+      const slice = note.content.slice(activeLink.start, activeLink.end)
+      setEditingLinkTarget({
+        mode: 'markdown',
+        start: activeLink.start,
+        end: activeLink.end,
+        isExisting: true,
+        canRemove: /^\[/.test(slice),
+      })
+      setLinkLabel(activeLink.label)
+      setLinkDraft(activeLink.href)
+      return
+    }
+
+    setEditingLinkTarget({
+      mode: 'markdown',
+      start: mdRange[0],
+      end: mdRange[1],
+      isExisting: false,
+      canRemove: false,
+    })
+    setLinkLabel('')
     setLinkDraft('')
   }
 
   function insertLink() {
-    let url: URL
-    try { url = new URL(linkDraft ?? '') } catch { return }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return
-    const label = linkLabel.trim() || url.href
+    const normalized = normalizeUserLinkInput(linkDraft ?? '')
+    if (!normalized) return
+    const label = linkLabel.trim() || linkDraft?.trim() || normalized
     if (editing) {
+      if (editingLinkTarget?.mode === 'rich' && editingLinkTarget.anchor && editingLinkTarget.anchor.isConnected) {
+        const anchorEl = editingLinkTarget.anchor
+        anchorEl.setAttribute('href', normalized)
+        anchorEl.setAttribute('target', '_blank')
+        anchorEl.setAttribute('rel', 'noopener noreferrer')
+        anchorEl.textContent = label
+        recordRichText()
+        setActiveLink({ href: normalized, label, anchor: anchorEl })
+        closeLinkModal()
+        return
+      }
+
+      if (
+        editingLinkTarget?.mode === 'rich'
+        && editingLinkTarget.textNode
+        && editingLinkTarget.textNode.isConnected
+        && editingLinkTarget.rangeStart !== undefined
+        && editingLinkTarget.rangeEnd !== undefined
+      ) {
+        const owner = findRichOwner(editingLinkTarget.textNode)
+        owner?.element.focus()
+        const replaceRange = document.createRange()
+        const maxLen = editingLinkTarget.textNode.textContent?.length ?? 0
+        replaceRange.setStart(editingLinkTarget.textNode, Math.min(editingLinkTarget.rangeStart, maxLen))
+        replaceRange.setEnd(editingLinkTarget.textNode, Math.min(editingLinkTarget.rangeEnd, maxLen))
+        const current = window.getSelection()
+        current?.removeAllRanges()
+        current?.addRange(replaceRange)
+        format('insertHTML', `<a href="${escapeHtml(normalized)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+        setActiveLink({ href: normalized, label })
+        closeLinkModal()
+        return
+      }
+
       const surface = (selection.current && richParts.current.get(selection.current.index)) ?? activeRich()
       surface?.focus()
       const current = window.getSelection()
@@ -392,11 +692,39 @@ export function EditorView({
         current.removeAllRanges()
         current.addRange(range)
       }
-      format('insertHTML', `<a href="${escapeHtml(url.href)}">${escapeHtml(label)}</a>`)
+      format('insertHTML', `<a href="${escapeHtml(normalized)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+      setActiveLink({ href: normalized, label })
     } else {
-      insertMarkdown(() => `[${label.replace(/[\\[\]]/g, '\\$&')}](<${url.href}>)`, markdownSelection.current)
+      const range: [number, number] = editingLinkTarget?.mode === 'markdown'
+        ? [editingLinkTarget.start, editingLinkTarget.end]
+        : (markdownSelection.current ?? markdownRange())
+      const mdText = label.toLowerCase() === normalized.toLowerCase()
+        ? normalized
+        : `[${label.replace(/[\\[\]]/g, '\\$&')}](${normalized})`
+      insertMarkdown(() => mdText, range)
+      setActiveLink({ href: normalized, label, start: range[0], end: range[0] + mdText.length })
     }
-    setLinkDraft(null)
+    closeLinkModal()
+  }
+
+  function removeActiveLink() {
+    if (editing) {
+      const anchorEl = editingLinkTarget?.mode === 'rich' ? editingLinkTarget.anchor : activeLink?.anchor
+      if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
+        const parent = anchorEl.parentNode
+        const textNode = document.createTextNode(anchorEl.textContent ?? '')
+        parent.replaceChild(textNode, anchorEl)
+        parent.normalize()
+        recordRichText()
+      }
+    } else if (editingLinkTarget?.mode === 'markdown') {
+      const slice = note.content.slice(editingLinkTarget.start, editingLinkTarget.end)
+      const mdMatch = slice.match(/^\[([^\]\n]+)\]\(([^)\n]+)\)$/)
+      const replacement = mdMatch?.[1] ?? (linkLabel.trim() || slice)
+      insertMarkdown(() => replacement, [editingLinkTarget.start, editingLinkTarget.end])
+    }
+    setActiveLink(null)
+    closeLinkModal()
   }
 
   function openInlineImage(target: EventTarget | null) {
@@ -913,7 +1241,9 @@ export function EditorView({
             dangerouslySetInnerHTML={{
               __html: note.type === 'MARKDOWN'
                 ? previewMarkdown(note.content, imageUrls, note.readOnly, widths)
-                : sanitize((note.content === initialSourceContent.current ? sourcePreviewHtml : undefined) ?? note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
+                : sanitize(linkifyHtmlTextNodes(
+                  sanitize((note.content === initialSourceContent.current ? sourcePreviewHtml : undefined) ?? note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
+                )),
             }}
           />
         ) : note.type === 'MARKDOWN' ? (
@@ -952,6 +1282,8 @@ export function EditorView({
                   aria-label={index === 0 ? tr('Contenu Markdown') : tr('Suite du contenu Markdown')}
                   placeholder={tr('Écrivez votre note…')}
                   value={segment.text}
+                  onClick={event => detectMarkdownLink(event.currentTarget, true, event.metaKey || event.ctrlKey)}
+                  onKeyUp={event => detectMarkdownLink(event.currentTarget, false, false)}
                   onChange={event => update({
                     content: note.content.slice(0, segment.offset) +
                       event.target.value +
@@ -1007,9 +1339,18 @@ export function EditorView({
                   data-placeholder={index === 0 ? tr('Écrivez votre note…') : undefined}
                   onFocus={() => { activeRichIndex.current = index }}
                   onClick={event => {
-                    if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'checkbox') return
-                    event.target.toggleAttribute('checked', event.target.checked)
-                    recordRichText()
+                    if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
+                      event.target.toggleAttribute('checked', event.target.checked)
+                      recordRichText()
+                      return
+                    }
+                    if (detectRichLink(event.target, true, event.metaKey || event.ctrlKey)) {
+                      event.preventDefault()
+                    }
+                  }}
+                  onKeyUp={() => {
+                    const anchor = window.getSelection()?.anchorNode
+                    detectRichLink(anchor instanceof Element ? anchor : anchor?.parentElement ?? null, false, false)
                   }}
                   onInput={() => recordRichText()}
                   onPaste={event => {
@@ -1025,12 +1366,16 @@ export function EditorView({
                       return
                     }
                     const html = event.clipboardData.getData('text/html')
+                    const plain = event.clipboardData.getData('text/plain')
                     if (html) {
                       event.preventDefault()
                       document.execCommand('insertHTML', false, sanitize(html))
+                    } else if (plain && hasRawUrl(plain)) {
+                      event.preventDefault()
+                      document.execCommand('insertHTML', false, sanitize(linkifyPlainTextToHtml(plain)))
                     } else {
                       event.preventDefault()
-                      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
+                      document.execCommand('insertText', false, plain)
                     }
                     recordRichText()
                   }}
@@ -1062,6 +1407,59 @@ export function EditorView({
           {formattedDate} · {stats.words} {tr('Mots').toLowerCase()} · {stats.chars} {tr('Caractères').toLowerCase()}
         </footer>
       </div>
+
+      {!viewing && !checklistMode && activeLink && (
+        <div className="editor-link-bar" role="region" aria-label={tr('Adresse du lien')}>
+          <Link size={16} aria-hidden="true" />
+          <div className="editor-link-meta">
+            {activeLink.label && activeLink.label !== activeLink.href && (
+              <strong>{activeLink.label}</strong>
+            )}
+            <span>{activeLink.href}</span>
+          </div>
+          <a
+            className="chip editor-link-open"
+            href={activeLink.href}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <ExternalLink size={14} />
+            {tr('Ouvrir')}
+          </a>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={tr('Modifier le lien')}
+            title={tr('Modifier le lien')}
+            onClick={() => openLink(activeLink)}
+          >
+            <Pencil size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={linkCopied ? tr('Lien copié') : tr('Copier le lien')}
+            title={linkCopied ? tr('Lien copié') : tr('Copier le lien')}
+            onClick={() => {
+              void navigator.clipboard?.writeText(activeLink.href).then(() => {
+                setLinkCopied(true)
+                window.setTimeout(() => setLinkCopied(false), 1500)
+              }).catch(() => {})
+            }}
+          >
+            {linkCopied ? <Check size={16} /> : <Copy size={16} />}
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={tr('Fermer')}
+            title={tr('Fermer')}
+            onClick={() => setActiveLink(null)}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {external !== 'sticky' && !viewing && !checklistMode && (
         <div className="format-toolbar" aria-label={tr('Mise en forme')}>
@@ -1115,7 +1513,15 @@ export function EditorView({
           >
             <ImageIcon size={19} />
           </button>}
-          <button aria-label={tr('Insérer un lien')} title={tr('Insérer un lien')} onMouseDown={event => event.preventDefault()} onClick={openLink}><Link size={19} /></button>
+          <button
+            aria-label={activeLink ? tr('Modifier le lien') : tr('Insérer un lien')}
+            title={activeLink ? tr('Modifier le lien') : tr('Insérer un lien')}
+            className={activeLink ? 'active' : undefined}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => openLink()}
+          >
+            <Link size={19} />
+          </button>
           {!editing && (
             <button aria-label={tr('Bloc de code')} title={tr('Bloc de code')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '\n```\n' + value + '\n```\n')}>
               <Code size={19} />
@@ -1206,14 +1612,28 @@ export function EditorView({
       </dialog>
 
       {linkDraft !== null && (
-        <div className="comparison-backdrop" onClick={() => setLinkDraft(null)}>
+        <div className="comparison-backdrop" onClick={closeLinkModal}>
           <form className="setting-card storage-fields comparison" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); insertLink() }}>
-            <h2>{tr('Insérer un lien')}</h2>
+            <h2>{editingLinkTarget?.isExisting ? tr('Modifier le lien') : tr('Insérer un lien')}</h2>
             <label>{tr('Texte du lien')}<input value={linkLabel} onChange={event => setLinkLabel(event.target.value)} /></label>
-            <label>{tr('Adresse du lien')}<input autoFocus type="url" required pattern="https?://.+" value={linkDraft} onChange={event => setLinkDraft(event.target.value)} /></label>
+            <label>
+              {tr('Adresse du lien')}
+              <input
+                autoFocus
+                type="text"
+                inputMode="url"
+                required
+                placeholder={tr('Adresse (ex. google.com)')}
+                value={linkDraft}
+                onChange={event => setLinkDraft(event.target.value)}
+              />
+            </label>
             <div className="setting-actions">
-              <button className="soft-button">{tr('Insérer')}</button>
-              <button className="chip" type="button" onClick={() => setLinkDraft(null)}>{tr('Annuler')}</button>
+              <button className="soft-button">{editingLinkTarget?.isExisting ? tr('Appliquer') : tr('Insérer')}</button>
+              {editingLinkTarget?.canRemove && (
+                <button className="chip danger" type="button" onClick={removeActiveLink}>{tr('Retirer le lien')}</button>
+              )}
+              <button className="chip" type="button" onClick={closeLinkModal}>{tr('Annuler')}</button>
             </div>
           </form>
         </div>

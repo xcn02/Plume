@@ -162,7 +162,7 @@ export type IndexedNote = {
 
 type Span = {
   start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean
-  textColorHex?: string; highlightHex?: string; fontScale?: number
+  textColorHex?: string; highlightHex?: string; fontScale?: number; linkUrl?: string
 }
 
 export function androidPlainText(note: Note): string {
@@ -205,6 +205,10 @@ export function androidFormatting(note: Note): string {
       if (parent.matches('del,s,strike')) span.strikethrough = true
       if (parent.matches('h1,h2')) span.fontScale ??= 1.5
       if (parent.matches('h3,h4,h5,h6')) span.fontScale ??= 1.25
+      if (parent.matches('a[href]')) {
+        const href = parent.getAttribute('href') ?? ''
+        if (/^(?:https?:|mailto:)/i.test(href)) span.linkUrl ??= href
+      }
       const color = parent.getAttribute('color') ?? parent.style.color
       if (/^#[0-9a-f]{6}$/i.test(color)) span.textColorHex ??= color
       if (/^#[0-9a-f]{6}$/i.test(parent.style.backgroundColor)) span.highlightHex ??= parent.style.backgroundColor
@@ -236,6 +240,8 @@ function indexedHtml(content: string, raw?: string): string | null {
       active.find(span => /^#[0-9a-f]{6}$/i.test(span.highlightHex ?? ''))?.highlightHex,
     ]
     if (style.some(Boolean)) text = `<span style="${style[0] ? `color:${style[0]};` : ''}${style[1] ? `background-color:${style[1]};` : ''}">${text}</span>`
+    const linkUrl = active.find(span => /^(?:https?:|mailto:)/i.test(span.linkUrl ?? ''))?.linkUrl
+    if (linkUrl) text = `<a href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer">${text}</a>`
     return text
   }).join('')
 }

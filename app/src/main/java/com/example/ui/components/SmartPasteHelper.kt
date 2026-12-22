@@ -193,6 +193,12 @@ object SmartPasteHelper {
                     val hex = String.format("#%06X", 0xFFFFFF and spanObj.backgroundColor)
                     spans.add(RichSpan(start = s, end = e, highlightHex = hex))
                 }
+                is URLSpan -> {
+                    val url = LinkDetectorHelper.normalizeUrl(spanObj.url ?: "")
+                    if (url != null) {
+                        spans.add(RichSpan(start = s, end = e, underline = true, linkUrl = url))
+                    }
+                }
             }
         }
 

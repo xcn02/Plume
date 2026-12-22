@@ -334,6 +334,13 @@ const english: Record<string, string> = {
   "Copier l’image": "Copy image",
   "Couper l’image": "Cut image",
   "Image coupée dans le presse-papiers.": "Image cut to clipboard.",
+  "Ouvrir": "Open",
+  "Copier le lien": "Copy link",
+  "Lien copié": "Link copied",
+  "Modifier le lien": "Edit link",
+  "Retirer le lien": "Remove link",
+  "Appliquer": "Apply",
+  "Adresse (ex. google.com)": "Address (e.g. google.com)",
 }
 
 const spanish: Record<string, string> = {
@@ -670,6 +677,13 @@ const spanish: Record<string, string> = {
   "Copier l’image": "Copiar imagen",
   "Couper l’image": "Cortar imagen",
   "Image coupée dans le presse-papiers.": "Imagen cortada al portapapeles.",
+  "Ouvrir": "Abrir",
+  "Copier le lien": "Copiar enlace",
+  "Lien copié": "Enlace copiado",
+  "Modifier le lien": "Editar enlace",
+  "Retirer le lien": "Quitar enlace",
+  "Appliquer": "Aplicar",
+  "Adresse (ex. google.com)": "Dirección (ej. google.com)",
 }
 
 function readStoredLanguage(): Language {

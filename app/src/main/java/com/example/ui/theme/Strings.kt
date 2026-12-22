@@ -258,7 +258,16 @@ data class EditorRichStrings(
     val imageCopiedToast: String = "Image copiée dans le presse-papiers",
     val copyShortAction: String = "Copier",
     val cutShortAction: String = "Couper",
-    val pasteShortAction: String = "Coller"
+    val pasteShortAction: String = "Coller",
+    val openLinkAction: String = "Ouvrir",
+    val copyLinkAction: String = "Copier le lien",
+    val linkCopiedToast: String = "Lien copié",
+    val insertLinkAction: String = "Insérer un lien",
+    val editLinkAction: String = "Modifier le lien",
+    val removeLinkAction: String = "Retirer le lien",
+    val linkLabelHint: String = "Texte affiché",
+    val linkUrlHint: String = "Adresse (ex. google.com)",
+    val applyAction: String = "Appliquer"
 )
 
 @Immutable
@@ -642,6 +651,15 @@ class PlumeStrings(
     val copyShortAction: String get() = editor.copyShortAction
     val cutShortAction: String get() = editor.cutShortAction
     val pasteShortAction: String get() = editor.pasteShortAction
+    val openLinkAction: String get() = editor.openLinkAction
+    val copyLinkAction: String get() = editor.copyLinkAction
+    val linkCopiedToast: String get() = editor.linkCopiedToast
+    val insertLinkAction: String get() = editor.insertLinkAction
+    val editLinkAction: String get() = editor.editLinkAction
+    val removeLinkAction: String get() = editor.removeLinkAction
+    val linkLabelHint: String get() = editor.linkLabelHint
+    val linkUrlHint: String get() = editor.linkUrlHint
+    val applyAction: String get() = editor.applyAction
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -911,7 +929,16 @@ val FrenchStrings = PlumeStrings(
         imageCopiedToast = "Image copiée dans le presse-papiers",
         copyShortAction = "Copier",
         cutShortAction = "Couper",
-        pasteShortAction = "Coller"
+        pasteShortAction = "Coller",
+        openLinkAction = "Ouvrir",
+        copyLinkAction = "Copier le lien",
+        linkCopiedToast = "Lien copié",
+        insertLinkAction = "Insérer un lien",
+        editLinkAction = "Modifier le lien",
+        removeLinkAction = "Retirer le lien",
+        linkLabelHint = "Texte affiché",
+        linkUrlHint = "Adresse (ex. google.com)",
+        applyAction = "Appliquer"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1227,7 +1254,16 @@ val EnglishStrings = PlumeStrings(
         imageCopiedToast = "Image copied to clipboard",
         copyShortAction = "Copy",
         cutShortAction = "Cut",
-        pasteShortAction = "Paste"
+        pasteShortAction = "Paste",
+        openLinkAction = "Open",
+        copyLinkAction = "Copy link",
+        linkCopiedToast = "Link copied",
+        insertLinkAction = "Insert link",
+        editLinkAction = "Edit link",
+        removeLinkAction = "Remove link",
+        linkLabelHint = "Display text",
+        linkUrlHint = "Address (e.g. google.com)",
+        applyAction = "Apply"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",

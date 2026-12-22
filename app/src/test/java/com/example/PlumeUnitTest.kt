@@ -1068,6 +1068,131 @@ class PlumeUnitTest {
         assertEquals(true, simpleRtf.contains("\\highlight"))
         assertEquals(true, simpleRtf.contains("\\pict\\pngblip"))
     }
+
+    @Test
+    fun `linkDetectorHelper finds raw URLs, markdown links and richSpan links at caret offset`() {
+        val md = "Voir [Site Plume](https://plume.example/docs) ou https://google.com."
+        val atLabel = com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+            text = md,
+            offset = 10,
+            isMarkdown = true
+        )
+        assertNotNull(atLabel)
+        assertEquals("Site Plume", atLabel!!.label)
+        assertEquals("https://plume.example/docs", atLabel.url)
+
+        val atRawUrl = com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+            text = md,
+            offset = md.indexOf("google.com"),
+            isMarkdown = true
+        )
+        assertNotNull(atRawUrl)
+        assertEquals("https://google.com", atRawUrl!!.url)
+
+        assertNull(
+            com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+                text = md,
+                offset = 2,
+                isMarkdown = true
+            )
+        )
+
+        val richText = "Clique ici pour voir"
+        val richSpans = listOf(
+            com.example.ui.components.RichSpan(
+                start = 7,
+                end = 10,
+                underline = true,
+                linkUrl = "https://android.com"
+            )
+        )
+        val atRich = com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+            text = richText,
+            offset = 8,
+            isMarkdown = false,
+            richSpans = richSpans
+        )
+        assertNotNull(atRich)
+        assertEquals("ici", atRich!!.label)
+        assertEquals("https://android.com", atRich.url)
+
+        val mdOut = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(richText, richSpans)
+        assertEquals(true, mdOut.contains("[ici](https://android.com)"))
+    }
+
+    @Test
+    fun `linkDetectorHelper normalizes bare domains, edits links, and removes links in Simple and Markdown`() {
+        assertEquals("https://google.com", com.example.ui.components.LinkDetectorHelper.normalizeUserLinkInput("google.com"))
+        assertEquals("https://www.plume.app", com.example.ui.components.LinkDetectorHelper.normalizeUserLinkInput("www.plume.app"))
+        assertNull(com.example.ui.components.LinkDetectorHelper.normalizeUserLinkInput("pas un lien"))
+
+        val bareSentence = "Ouvrir google.com, vite"
+        val bareToken = com.example.ui.components.LinkDetectorHelper.findBareDomainTokenAt(
+            text = bareSentence,
+            offset = bareSentence.indexOf("google.com") + 3
+        )
+        assertNotNull(bareToken)
+        assertEquals("google.com", bareToken!!.label)
+        assertEquals("https://google.com", bareToken.url)
+
+        val mdApplied = com.example.ui.components.LinkDetectorHelper.applyLinkEdit(
+            text = bareSentence,
+            spans = emptyList(),
+            isMarkdown = true,
+            selectionStart = bareToken.start,
+            selectionEnd = bareToken.end,
+            existingLink = bareToken,
+            labelInput = "Google",
+            urlInput = "google.com"
+        )
+        assertNotNull(mdApplied)
+        assertEquals("Ouvrir [Google](https://google.com), vite", mdApplied!!.first)
+
+        val mdDetected = com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+            text = mdApplied.first,
+            offset = mdApplied.first.indexOf("Google") + 2,
+            isMarkdown = true
+        )
+        assertNotNull(mdDetected)
+        val mdRemoved = com.example.ui.components.LinkDetectorHelper.removeLink(
+            text = mdApplied.first,
+            spans = emptyList(),
+            isMarkdown = true,
+            existingLink = mdDetected!!
+        )
+        assertEquals("Ouvrir Google, vite", mdRemoved.first)
+
+        val simpleApplied = com.example.ui.components.LinkDetectorHelper.applyLinkEdit(
+            text = bareSentence,
+            spans = emptyList(),
+            isMarkdown = false,
+            selectionStart = bareToken.start,
+            selectionEnd = bareToken.end,
+            existingLink = bareToken,
+            labelInput = "Google",
+            urlInput = "google.com"
+        )
+        assertNotNull(simpleApplied)
+        assertEquals("Ouvrir Google, vite", simpleApplied!!.first)
+        assertEquals(1, simpleApplied.second.size)
+        assertEquals("https://google.com", simpleApplied.second[0].linkUrl)
+
+        val simpleDetected = com.example.ui.components.LinkDetectorHelper.findLinkAtOffset(
+            text = simpleApplied.first,
+            offset = simpleApplied.first.indexOf("Google") + 2,
+            isMarkdown = false,
+            richSpans = simpleApplied.second
+        )
+        assertNotNull(simpleDetected)
+        val simpleRemoved = com.example.ui.components.LinkDetectorHelper.removeLink(
+            text = simpleApplied.first,
+            spans = simpleApplied.second,
+            isMarkdown = false,
+            existingLink = simpleDetected!!
+        )
+        assertEquals("Ouvrir Google, vite", simpleRemoved.first)
+        assertEquals(0, simpleRemoved.second.size)
+    }
 }
 
 

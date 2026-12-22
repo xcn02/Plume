@@ -333,4 +333,48 @@ test('noteToRtf exports Markdown and Simple HTML notes with formatting and embed
   assert.ok(simpleRtf.includes('\\pict\\pngblip'))
 })
 
+const {
+  linkifyPlainTextToHtml,
+  linkifyHtmlTextNodes,
+  findMarkdownOrRawLinkAt,
+  normalizeUserLinkInput,
+  findBareDomainTokenAt,
+} = await import('../src/linkUtils.ts')
+
+test('linkUtils linkifies pasted URLs, preview HTML text nodes, and detects links at caret', () => {
+  const pasted = linkifyPlainTextToHtml('Regarde https://plume.example/path?a=1&b=2.\nMerci!')
+  assert.ok(pasted.includes('<a href="https://plume.example/path?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">'))
+  assert.ok(pasted.includes('.<br>Merci!'))
+
+  const htmlIn = '<p>Texte https://example.org/hello, puis <a href="https://keep.me">https://keep.me</a> et <code>https://ignore.code</code></p>'
+  const htmlOut = linkifyHtmlTextNodes(htmlIn)
+  assert.ok(htmlOut.includes('<a href="https://example.org/hello" target="_blank" rel="noopener noreferrer">https://example.org/hello</a>, puis'))
+  assert.ok(htmlOut.includes('<a href="https://keep.me">https://keep.me</a>'))
+  assert.ok(htmlOut.includes('<code>https://ignore.code</code>'))
+
+  const md = 'Voir [Doc](https://docs.example) et ![Photo](.plume-assets/a.png) puis https://bare.site/test!'
+  const mdLink = findMarkdownOrRawLinkAt(md, 8, true)
+  assert.equal(mdLink?.label, 'Doc')
+  assert.equal(mdLink?.href, 'https://docs.example')
+
+  assert.equal(findMarkdownOrRawLinkAt(md, md.indexOf('Photo') + 1, true), null)
+
+  const rawLink = findMarkdownOrRawLinkAt(md, md.indexOf('bare.site') + 2, true)
+  assert.equal(rawLink?.href, 'https://bare.site/test')
+})
+
+test('linkUtils normalizes bare domains like google.com and resolves domain tokens at caret', () => {
+  assert.equal(normalizeUserLinkInput('google.com'), 'https://google.com')
+  assert.equal(normalizeUserLinkInput('www.plume.app/notes'), 'https://www.plume.app/notes')
+  assert.equal(normalizeUserLinkInput('https://example.org'), 'https://example.org')
+  assert.equal(normalizeUserLinkInput('not a link'), null)
+
+  const sentence = 'Chercher sur google.com/maps, merci'
+  const token = findBareDomainTokenAt(sentence, sentence.indexOf('google.com') + 4)
+  assert.equal(token?.label, 'google.com/maps')
+  assert.equal(token?.href, 'https://google.com/maps')
+  assert.equal(findBareDomainTokenAt(sentence, 2), null)
+})
+
+
 

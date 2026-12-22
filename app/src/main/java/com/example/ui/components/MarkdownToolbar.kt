@@ -62,12 +62,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.NoteType
 import com.example.ui.theme.LocalPlumeStrings
@@ -102,6 +112,8 @@ fun MarkdownToolbar(
     onClearSimpleFormatting: () -> Unit = {},
     onSmartPaste: () -> Unit = {},
     onAddImage: (() -> Unit)? = null,
+    onOpenLinkEditor: (() -> Unit)? = null,
+    hasActiveLink: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -461,6 +473,15 @@ fun MarkdownToolbar(
                         val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
                         onValueChange(insertSnippet(value, stamp))
                     }
+                    if (onOpenLinkEditor != null) {
+                        ToolbarIconButton(
+                            icon = Icons.Default.Link,
+                            description = if (hasActiveLink) strings.editLinkAction else strings.insertLinkAction,
+                            tag = "simple_btn_link",
+                            selected = hasActiveLink,
+                            onClick = onOpenLinkEditor
+                        )
+                    }
                 } else {
                     ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "md_btn_checkbox") {
                         onValueChange(insertLinePrefix(value, "- [ ] "))
@@ -543,9 +564,6 @@ fun MarkdownToolbar(
                             )
                         )
                     }
-                    ToolbarIconButton(Icons.Default.Link, "Lien", "md_btn_link") {
-                        onValueChange(wrapSelection(value, "[", "](https://)", "lien"))
-                    }
                     ToolbarIconButton(Icons.Default.HorizontalRule, "Séparateur", "md_btn_divider") {
                         onValueChange(insertSnippet(value, "\n---\n"))
                     }
@@ -553,6 +571,19 @@ fun MarkdownToolbar(
                         val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
                         onValueChange(insertSnippet(value, stamp))
                     }
+                    ToolbarIconButton(
+                        icon = Icons.Default.Link,
+                        description = if (hasActiveLink) strings.editLinkAction else strings.insertLinkAction,
+                        tag = "md_btn_link",
+                        selected = hasActiveLink,
+                        onClick = {
+                            if (onOpenLinkEditor != null) {
+                                onOpenLinkEditor()
+                            } else {
+                                onValueChange(wrapSelection(value, "[", "](https://)", "lien"))
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -717,3 +748,179 @@ private fun insertSnippet(
     val newCursor = (start + snippet.length - cursorOffsetFromEnd).coerceIn(0, newText.length)
     return TextFieldValue(text = newText, selection = TextRange(newCursor))
 }
+
+@Composable
+fun DetectedLinkBar(
+    link: DetectedLink?,
+    onOpenUrl: (String) -> Unit,
+    onCopyUrl: (String) -> Unit,
+    onEditLink: ((DetectedLink) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalPlumeStrings.current
+    AnimatedVisibility(visible = link != null, modifier = modifier) {
+        if (link != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("editor_detected_link_bar"),
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenUrl(link.url) }
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Link,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (link.label.isNotBlank() && link.label != link.url) {
+                            Text(
+                                text = link.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = link.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (onEditLink != null) {
+                        IconButton(
+                            onClick = { onEditLink(link) },
+                            modifier = Modifier.testTag("editor_detected_link_edit")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = strings.editLinkAction,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onCopyUrl(link.url) },
+                        modifier = Modifier.testTag("editor_detected_link_copy")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = strings.copyLinkAction,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenUrl(link.url) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_detected_link_open")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.openLinkAction,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InsertEditLinkDialog(
+    initialLabel: String,
+    initialUrl: String,
+    isEditingExisting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (label: String, url: String) -> Unit,
+    onRemove: (() -> Unit)? = null
+) {
+    val strings = LocalPlumeStrings.current
+    var label by remember(initialLabel) { mutableStateOf(initialLabel) }
+    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
+    val validUrl = remember(url) { LinkDetectorHelper.normalizeUserLinkInput(url) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (isEditingExisting) strings.editLinkAction else strings.insertLinkAction)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(strings.linkLabelHint) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("link_dialog_label_input")
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(strings.linkUrlHint) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("link_dialog_url_input")
+                )
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (isEditingExisting && onRemove != null) {
+                    TextButton(
+                        onClick = onRemove,
+                        modifier = Modifier.testTag("link_dialog_remove_btn")
+                    ) {
+                        Text(strings.removeLinkAction, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("link_dialog_cancel_btn")
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (validUrl != null) onConfirm(label, validUrl) },
+                enabled = validUrl != null,
+                modifier = Modifier.testTag("link_dialog_confirm_btn")
+            ) {
+                Text(strings.applyAction)
+            }
+        }
+    )
+}
+

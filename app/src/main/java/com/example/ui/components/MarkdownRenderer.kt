@@ -167,24 +167,36 @@ fun MarkdownRenderer(
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = buildRichSimpleAnnotated(itemText, itemSpans, baseFontSizeSp, isDark, primaryColor, searchQuery),
+                            InlineRichSimpleText(
+                                line = itemText,
+                                spans = itemSpans,
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     fontSize = baseFontSizeSp.sp,
                                     color = if (checked) MaterialTheme.colorScheme.onSurfaceVariant else bodyColor,
                                     textDecoration = if (checked) TextDecoration.LineThrough else TextDecoration.None
-                                )
+                                ),
+                                baseFontSizeSp = baseFontSizeSp,
+                                isDark = isDark,
+                                linkColor = primaryColor,
+                                searchQuery = searchQuery,
+                                onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                             )
                         }
                     }
                     else -> {
-                        Text(
-                            text = buildRichSimpleAnnotated(line, lineSpans, baseFontSizeSp, isDark, primaryColor, searchQuery),
+                        InlineRichSimpleText(
+                            line = line,
+                            spans = lineSpans,
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = baseFontSizeSp.sp,
                                 lineHeight = (baseFontSizeSp + 8f).sp,
                                 color = bodyColor
-                            )
+                            ),
+                            baseFontSizeSp = baseFontSizeSp,
+                            isDark = isDark,
+                            linkColor = primaryColor,
+                            searchQuery = searchQuery,
+                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
                         )
                     }
                 }
@@ -513,19 +525,21 @@ private fun buildRichSimpleAnnotated(
             (trimmedStart + 1).coerceAtMost(line.length)
         )
     }
-    Regex("https?://\\S+").findAll(line).forEach { m ->
+    LinkDetectorHelper.findRawUrls(line).forEach { link ->
         addStyle(
             SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-            m.range.first,
-            m.range.last + 1
+            link.start,
+            link.end
         )
+        addStringAnnotation("URL", link.url, link.start, link.end)
     }
     spans.forEach { span ->
         val s = span.start.coerceIn(0, line.length)
         val e = span.end.coerceIn(0, line.length)
         if (e > s) {
+            val linkHref = span.linkUrl?.let(LinkDetectorHelper::normalizeUrl)
             val decorations = buildList {
-                if (span.underline) add(TextDecoration.Underline)
+                if (span.underline || linkHref != null) add(TextDecoration.Underline)
                 if (span.strikethrough) add(TextDecoration.LineThrough)
             }
             val scale = span.fontScale
@@ -540,7 +554,8 @@ private fun buildRichSimpleAnnotated(
                     fontWeight = if (span.bold) FontWeight.Bold else null,
                     fontStyle = if (span.italic) FontStyle.Italic else null,
                     textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
-                    color = RichTextCodec.parseHexColor(span.textColorHex, isDark) ?: Color.Unspecified,
+                    color = RichTextCodec.parseHexColor(span.textColorHex, isDark)
+                        ?: if (linkHref != null) linkColor else Color.Unspecified,
                     background = RichTextCodec.parseHighlightColor(span.highlightHex, isDark) ?: Color.Unspecified,
                     fontSize = scale?.takeIf { it != 1.0f }?.let { (baseFontSizeSp * it).sp }
                         ?: androidx.compose.ui.unit.TextUnit.Unspecified
@@ -548,6 +563,9 @@ private fun buildRichSimpleAnnotated(
                 s,
                 e
             )
+            if (linkHref != null) {
+                addStringAnnotation("URL", linkHref, s, e)
+            }
         }
     }
     val matchBg = if (isDark) Color(0xFFD85C1A) else Color(0xFFFFD54F)
@@ -559,6 +577,33 @@ private fun buildRichSimpleAnnotated(
             range.last + 1
         )
     }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun InlineRichSimpleText(
+    line: String,
+    spans: List<RichSpan>,
+    style: TextStyle,
+    baseFontSizeSp: Float,
+    isDark: Boolean,
+    linkColor: Color,
+    searchQuery: String = "",
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val annotated = remember(line, spans, linkColor, isDark, baseFontSizeSp, searchQuery) {
+        buildRichSimpleAnnotated(line, spans, baseFontSizeSp, isDark, linkColor, searchQuery)
+    }
+    ClickableText(
+        text = annotated,
+        style = style,
+        modifier = modifier,
+        onClick = { offset ->
+            annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                .firstOrNull()?.let { onOpenUrl(it.item) }
+        }
+    )
 }
 
 @Suppress("DEPRECATION")
@@ -670,10 +715,29 @@ private fun buildInlineMarkdown(
         """(<span style="color:(#[0-9A-Fa-f]{6});?">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
     )
     return buildAnnotatedString {
+        fun appendPlainWithRawUrls(chunk: String) {
+            if (chunk.isEmpty()) return
+            var chunkPos = 0
+            for (urlLink in LinkDetectorHelper.findRawUrls(chunk)) {
+                if (urlLink.start > chunkPos) {
+                    append(chunk.substring(chunkPos, urlLink.start))
+                }
+                val start = length
+                pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+                append(chunk.substring(urlLink.start, urlLink.end))
+                pop()
+                addStringAnnotation("URL", urlLink.url, start, length)
+                chunkPos = urlLink.end
+            }
+            if (chunkPos < chunk.length) {
+                append(chunk.substring(chunkPos))
+            }
+        }
+
         var lastIndex = 0
         for (match in tokenRegex.findAll(text)) {
             if (match.range.first > lastIndex) {
-                append(text.substring(lastIndex, match.range.first))
+                appendPlainWithRawUrls(text.substring(lastIndex, match.range.first))
             }
             val colorHex = match.groups[2]?.value
             val colorBody = match.groups[3]?.value
@@ -720,11 +784,12 @@ private fun buildInlineMarkdown(
                     pop()
                 }
                 linkText != null && linkUrl != null -> {
+                    val normalized = LinkDetectorHelper.normalizeUrl(linkUrl) ?: linkUrl.trim()
                     val start = length
                     pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
                     append(linkText)
                     pop()
-                    addStringAnnotation("URL", linkUrl, start, length)
+                    addStringAnnotation("URL", normalized, start, length)
                 }
                 inlineCode != null -> {
                     pushStyle(
@@ -766,7 +831,7 @@ private fun buildInlineMarkdown(
             lastIndex = match.range.last + 1
         }
         if (lastIndex < text.length) {
-            append(text.substring(lastIndex))
+            appendPlainWithRawUrls(text.substring(lastIndex))
         }
 
         if (searchQuery.isNotBlank()) {

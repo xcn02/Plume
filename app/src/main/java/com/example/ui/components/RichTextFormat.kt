@@ -29,12 +29,14 @@ data class RichSpan(
     val strikethrough: Boolean = false,
     val textColorHex: String? = null,
     val highlightHex: String? = null,
-    val fontScale: Float? = null
+    val fontScale: Float? = null,
+    val linkUrl: String? = null
 ) {
     fun hasAnyFormatting(): Boolean =
         bold || italic || underline || strikethrough ||
             textColorHex != null || highlightHex != null ||
-            (fontScale != null && fontScale != 1.0f)
+            (fontScale != null && fontScale != 1.0f) ||
+            !linkUrl.isNullOrBlank()
 }
 
 data class RichTextStyleState(
@@ -44,12 +46,14 @@ data class RichTextStyleState(
     val strikethrough: Boolean = false,
     val textColorHex: String? = null,
     val highlightHex: String? = null,
-    val fontScale: Float? = null
+    val fontScale: Float? = null,
+    val linkUrl: String? = null
 ) {
     fun hasAnyFormatting(): Boolean =
         bold || italic || underline || strikethrough ||
             textColorHex != null || highlightHex != null ||
-            (fontScale != null && fontScale != 1.0f)
+            (fontScale != null && fontScale != 1.0f) ||
+            !linkUrl.isNullOrBlank()
 
     fun toSpan(start: Int, end: Int): RichSpan = RichSpan(
         start = start,
@@ -60,7 +64,8 @@ data class RichTextStyleState(
         strikethrough = strikethrough,
         textColorHex = textColorHex,
         highlightHex = highlightHex,
-        fontScale = fontScale
+        fontScale = fontScale,
+        linkUrl = linkUrl
     )
 }
 
@@ -469,7 +474,8 @@ object RichTextCodec {
                         val isBold = !suppressLineBold && active.any { it.bold }
                         val isItalic = active.any { it.italic }
                         val isStrike = active.any { it.strikethrough }
-                        val isUnderline = active.any { it.underline }
+                        val linkHref = active.lastOrNull { !it.linkUrl.isNullOrBlank() }?.linkUrl
+                        val isUnderline = linkHref == null && active.any { it.underline }
                         val inlineScale = if (headingPrefix.isEmpty()) {
                             active.lastOrNull { it.fontScale != null && it.fontScale != 1.0f }?.fontScale
                         } else null
@@ -501,6 +507,9 @@ object RichTextCodec {
                         }
                         if (includeHtml && !colorHex.isNullOrBlank()) {
                             core = "<span style=\"color:$colorHex\">$core</span>"
+                        }
+                        if (!linkHref.isNullOrBlank() && core != linkHref) {
+                            core = "[$core]($linkHref)"
                         }
                         sb.append(leadingWs).append(core).append(trailingWs)
                     }
@@ -574,7 +583,8 @@ object RichSpanEngine {
                         strikethrough = activeStyle.strikethrough || it.strikethrough,
                         textColorHex = activeStyle.textColorHex ?: it.textColorHex,
                         highlightHex = activeStyle.highlightHex ?: it.highlightHex,
-                        fontScale = activeStyle.fontScale ?: it.fontScale
+                        fontScale = activeStyle.fontScale ?: it.fontScale,
+                        linkUrl = activeStyle.linkUrl ?: it.linkUrl
                     )
                 }
                 return updated.filter { it.end > it.start && it.hasAnyFormatting() }
@@ -686,7 +696,8 @@ object RichSpanEngine {
                         strikethrough = cur.strikethrough || ins.strikethrough,
                         textColorHex = ins.textColorHex ?: cur.textColorHex,
                         highlightHex = ins.highlightHex ?: cur.highlightHex,
-                        fontScale = ins.fontScale ?: cur.fontScale
+                        fontScale = ins.fontScale ?: cur.fontScale,
+                        linkUrl = ins.linkUrl ?: cur.linkUrl
                     )
                 }
             }
@@ -726,7 +737,8 @@ object RichSpanEngine {
                     strikethrough = covering.any { it.strikethrough },
                     textColorHex = covering.lastOrNull { it.textColorHex != null }?.textColorHex,
                     highlightHex = covering.lastOrNull { it.highlightHex != null }?.highlightHex,
-                    fontScale = covering.lastOrNull { it.fontScale != null }?.fontScale
+                    fontScale = covering.lastOrNull { it.fontScale != null }?.fontScale,
+                    linkUrl = covering.lastOrNull { it.linkUrl != null }?.linkUrl
                 )
             }
 
@@ -747,6 +759,208 @@ object RichSpanEngine {
             }
         }
         return segments
+    }
+}
+
+data class DetectedLink(
+    val label: String,
+    val url: String,
+    val start: Int,
+    val end: Int
+)
+
+object LinkDetectorHelper {
+    private val rawUrlRegex = Regex("""https?://[^\s<>()\[\]]+""")
+    private val markdownLinkRegex = Regex("""(?<!!)\[([^\]\n]+)\]\(([^)\n]+)\)""")
+    private val trailingPunctuation = setOf('.', ',', ';', ':', '!', '?')
+
+    fun normalizeUrl(raw: String): String? {
+        val trimmed = raw.trim().removePrefix("<").removeSuffix(">")
+        if (trimmed.isEmpty()) return null
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("mailto:", ignoreCase = true) -> trimmed
+            trimmed.startsWith("www.", ignoreCase = true) -> "https://$trimmed"
+            else -> null
+        }
+    }
+
+    private val bareDomainRegex = Regex("""^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+([/:?#].*)?$""")
+
+    fun normalizeUserLinkInput(raw: String): String? {
+        normalizeUrl(raw)?.let { return it }
+        val trimmed = raw.trim().removePrefix("<").removeSuffix(">")
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+        if (trimmed.startsWith("tel:", ignoreCase = true)) return trimmed
+        return if (bareDomainRegex.matches(trimmed)) "https://$trimmed" else null
+    }
+
+    fun findRawUrls(text: String): List<DetectedLink> {
+        if (text.isEmpty()) return emptyList()
+        return rawUrlRegex.findAll(text).mapNotNull { m ->
+            var end = m.range.last + 1
+            while (end > m.range.first && text[end - 1] in trailingPunctuation) {
+                end--
+            }
+            val url = text.substring(m.range.first, end)
+            if (url.length > 8) DetectedLink(label = url, url = url, start = m.range.first, end = end) else null
+        }.toList()
+    }
+
+    fun findAllLinks(
+        text: String,
+        isMarkdown: Boolean,
+        richSpans: List<RichSpan> = emptyList()
+    ): List<DetectedLink> {
+        if (text.isEmpty()) return emptyList()
+        val found = mutableListOf<DetectedLink>()
+
+        richSpans.forEach { span ->
+            val href = span.linkUrl?.let(::normalizeUrl) ?: return@forEach
+            val s = span.start.coerceIn(0, text.length)
+            val e = span.end.coerceIn(s, text.length)
+            if (e > s) {
+                found += DetectedLink(label = text.substring(s, e), url = href, start = s, end = e)
+            }
+        }
+
+        if (isMarkdown) {
+            markdownLinkRegex.findAll(text).forEach { m ->
+                val label = m.groupValues[1]
+                val href = normalizeUrl(m.groupValues[2]) ?: return@forEach
+                found += DetectedLink(
+                    label = label,
+                    url = href,
+                    start = m.range.first,
+                    end = m.range.last + 1
+                )
+            }
+        }
+
+        findRawUrls(text).forEach { raw ->
+            val overlapsExisting = found.any { existing ->
+                raw.start < existing.end && raw.end > existing.start
+            }
+            if (!overlapsExisting) {
+                found += raw
+            }
+        }
+
+        return found.sortedBy { it.start }
+    }
+
+    fun findLinkAtOffset(
+        text: String,
+        offset: Int,
+        isMarkdown: Boolean,
+        richSpans: List<RichSpan> = emptyList()
+    ): DetectedLink? {
+        if (text.isEmpty()) return null
+        val safeOffset = offset.coerceIn(0, text.length)
+        return findAllLinks(text, isMarkdown, richSpans)
+            .firstOrNull { safeOffset in it.start..it.end }
+    }
+
+    fun findBareDomainTokenAt(text: String, offset: Int): DetectedLink? {
+        if (text.isEmpty()) return null
+        val safe = offset.coerceIn(0, text.length)
+        var start = safe
+        while (start > 0 && !text[start - 1].isWhitespace() && text[start - 1] !in "<>()[]\"'") {
+            start--
+        }
+        var end = safe
+        while (end < text.length && !text[end].isWhitespace() && text[end] !in "<>()[]\"'") {
+            end++
+        }
+        while (end > start && text[end - 1] in trailingPunctuation) {
+            end--
+        }
+        if (end <= start) return null
+        val token = text.substring(start, end)
+        val normalized = normalizeUserLinkInput(token) ?: return null
+        return DetectedLink(label = token, url = normalized, start = start, end = end)
+    }
+
+    fun applyLinkEdit(
+        text: String,
+        spans: List<RichSpan>,
+        isMarkdown: Boolean,
+        selectionStart: Int,
+        selectionEnd: Int,
+        existingLink: DetectedLink?,
+        labelInput: String,
+        urlInput: String
+    ): Pair<String, List<RichSpan>>? {
+        val normalizedUrl = normalizeUserLinkInput(urlInput) ?: return null
+        val cleanLabel = labelInput.trim().ifEmpty {
+            val rawInput = urlInput.trim()
+            rawInput.ifEmpty { normalizedUrl }
+        }
+        val replaceStart = existingLink?.start ?: selectionStart.coerceIn(0, text.length)
+        val replaceEnd = existingLink?.end ?: selectionEnd.coerceIn(replaceStart, text.length)
+
+        if (isMarkdown) {
+            val mdText = if (cleanLabel.equals(normalizedUrl, ignoreCase = true)) {
+                normalizedUrl
+            } else {
+                val safeLabel = cleanLabel.replace("[", "\\[").replace("]", "\\]")
+                "[$safeLabel]($normalizedUrl)"
+            }
+            val newText = text.substring(0, replaceStart) + mdText + text.substring(replaceEnd)
+            return newText to spans
+        }
+
+        val newText = text.substring(0, replaceStart) + cleanLabel + text.substring(replaceEnd)
+        val clearedExisting = spans.mapNotNull { sp ->
+            if (sp.start < replaceEnd && sp.end > replaceStart && sp.linkUrl != null) {
+                val updated = sp.copy(linkUrl = null, underline = false)
+                if (updated.hasAnyFormatting()) updated else null
+            } else {
+                sp
+            }
+        }
+        val newSpan = RichSpan(
+            start = 0,
+            end = cleanLabel.length,
+            underline = true,
+            linkUrl = normalizedUrl
+        )
+        val updatedSpans = RichSpanEngine.replaceRangeWithFormatted(
+            existingSpans = clearedExisting,
+            oldLength = text.length,
+            replaceStart = replaceStart,
+            replaceEnd = replaceEnd,
+            insertedLength = cleanLabel.length,
+            insertedSpans = listOf(newSpan)
+        )
+        return newText to updatedSpans
+    }
+
+    fun removeLink(
+        text: String,
+        spans: List<RichSpan>,
+        isMarkdown: Boolean,
+        existingLink: DetectedLink
+    ): Pair<String, List<RichSpan>> {
+        val s = existingLink.start.coerceIn(0, text.length)
+        val e = existingLink.end.coerceIn(s, text.length)
+        if (isMarkdown) {
+            val rawSlice = text.substring(s, e)
+            val m = markdownLinkRegex.matchEntire(rawSlice)
+            val replacement = m?.groupValues?.getOrNull(1) ?: existingLink.label
+            val newText = text.substring(0, s) + replacement + text.substring(e)
+            return newText to spans
+        }
+        val updatedSpans = spans.mapNotNull { sp ->
+            if (sp.start < e && sp.end > s && sp.linkUrl != null) {
+                val stripped = sp.copy(linkUrl = null, underline = false)
+                if (stripped.hasAnyFormatting()) stripped else null
+            } else {
+                sp
+            }
+        }
+        return text to updatedSpans
     }
 }
 
@@ -866,11 +1080,11 @@ class SimpleRichTextVisualTransformation(
             }
 
             // URL highlighting
-            Regex("https?://\\S+").findAll(raw).forEach { m ->
+            LinkDetectorHelper.findRawUrls(raw).forEach { link ->
                 addStyle(
                     SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
-                    m.range.first,
-                    m.range.last + 1
+                    link.start,
+                    link.end
                 )
             }
 
@@ -879,12 +1093,14 @@ class SimpleRichTextVisualTransformation(
                 val s = span.start.coerceIn(0, raw.length)
                 val e = span.end.coerceIn(0, raw.length)
                 if (e > s) {
+                    val hasLink = !span.linkUrl.isNullOrBlank()
                     val decorations = buildList {
-                        if (span.underline) add(TextDecoration.Underline)
+                        if (span.underline || hasLink) add(TextDecoration.Underline)
                         if (span.strikethrough) add(TextDecoration.LineThrough)
                     }
                     val textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations)
-                    val fg = RichTextCodec.parseHexColor(span.textColorHex, isDark) ?: Color.Unspecified
+                    val fg = RichTextCodec.parseHexColor(span.textColorHex, isDark)
+                        ?: if (hasLink) linkColor else Color.Unspecified
                     val bg = RichTextCodec.parseHighlightColor(span.highlightHex, isDark) ?: Color.Unspecified
                     val scale = span.fontScale
                     val size = if (scale != null && scale != 1.0f) {

@@ -53,7 +53,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -289,6 +296,14 @@ sealed interface TabEntry {
 private data class TabEditSnapshot(
     val content: String,
     val formattingJson: String
+)
+
+internal data class EditorLinkDraft(
+    val initialLabel: String,
+    val initialUrl: String,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+    val existingLink: DetectedLink?
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -806,6 +821,81 @@ fun VerticalTabsWorkspace(
                         }
                     )
 
+                    val uriHandler = LocalUriHandler.current
+                    val cursorDetectedLink = remember(
+                        fieldValue.text,
+                        fieldValue.selection,
+                        activeEntry.noteType,
+                        richSpans
+                    ) {
+                        LinkDetectorHelper.findLinkAtOffset(
+                            text = fieldValue.text,
+                            offset = fieldValue.selection.start,
+                            isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
+                            richSpans = if (activeEntry.noteType == NoteType.SIMPLE) richSpans else emptyList()
+                        )
+                    }
+                    var tabLinkEditorState by remember(activeEntry.tabKey) { mutableStateOf<EditorLinkDraft?>(null) }
+                    fun openTabLinkDialog(explicitExisting: DetectedLink? = cursorDetectedLink) {
+                        if (explicitExisting != null) {
+                            tabLinkEditorState = EditorLinkDraft(
+                                initialLabel = explicitExisting.label,
+                                initialUrl = explicitExisting.url,
+                                selectionStart = explicitExisting.start,
+                                selectionEnd = explicitExisting.end,
+                                existingLink = explicitExisting
+                            )
+                            return
+                        }
+                        val selMin = fieldValue.selection.min
+                        val selMax = fieldValue.selection.max
+                        if (selMax > selMin) {
+                            val selectedText = fieldValue.text.substring(selMin, selMax)
+                            tabLinkEditorState = EditorLinkDraft(
+                                initialLabel = selectedText,
+                                initialUrl = LinkDetectorHelper.normalizeUserLinkInput(selectedText) ?: "",
+                                selectionStart = selMin,
+                                selectionEnd = selMax,
+                                existingLink = null
+                            )
+                        } else {
+                            val bareToken = LinkDetectorHelper.findBareDomainTokenAt(fieldValue.text, selMin)
+                            tabLinkEditorState = if (bareToken != null) {
+                                EditorLinkDraft(
+                                    initialLabel = bareToken.label,
+                                    initialUrl = bareToken.url,
+                                    selectionStart = bareToken.start,
+                                    selectionEnd = bareToken.end,
+                                    existingLink = null
+                                )
+                            } else {
+                                EditorLinkDraft(
+                                    initialLabel = "",
+                                    initialUrl = "",
+                                    selectionStart = selMin,
+                                    selectionEnd = selMax,
+                                    existingLink = null
+                                )
+                            }
+                        }
+                    }
+
+                    DetectedLinkBar(
+                        link = cursorDetectedLink,
+                        onOpenUrl = { url ->
+                            val target = LinkDetectorHelper.normalizeUrl(url) ?: url
+                            runCatching { uriHandler.openUri(target) }.onFailure {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
+                            }
+                        },
+                        onCopyUrl = { url ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                            Toast.makeText(context, strings.linkCopiedToast, Toast.LENGTH_SHORT).show()
+                        },
+                        onEditLink = { existing -> openTabLinkDialog(existing) }
+                    )
+
                     MarkdownToolbar(
                         noteType = activeEntry.noteType,
                         value = fieldValue,
@@ -935,8 +1025,59 @@ fun VerticalTabsWorkspace(
                                 )
                                 onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
                             }
-                        }
+                        },
+                        hasActiveLink = cursorDetectedLink != null,
+                        onOpenLinkEditor = { openTabLinkDialog(cursorDetectedLink) }
                     )
+
+                    val draft = tabLinkEditorState
+                    if (draft != null) {
+                        InsertEditLinkDialog(
+                            initialLabel = draft.initialLabel,
+                            initialUrl = draft.initialUrl,
+                            isEditingExisting = draft.existingLink != null,
+                            onDismiss = { tabLinkEditorState = null },
+                            onConfirm = { labelInput, urlInput ->
+                                val result = LinkDetectorHelper.applyLinkEdit(
+                                    text = fieldValue.text,
+                                    spans = richSpans,
+                                    isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
+                                    selectionStart = draft.selectionStart,
+                                    selectionEnd = draft.selectionEnd,
+                                    existingLink = draft.existingLink,
+                                    labelInput = labelInput,
+                                    urlInput = urlInput
+                                )
+                                if (result != null) {
+                                    pushUndoSnapshot()
+                                    val (newText, newSpans) = result
+                                    val oldLen = fieldValue.text.length
+                                    val replaceEnd = (draft.existingLink?.end ?: draft.selectionEnd).coerceIn(0, oldLen)
+                                    val newCursor = (newText.length - (oldLen - replaceEnd)).coerceIn(0, newText.length)
+                                    richSpans = newSpans
+                                    fieldValue = TextFieldValue(newText, TextRange(newCursor))
+                                    persistChange(newText, newSpans)
+                                }
+                                tabLinkEditorState = null
+                            },
+                            onRemove = if (draft.existingLink != null) {
+                                {
+                                    pushUndoSnapshot()
+                                    val (newText, newSpans) = LinkDetectorHelper.removeLink(
+                                        text = fieldValue.text,
+                                        spans = richSpans,
+                                        isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
+                                        existingLink = draft.existingLink
+                                    )
+                                    richSpans = newSpans
+                                    val safeSel = fieldValue.selection.start.coerceIn(0, newText.length)
+                                    fieldValue = TextFieldValue(newText, TextRange(safeSel))
+                                    persistChange(newText, newSpans)
+                                    tabLinkEditorState = null
+                                }
+                            } else null
+                        )
+                    }
                 }
             }
         }
