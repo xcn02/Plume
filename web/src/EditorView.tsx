@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  ArrowLeft, Bold, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
-  EllipsisVertical, Eraser, ExternalLink, Eye, FileText, FolderOpen, Heading, Highlighter, History,
+  Archive, ArchiveRestore, ArrowLeft, Bold, Braces, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
+  EllipsisVertical, Eraser, ExternalLink, Eye, FolderOpen, Heading, Highlighter, History,
   Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, ListChecks,
-  ListOrdered, Lock, Minus, NotebookPen, Palette, Pencil, Pin, Plus, Quote, Redo2, Search,
+  ListOrdered, Lock, Minus, MoreHorizontal, NotebookPen, Palette, Pencil, Pin, Plus, Quote, Redo2, Search,
   Share2, Sparkles, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Unlock, X,
 } from 'lucide-react'
 import { ChecklistEditor } from './ChecklistEditor'
@@ -11,6 +11,10 @@ import { NoteImages } from './NoteImages'
 import { WordImageBlock } from './WordImageBlock'
 import { exportNote, type ExportFormat } from './backup'
 import { changeMarkdownTask, previewMarkdown } from './checklist'
+import {
+  applyMarkdownListEnter, buildInternalPlumeLink, extractHeadings,
+  parseGfmTableAt, parseInternalPlumeLink, serializeGfmTable,
+} from './editorExtras'
 import { clipboardImageFiles, imageMarker, imageSegments, insertImageLines, makeImage, type NoteImage } from './images'
 import {
   hydrateRichImages, markdownToSimpleState, plainRichHtml, rebuildSimpleState,
@@ -22,7 +26,7 @@ import {
 } from './linkUtils'
 import { language, local, tr } from './locale'
 import {
-  colors, escapeHtml, htmlToText, markdownHtml, noteMarkdown, sanitize,
+  colors, escapeHtml, markdownHtml, noteMarkdown, sanitize,
   type FontStyle, type Note, type NoteColor, type NoteRevision, type NoteType,
 } from './notes'
 import {
@@ -45,6 +49,9 @@ interface EditorProps {
   onBack: () => void
   onChange: (changes: Partial<Note>) => void
   onTrash?: () => void
+  onToggleArchive?: () => void
+  linkableNotes?: Note[]
+  onOpenNoteById?: (id: string) => boolean
   onDuplicate?: () => void
   onSaveAsTemplate?: (note: Note) => void
   onToggleVault?: (note: Note) => void
@@ -77,6 +84,9 @@ export function EditorView({
   onBack,
   onChange,
   onTrash,
+  onToggleArchive,
+  linkableNotes = [],
+  onOpenNoteById,
   onDuplicate,
   onSaveAsTemplate,
   onToggleVault,
@@ -144,6 +154,13 @@ export function EditorView({
 
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [linkLabel, setLinkLabel] = useState('')
+  const [linkTab, setLinkTab] = useState<'web' | 'note'>('web')
+  const [linkPickerQuery, setLinkPickerQuery] = useState('')
+  const [tableDraft, setTableDraft] = useState<{ rows: string[][]; range: [number, number] | null; htmlTable?: HTMLTableElement | null } | null>(null)
+  const [activeTableRange, setActiveTableRange] = useState<[number, number] | null>(null)
+  const activeHtmlTableRef = useRef<HTMLTableElement | null>(null)
+  const [hasActiveHtmlTable, setHasActiveHtmlTable] = useState(false)
+  const [showMoreTools, setShowMoreTools] = useState(false)
   const [editingLinkTarget, setEditingLinkTarget] = useState<EditingLinkTarget | null>(null)
   const [activeLink, setActiveLink] = useState<ActiveWebLink | null>(null)
   const [linkCopied, setLinkCopied] = useState(false)
@@ -225,19 +242,55 @@ export function EditorView({
     setLinkCopied(false)
   }, [note.id, preview, note.readOnly, checklistMode])
 
+  function openPlumeHref(href: string) {
+    const parsed = parseInternalPlumeLink(href)
+    if (!parsed) {
+      window.open(href, '_blank', 'noopener,noreferrer')
+      return
+    }
+    if (parsed.noteId === note.id) {
+      setPreview(true)
+      if (parsed.slug) {
+        window.setTimeout(() => {
+          document.getElementById(`plume-sec-${parsed.slug}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }, 60)
+      }
+      return
+    }
+    const opened = onOpenNoteById?.(parsed.noteId) ?? false
+    if (!opened) {
+      onError(tr('Note cible introuvable.'))
+    } else if (parsed.slug) {
+      window.setTimeout(() => {
+        document.getElementById(`plume-sec-${parsed.slug}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 120)
+    }
+  }
+
   function detectMarkdownLink(field: HTMLTextAreaElement, openOnModClick: boolean, modKey: boolean) {
-    const link = findMarkdownOrRawLinkAt(field.value, field.selectionStart, true)
     const baseOffset = Number(field.dataset.offset ?? 0)
+    const absCaret = baseOffset + field.selectionStart
+    const foundTable = parseGfmTableAt(note.content, absCaret)
+    setActiveTableRange(foundTable ? [foundTable.start, foundTable.end] : null)
+    const link = findMarkdownOrRawLinkAt(field.value, field.selectionStart, true)
     setLinkCopied(false)
     setActiveLink(link
       ? { href: link.href, label: link.label, start: baseOffset + link.start, end: baseOffset + link.end }
       : null)
     if (openOnModClick && modKey && link && field.selectionStart === field.selectionEnd) {
-      window.open(link.href, '_blank', 'noopener,noreferrer')
+      openPlumeHref(link.href)
     }
   }
 
   function detectRichLink(target: EventTarget | null, openOnModClick: boolean, modKey: boolean): boolean {
+    const selForTable = window.getSelection()
+    const tableEl = (target instanceof Element ? target.closest('table') : null)
+      ?? (selForTable?.anchorNode instanceof Element
+        ? selForTable.anchorNode.closest('table')
+        : selForTable?.anchorNode?.parentElement?.closest('table'))
+    activeHtmlTableRef.current = tableEl instanceof HTMLTableElement ? tableEl : null
+    setHasActiveHtmlTable(tableEl instanceof HTMLTableElement)
+
     const anchor = target instanceof Element ? target.closest('a[href]') : null
     const anchorEl = anchor instanceof HTMLAnchorElement ? anchor : null
     const anchorHref = anchorEl ? normalizeWebUrl(anchorEl.getAttribute('href') ?? '') : null
@@ -246,7 +299,7 @@ export function EditorView({
       setLinkCopied(false)
       setActiveLink({ href: anchorHref, label, anchor: anchorEl })
       if (openOnModClick && modKey) {
-        window.open(anchorHref, '_blank', 'noopener,noreferrer')
+        openPlumeHref(anchorHref)
         return true
       }
       return false
@@ -273,7 +326,7 @@ export function EditorView({
         ? { href: rawLink.href, label: rawLink.label, textNode, start: rawLink.start, end: rawLink.end }
         : null)
       if (openOnModClick && modKey && rawLink) {
-        window.open(rawLink.href, '_blank', 'noopener,noreferrer')
+        openPlumeHref(rawLink.href)
         return true
       }
       return false
@@ -461,6 +514,69 @@ export function EditorView({
   function closeLinkModal() {
     setLinkDraft(null)
     setEditingLinkTarget(null)
+    setLinkTab('web')
+    setLinkPickerQuery('')
+  }
+
+  function openTableEditor() {
+    if (editing && activeHtmlTableRef.current && activeHtmlTableRef.current.isConnected) {
+      const el = activeHtmlTableRef.current
+      const trs = Array.from(el.querySelectorAll('tr'))
+      const parsed = trs.map(tr =>
+        Array.from(tr.querySelectorAll('th, td')).map(cell => (cell.textContent ?? '').trim()),
+      ).filter(row => row.length > 0)
+      if (parsed.length >= 2) {
+        const width = Math.max(1, ...parsed.map(r => r.length))
+        const normalized = parsed.map(r => Array.from({ length: width }, (_, i) => r[i] ?? ''))
+        setTableDraft({ rows: normalized, range: null, htmlTable: el })
+        return
+      }
+    }
+    const caret = markdownRange()[0]
+    const existing = note.type === 'MARKDOWN' ? parseGfmTableAt(note.content, caret) : null
+    if (existing) {
+      setTableDraft({ rows: existing.rows.map(r => [...r]), range: [existing.start, existing.end], htmlTable: null })
+    } else {
+      setTableDraft({
+        rows: [
+          ['Colonne 1', 'Colonne 2'],
+          ['', ''],
+        ],
+        range: null,
+        htmlTable: null,
+      })
+    }
+  }
+
+  function applyTableDraft() {
+    if (!tableDraft) return
+    const md = serializeGfmTable(tableDraft.rows)
+    if (editing) {
+      if (tableDraft.htmlTable && tableDraft.htmlTable.isConnected) {
+        const wrapper = document.createElement('template')
+        wrapper.innerHTML = markdownHtml(md)
+        const nextTable = wrapper.content.querySelector('table')
+        if (nextTable) {
+          tableDraft.htmlTable.replaceWith(nextTable)
+          activeHtmlTableRef.current = nextTable as HTMLTableElement
+          setHasActiveHtmlTable(true)
+          recordRichText()
+        }
+      } else {
+        format('insertHTML', markdownHtml(md) + '<p><br></p>')
+      }
+    } else if (tableDraft.range) {
+      insertMarkdown(() => md, tableDraft.range)
+    } else {
+      insertMarkdown(() => `\n${md}\n`)
+    }
+    setTableDraft(null)
+  }
+
+  function insertRichCode(block: boolean) {
+    const selText = window.getSelection()?.toString() ?? ''
+    const safe = escapeHtml(selText || (block ? '// code' : 'code'))
+    format('insertHTML', block ? `<pre><code>${safe}</code></pre><p><br></p>` : `<code>${safe}</code>`)
   }
 
   function openLink(explicitTarget?: ActiveWebLink | null) {
@@ -1104,6 +1220,10 @@ export function EditorView({
                 {!external && <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>}
                 <button onClick={() => { setShowHistory(true); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
                 {!external && <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>}
+                {onToggleArchive && <button onClick={() => { setPanel(null); onToggleArchive() }}>
+                  {note.archived ? <ArchiveRestore size={17} /> : <Archive size={17} />}
+                  {note.archived ? tr('Désarchiver') : tr('Archiver')}
+                </button>}
                 {onToggleVault && <button onClick={() => { onToggleVault(note); setPanel(null) }}>
                   {note.vaulted ? <Unlock size={17} /> : <Lock size={17} />}
                   {note.vaulted ? tr('Sortir du coffre') : tr('Masquer dans le coffre')}
@@ -1234,13 +1354,32 @@ export function EditorView({
             className="note-body markdown-preview"
             aria-label={tr('Aperçu de la note')}
             onClick={event => {
+              const targetEl = event.target instanceof Element ? event.target : null
+              const copyBtn = targetEl?.closest<HTMLButtonElement>('button[data-copy-code]')
+              if (copyBtn) {
+                const codeText = copyBtn.closest('.code-block-wrap')?.querySelector('pre code')?.textContent ?? ''
+                if (codeText) {
+                  void navigator.clipboard?.writeText(codeText).then(() => {
+                    copyBtn.textContent = tr('Code copié')
+                    window.setTimeout(() => { copyBtn.textContent = tr('Copier le code') }, 1500)
+                  }).catch(() => {})
+                }
+                return
+              }
+              const internalAnchor = targetEl?.closest<HTMLAnchorElement>('a[data-plume-note], a[href^="plume://"]')
+              if (internalAnchor) {
+                event.preventDefault()
+                const href = internalAnchor.getAttribute('href') ?? ''
+                openPlumeHref(href)
+                return
+              }
               if (openInlineImage(event.target)) return
               if (note.readOnly || note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
               update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
             }}
             dangerouslySetInnerHTML={{
               __html: note.type === 'MARKDOWN'
-                ? previewMarkdown(note.content, imageUrls, note.readOnly, widths)
+                ? previewMarkdown(note.content, imageUrls, note.readOnly, widths, new Set(linkableNotes.map(n => n.id)))
                 : sanitize(linkifyHtmlTextNodes(
                   sanitize((note.content === initialSourceContent.current ? sourcePreviewHtml : undefined) ?? note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
                 )),
@@ -1282,6 +1421,18 @@ export function EditorView({
                   aria-label={index === 0 ? tr('Contenu Markdown') : tr('Suite du contenu Markdown')}
                   placeholder={tr('Écrivez votre note…')}
                   value={segment.text}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                      const localCaret = event.currentTarget.selectionStart
+                      const absCaret = segment.offset + localCaret
+                      const continued = applyMarkdownListEnter(note.content, absCaret)
+                      if (continued) {
+                        event.preventDefault()
+                        pendingCaret.current = continued.caret
+                        update({ content: continued.text })
+                      }
+                    }
+                  }}
                   onClick={event => detectMarkdownLink(event.currentTarget, true, event.metaKey || event.ctrlKey)}
                   onKeyUp={event => detectMarkdownLink(event.currentTarget, false, false)}
                   onChange={event => update({
@@ -1417,15 +1568,22 @@ export function EditorView({
             )}
             <span>{activeLink.href}</span>
           </div>
-          <a
-            className="chip editor-link-open"
-            href={activeLink.href}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <ExternalLink size={14} />
-            {tr('Ouvrir')}
-          </a>
+          {activeLink.href.startsWith('plume://') ? (
+            <button type="button" className="chip editor-link-open" onClick={() => openPlumeHref(activeLink.href)}>
+              <ExternalLink size={14} />
+              {tr('Ouvrir')}
+            </button>
+          ) : (
+            <a
+              className="chip editor-link-open"
+              href={activeLink.href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalLink size={14} />
+              {tr('Ouvrir')}
+            </a>
+          )}
           <button
             type="button"
             className="icon-button"
@@ -1522,11 +1680,31 @@ export function EditorView({
           >
             <Link size={19} />
           </button>
-          {!editing && (
-            <button aria-label={tr('Bloc de code')} title={tr('Bloc de code')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '\n```\n' + value + '\n```\n')}>
-              <Code size={19} />
-            </button>
-          )}
+          <button
+            aria-label={tr('Code en ligne')}
+            title={tr('Code en ligne')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => editing ? insertRichCode(false) : insertMarkdown(value => '`' + (value || 'code') + '`')}
+          >
+            <Code size={17} />
+          </button>
+          <button
+            aria-label={tr('Bloc de code')}
+            title={tr('Bloc de code')}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => editing ? insertRichCode(true) : insertMarkdown(value => '\n```\n' + value + '\n```\n')}
+          >
+            <Braces size={18} />
+          </button>
+          <button
+            aria-label={activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
+            title={activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
+            className={activeTableRange || hasActiveHtmlTable ? 'active' : undefined}
+            onMouseDown={event => event.preventDefault()}
+            onClick={openTableEditor}
+          >
+            <Table2 size={19} />
+          </button>
           {editing && (
             <label className="format-color" title={tr('Couleur du texte')}>
               <Palette size={18} />
@@ -1554,18 +1732,31 @@ export function EditorView({
               />
             </label>
           )}
-          {editing ? (
+          {editing && (
             <button aria-label={tr('Effacer le formatage')} title={tr('Effacer le formatage')} onMouseDown={event => event.preventDefault()} onClick={() => format('removeFormat')}><Eraser size={19} /></button>
-          ) : (
-            <>
-              <button aria-label={tr('Code en ligne')} title={tr('Code en ligne')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(value => '`' + (value || 'code') + '`')}><Code size={16} /></button>
-              <button aria-label={tr('Tableau')} title={tr('Tableau')} onMouseDown={event => event.preventDefault()} onClick={() => insertMarkdown(() => '\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n|  |  |\n')}><Table2 size={19} /></button>
-            </>
           )}
-          <button aria-label={tr('Séparateur')} title={tr('Séparateur')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}><Minus size={19} /></button>
           <button
-            aria-label={tr('Insérer la date et l’heure')}
-            title={tr('Insérer la date et l’heure')}
+            aria-label={tr('Plus d’outils')}
+            title={tr('Plus d’outils')}
+            className={showMoreTools ? 'active' : undefined}
+            aria-expanded={showMoreTools}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => setShowMoreTools(v => !v)}
+          >
+            <MoreHorizontal size={19} />
+          </button>
+        </div>
+      )}
+      {external !== 'sticky' && !viewing && !checklistMode && showMoreTools && (
+        <div className="format-toolbar-drawer" aria-label={tr('Plus d’outils')}>
+          <button type="button" onMouseDown={event => event.preventDefault()} onClick={openTableEditor}>
+            <Table2 size={16} />{activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
+          </button>
+          <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}>
+            <Minus size={16} />{tr('Séparateur')}
+          </button>
+          <button
+            type="button"
             onMouseDown={event => event.preventDefault()}
             onClick={() => {
               const value = new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
@@ -1573,15 +1764,14 @@ export function EditorView({
               else insertMarkdown(() => value)
             }}
           >
-            <Clock3 size={19} />
+            <Clock3 size={16} />{tr('Insérer la date et l’heure')}
           </button>
           <button
-            aria-label={tr('Surligner')}
-            title={tr('Surligner')}
+            type="button"
             onMouseDown={event => event.preventDefault()}
             onClick={() => editing ? format('hiliteColor', '#fff176') : insertMarkdown(value => '<mark>' + (value || 'texte') + '</mark>')}
           >
-            <Highlighter size={19} />
+            <Highlighter size={16} />{tr('Surligner')}
           </button>
         </div>
       )}
@@ -1615,27 +1805,182 @@ export function EditorView({
         <div className="comparison-backdrop" onClick={closeLinkModal}>
           <form className="setting-card storage-fields comparison" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); insertLink() }}>
             <h2>{editingLinkTarget?.isExisting ? tr('Modifier le lien') : tr('Insérer un lien')}</h2>
-            <label>{tr('Texte du lien')}<input value={linkLabel} onChange={event => setLinkLabel(event.target.value)} /></label>
-            <label>
-              {tr('Adresse du lien')}
-              <input
-                autoFocus
-                type="text"
-                inputMode="url"
-                required
-                placeholder={tr('Adresse (ex. google.com)')}
-                value={linkDraft}
-                onChange={event => setLinkDraft(event.target.value)}
-              />
-            </label>
+            <div className="chips">
+              <button type="button" className={`chip ${linkTab === 'web' ? 'selected' : ''}`} onClick={() => setLinkTab('web')}>{tr('Web / URL')}</button>
+              <button type="button" className={`chip ${linkTab === 'note' ? 'selected' : ''}`} onClick={() => setLinkTab('note')}>{tr('Note / Section')}</button>
+            </div>
+            {linkTab === 'web' ? (
+              <>
+                <label>{tr('Texte du lien')}<input value={linkLabel} onChange={event => setLinkLabel(event.target.value)} /></label>
+                <label>
+                  {tr('Adresse du lien')}
+                  <input
+                    autoFocus
+                    type="text"
+                    inputMode="url"
+                    required
+                    placeholder={tr('Adresse (ex. google.com)')}
+                    value={linkDraft}
+                    onChange={event => setLinkDraft(event.target.value)}
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <label>
+                  {tr('Rechercher des notes')}
+                  <input
+                    autoFocus
+                    type="search"
+                    placeholder={tr('Rechercher des notes…')}
+                    value={linkPickerQuery}
+                    onChange={event => setLinkPickerQuery(event.target.value)}
+                  />
+                </label>
+                <div className="link-picker-list">
+                  {linkableNotes
+                    .filter(candidate => {
+                      const q = linkPickerQuery.trim().toLowerCase()
+                      if (!q) return true
+                      return (candidate.title || '').toLowerCase().includes(q) || candidate.content.toLowerCase().includes(q)
+                    })
+                    .slice(0, 30)
+                    .map(candidate => {
+                      const headings = extractHeadings(candidate.content)
+                      const label = candidate.title.trim() || tr('Sans titre')
+                      return (
+                        <div key={candidate.id} className="link-picker-list">
+                          <button
+                            type="button"
+                            className="link-picker-item"
+                            onClick={() => {
+                              setLinkDraft(buildInternalPlumeLink(candidate.id))
+                              setLinkLabel(label)
+                              setLinkTab('web')
+                            }}
+                          >
+                            <strong>{candidate.id === note.id ? `${label} (${local('cette note', 'this note', 'esta nota')})` : label}</strong>
+                          </button>
+                          {headings.map(h => (
+                            <button
+                              key={`${candidate.id}_${h.slug}`}
+                              type="button"
+                              className="link-picker-item link-picker-heading"
+                              onClick={() => {
+                                setLinkDraft(buildInternalPlumeLink(candidate.id, h.slug))
+                                setLinkLabel(`${label} § ${h.text}`)
+                                setLinkTab('web')
+                              }}
+                            >
+                              {'#'.repeat(Math.min(3, h.level))} {h.text}
+                            </button>
+                          ))}
+                        </div>
+                      )
+                    })}
+                </div>
+              </>
+            )}
             <div className="setting-actions">
-              <button className="soft-button">{editingLinkTarget?.isExisting ? tr('Appliquer') : tr('Insérer')}</button>
+              {linkTab === 'web' && <button className="soft-button">{editingLinkTarget?.isExisting ? tr('Appliquer') : tr('Insérer')}</button>}
               {editingLinkTarget?.canRemove && (
                 <button className="chip danger" type="button" onClick={removeActiveLink}>{tr('Retirer le lien')}</button>
               )}
               <button className="chip" type="button" onClick={closeLinkModal}>{tr('Annuler')}</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {tableDraft && (
+        <div className="comparison-backdrop" onClick={() => setTableDraft(null)}>
+          <section className="setting-card storage-fields comparison" role="dialog" aria-modal="true" aria-label={tr('Tableau')} onClick={event => event.stopPropagation()}>
+            <div className="modal-header">
+              <h2>{tableDraft.range || tableDraft.htmlTable ? tr('Modifier le tableau') : tr('Tableau')}</h2>
+              <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => setTableDraft(null)}><X size={18} /></button>
+            </div>
+            <div className="chips">
+              <button type="button" className="chip" onClick={() => setTableDraft(prev => prev && ({ ...prev, rows: [...prev.rows, prev.rows[0].map(() => '')] }))}>
+                <Plus size={14} />{tr('Ajouter une ligne')}
+              </button>
+              <button type="button" className="chip" disabled={tableDraft.rows.length <= 2} onClick={() => setTableDraft(prev => prev && prev.rows.length > 2 ? ({ ...prev, rows: prev.rows.slice(0, -1) }) : prev)}>
+                <Minus size={14} />{tr('Retirer une ligne')}
+              </button>
+              <button type="button" className="chip" onClick={() => setTableDraft(prev => prev && ({ ...prev, rows: prev.rows.map((r, ri) => [...r, ri === 0 ? `Colonne ${r.length + 1}` : '']) }))}>
+                <Plus size={14} />{tr('Ajouter une colonne')}
+              </button>
+              <button type="button" className="chip" disabled={(tableDraft.rows[0]?.length ?? 0) <= 1} onClick={() => setTableDraft(prev => prev && (prev.rows[0]?.length ?? 0) > 1 ? ({ ...prev, rows: prev.rows.map(r => r.slice(0, -1)) }) : prev)}>
+                <Minus size={14} />{tr('Retirer une colonne')}
+              </button>
+            </div>
+            <div className="table-editor-scroll">
+              <table className="table-editor-grid">
+                <thead>
+                  <tr>
+                    {tableDraft.rows[0]?.map((cell, ci) => (
+                      <th key={`h_${ci}`}>
+                        <input
+                          value={cell}
+                          placeholder={`Colonne ${ci + 1}`}
+                          onChange={event => {
+                            const val = event.target.value
+                            setTableDraft(prev => prev && ({
+                              ...prev,
+                              rows: prev.rows.map((r, ri) => ri === 0 ? r.map((c, j) => j === ci ? val : c) : r),
+                            }))
+                          }}
+                        />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {tableDraft.rows.slice(1).map((row, ri) => (
+                    <tr key={`r_${ri}`}>
+                      {row.map((cell, ci) => (
+                        <td key={`c_${ri}_${ci}`}>
+                          <input
+                            value={cell}
+                            onChange={event => {
+                              const val = event.target.value
+                              setTableDraft(prev => prev && ({
+                                ...prev,
+                                rows: prev.rows.map((r, rIdx) => rIdx === ri + 1 ? r.map((c, cIdx) => cIdx === ci ? val : c) : r),
+                              }))
+                            }}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="setting-actions">
+              <button type="button" className="soft-button" onClick={applyTableDraft}>{tableDraft.range || tableDraft.htmlTable ? tr('Appliquer') : tr('Insérer')}</button>
+              {(tableDraft.range || tableDraft.htmlTable) && (
+                <button
+                  type="button"
+                  className="chip danger"
+                  onClick={() => {
+                    if (tableDraft.htmlTable && tableDraft.htmlTable.isConnected) {
+                      tableDraft.htmlTable.remove()
+                      activeHtmlTableRef.current = null
+                      setHasActiveHtmlTable(false)
+                      recordRichText()
+                    } else if (tableDraft.range) {
+                      insertMarkdown(() => '', tableDraft.range)
+                      setActiveTableRange(null)
+                    }
+                    setTableDraft(null)
+                  }}
+                >
+                  <Trash2 size={14} />{tr('Supprimer le tableau')}
+                </button>
+              )}
+              <button type="button" className="chip" onClick={() => setTableDraft(null)}>{tr('Annuler')}</button>
+            </div>
+          </section>
         </div>
       )}
 

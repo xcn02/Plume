@@ -12,7 +12,7 @@ interface Snapshot {
 }
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const fingerprint = (note: Note) => {
-  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.paperSize, note.fontStyle]
+  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.archived === true, note.paperSize, note.fontStyle]
   if (note.images?.length || note.readOnly) fields.push(note.images?.map(withoutBlob) ?? [], note.readOnly === true)
   return hash(JSON.stringify(fields))
 }
@@ -24,7 +24,7 @@ async function snapshots(provider: StorageProvider) {
   if (names.size !== files.length) throw new Error('Noms de fichiers identiques dans le stockage. Aucun fichier n’a été modifié.')
   const index = files.find(file => file.name === indexName)
   const indexText = index ? await provider.read(index) : undefined
-  const root = !indexText || !indexText.trim() ? { version: 2, notes: [] } : JSON.parse(indexText)
+  const root = !indexText || !indexText.trim() ? { version: 3, notes: [] } : JSON.parse(indexText)
   if (!Array.isArray(root?.notes)) throw new Error('L’index Plume est illisible.')
   const entries = new Map<string, IndexedNote>()
   const unkeyed: unknown[] = []
@@ -79,7 +79,7 @@ async function fromRemote(snapshot: Snapshot, existing: Note[]) {
   return note
 }
 
-export type ConflictChoice = { noteId: string; contentHash: string; entryHash: string; localHash: string; choice: 'local' | 'remote' }
+export type ConflictChoice = { noteId: string; contentHash: string; entryHash: string; localHash: string; choice: 'local' | 'remote' | 'both' }
 export async function previewStorageConflict(provider: StorageProvider, note: Note) {
   const { remote } = await snapshots(provider)
   const item = remote.find(entry => entry.file.id === note.connection?.remoteId || entry.uuid && entry.uuid === note.connection?.uuid)
@@ -182,7 +182,7 @@ export async function syncStorage(
           const previous = item?.entry
           const visual = note.type === 'SIMPLE' && note.html !== null
           published = { ...previous, id: item?.uuid ?? binding.uuid ?? note.id, filename: name, title: note.title,
-            type: note.type, color: androidColor(note.color), tagsCsv: note.tags.join(','), isPinned: note.pinned, isVaulted: false,
+            type: note.type, color: androidColor(note.color), tagsCsv: note.tags.join(','), isPinned: note.pinned, isArchived: note.archived === true, isVaulted: false,
             createdAt: note.createdAt, updatedAt: note.updatedAt, isReadOnly: note.readOnly === true,
             attachmentsJson: note.images === undefined ? previous?.attachmentsJson :
               mergedImageMetadata(note.images, previous?.attachmentsJson),
@@ -236,10 +236,23 @@ export async function syncStorage(
   }
   if (pendingIndex.length || indexDirty) {
     for (const entry of pendingIndex) {
-      for (const [name, old] of entries) if (old.id === entry.id && name !== entry.filename) entries.delete(name)
-      entries.set(entry.filename!, entry)
+      let existingNewer: IndexedNote | undefined
+      for (const [name, old] of entries) {
+        if (old.id && entry.id && old.id === entry.id) {
+          if ((old.updatedAt ?? 0) > (entry.updatedAt ?? 0)) {
+            existingNewer = old
+          } else if (name !== entry.filename) {
+            entries.delete(name)
+          }
+        }
+      }
+      if (existingNewer) {
+        entries.set(existingNewer.filename!, { ...entry, ...existingNewer })
+      } else {
+        entries.set(entry.filename!, entry)
+      }
     }
-    const next = JSON.stringify({ ...root, notes: [...unkeyed, ...entries.values()] }, null, 2)
+    const next = JSON.stringify({ ...root, version: Math.max(Number(root?.version) || 0, 3), notes: [...unkeyed, ...entries.values()] }, null, 2)
     if (next !== indexText && (index || entries.size > 0 || unkeyed.length > 0)) {
       await provider.write(indexName, next, index && indexText !== undefined ? { file: index, text: indexText } : undefined)
     }

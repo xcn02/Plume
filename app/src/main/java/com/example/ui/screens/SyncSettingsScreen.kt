@@ -166,6 +166,8 @@ fun SyncSettingsScreen(
     onClearFeedback: () -> Unit,
     onBack: () -> Unit = {},
     onOpenVault: () -> Unit = {},
+    archivedCount: Int = 0,
+    onOpenArchives: (() -> Unit)? = null,
     stickyNotesSettings: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
     safConflictPreview: SafConflictPreview? = null,
@@ -466,6 +468,15 @@ fun SyncSettingsScreen(
                                 label = { Text(strings.conflictPreferLocal) }
                             )
                         }
+                        Text(
+                            text = when (uiState.syncSettings.conflictStrategy) {
+                                ConflictStrategy.KEEP_BOTH -> strings.conflictKeepBothDesc
+                                ConflictStrategy.PREFER_REMOTE -> strings.conflictPreferRemoteDesc
+                                ConflictStrategy.PREFER_LOCAL -> strings.conflictPreferLocalDesc
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
                     }
                 }
 
@@ -793,6 +804,36 @@ fun SyncSettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                // 6b. Archives (distinct from Trash)
+                if (onOpenArchives != null) {
+                    val isFr = uiState.uiPreferences.language == AppLanguage.FR
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (isFr) "Archives ($archivedCount)" else "Archive ($archivedCount)",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onOpenArchives,
+                                modifier = Modifier.testTag("settings_open_archives_btn")
+                            ) {
+                                Text(if (isFr) "Ouvrir" else "Open")
+                            }
+                        }
                     }
                 }
 

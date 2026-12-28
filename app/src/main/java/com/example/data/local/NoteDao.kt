@@ -30,11 +30,17 @@ interface NoteDao {
         if (copy != null) upsertNote(copy)
     }
 
-    @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 ORDER BY isPinned DESC, updatedAt DESC")
+    @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 AND isArchived = 0 ORDER BY isPinned DESC, updatedAt DESC")
     fun observePublicNotes(): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 AND isArchived = 1 ORDER BY updatedAt DESC")
+    fun observeArchivedNotes(): Flow<List<NoteEntity>>
 
     @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 1 ORDER BY isPinned DESC, updatedAt DESC")
     fun observeVaultNotes(): Flow<List<NoteEntity>>
+
+    @Query("UPDATE notes SET isArchived = :archived, isPinned = CASE WHEN :archived = 1 THEN 0 ELSE isPinned END, syncStatus = 'PENDING', updatedAt = :timestamp WHERE id = :id")
+    suspend fun setNoteArchived(id: String, archived: Boolean, timestamp: Long = System.currentTimeMillis())
 
     @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
     suspend fun getNoteById(id: String): NoteEntity?
@@ -42,7 +48,7 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE remoteFilename = :filename AND isDeleted = 0 LIMIT 1")
     suspend fun getNoteByFilename(filename: String): NoteEntity?
 
-    @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM notes WHERE isDeleted = 0 AND isVaulted = 0 AND isArchived = 0 ORDER BY isPinned DESC, updatedAt DESC LIMIT :limit")
     suspend fun getWidgetNotes(limit: Int = 6): List<NoteEntity>
 
     @Query("SELECT * FROM notes")

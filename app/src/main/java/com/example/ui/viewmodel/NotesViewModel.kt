@@ -42,6 +42,8 @@ data class NotesHomeUiState(
     val isLoading: Boolean = true,
     val pinnedNotes: List<Note> = emptyList(),
     val otherNotes: List<Note> = emptyList(),
+    val archivedNotes: List<Note> = emptyList(),
+    val includeArchivesInSearch: Boolean = false,
     val externalOpenFiles: List<ExternalWorkspaceFile> = emptyList(),
     val searchQuery: String = "",
     val typeFilter: NoteFilterType = NoteFilterType.ALL,
@@ -66,6 +68,7 @@ class NotesViewModel(
     private val typeFilter = MutableStateFlow(NoteFilterType.ALL)
     private val colorFilter = MutableStateFlow<NoteColor?>(null)
     private val tagFilter = MutableStateFlow<String?>(null)
+    private val includeArchivesInSearch = MutableStateFlow(false)
     private val lastDeletedNote = MutableStateFlow<Note?>(null)
     private val rawExternalFiles = MutableStateFlow<List<ExternalWorkspaceFile>>(emptyList())
     private val externalRefreshTick = MutableStateFlow(0)
@@ -112,15 +115,23 @@ class NotesViewModel(
         FilterCriteria(q, t, c, tag, del)
     }
 
-    private val baseFlow = combine(
+    private val notesBundleFlow = combine(
         notesRepository.observePublicNotes(),
+        notesRepository.observeArchivedNotes(),
+        includeArchivesInSearch
+    ) { activeNotes, archivedNotes, includeArch ->
+        Triple(activeNotes, archivedNotes, includeArch)
+    }
+
+    private val baseFlow = combine(
+        notesBundleFlow,
         criteriaFlow,
         prefsRepository.uiPreferences,
         syncOrchestrator.syncState,
         prefsRepository.syncSettings
-    ) { notes, criteria, uiPrefs, syncState, syncSettings ->
+    ) { (notes, archivedAll, includeArch), criteria, uiPrefs, syncState, syncSettings ->
         val tags = notes.flatMap { it.tags }.distinct().sorted()
-        val filtered = notes.filter { note ->
+        fun matchesCriteria(note: Note): Boolean {
             val matchesQuery = criteria.query.isBlank() ||
                 note.title.contains(criteria.query, ignoreCase = true) ||
                 note.content.contains(criteria.query, ignoreCase = true) ||
@@ -134,25 +145,35 @@ class NotesViewModel(
 
             val matchesColor = criteria.color == null || note.color == criteria.color
             val matchesTag = criteria.tag == null || note.tags.contains(criteria.tag)
-            matchesQuery && matchesType && matchesColor && matchesTag
+            return matchesQuery && matchesType && matchesColor && matchesTag
         }
 
+        val filtered = notes.filter(::matchesCriteria)
         val comparator = comparatorFor(uiPrefs.sortOrder)
+        val archivedSorted = archivedAll.sortedWith(comparator)
+        val extraArchivedMatches = if (includeArch && criteria.query.isNotBlank()) {
+            archivedAll.filter(::matchesCriteria)
+        } else {
+            emptyList()
+        }
+
         val pinnedList = if (uiPrefs.alwaysPinFirst) {
             filtered.filter { it.isPinned }.sortedWith(comparator)
         } else {
             emptyList()
         }
         val otherList = if (uiPrefs.alwaysPinFirst) {
-            filtered.filter { !it.isPinned }.sortedWith(comparator)
+            (filtered.filter { !it.isPinned } + extraArchivedMatches).sortedWith(comparator)
         } else {
-            filtered.sortedWith(comparator)
+            (filtered + extraArchivedMatches).sortedWith(comparator)
         }
 
         NotesHomeUiState(
             isLoading = false,
             pinnedNotes = pinnedList,
             otherNotes = otherList,
+            archivedNotes = archivedSorted,
+            includeArchivesInSearch = includeArch,
             searchQuery = criteria.query,
             typeFilter = criteria.type,
             colorFilter = criteria.color,
@@ -190,6 +211,10 @@ class NotesViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = NotesHomeUiState()
     )
+
+    fun setIncludeArchivesInSearch(enabled: Boolean) {
+        includeArchivesInSearch.value = enabled
+    }
 
     fun setSearchQuery(query: String) {
         searchQuery.value = query
@@ -303,6 +328,13 @@ class NotesViewModel(
     fun togglePin(noteId: String) {
         viewModelScope.launch {
             notesRepository.togglePin(noteId)
+            PlumeWidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    fun setNoteArchived(noteId: String, archived: Boolean) {
+        viewModelScope.launch {
+            notesRepository.setNoteArchived(noteId, archived)
             PlumeWidgetUpdater.refreshAll(appContext)
         }
     }

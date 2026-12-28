@@ -1,3 +1,5 @@
+import { extractHeadings, parseInternalPlumeLink } from './editorExtras'
+import { tr } from './locale'
 import { escapeHtml, markdownHtml } from './notes'
 
 function taskMarkers(content: string): number[] {
@@ -18,7 +20,13 @@ function taskMarkers(content: string): number[] {
   return result
 }
 
-export function previewMarkdown(content: string, imageUrls: Record<string, string> = {}, readOnly = false, widths: Record<string, number> = {}): string {
+export function previewMarkdown(
+  content: string,
+  imageUrls: Record<string, string> = {},
+  readOnly = false,
+  widths: Record<string, number> = {},
+  knownNoteIds?: Set<string>,
+): string {
   const marker = `PLUMEIMAGE${crypto.randomUUID().replaceAll('-', '')}`
   const images: string[] = []
   const markedContent = content.replace(/^(!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\))$/gm,
@@ -39,6 +47,44 @@ export function previewMarkdown(content: string, imageUrls: Record<string, strin
     picture.alt = 'Image'
     picture.style.width = `${widths[filename] ?? 92}%`
     paragraph.replaceChildren(picture)
+  }
+  // Assign deterministic heading anchor IDs for internal section links.
+  const headings = extractHeadings(markedContent)
+  const headingEls = template.content.querySelectorAll('h1, h2, h3, h4, h5, h6')
+  headingEls.forEach((el, idx) => {
+    const info = headings[idx]
+    if (info) el.id = `plume-sec-${info.slug}`
+  })
+  // Decorate internal plume:// note/section links and flag broken targets.
+  for (const anchor of template.content.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    const href = anchor.getAttribute('href') ?? ''
+    const parsed = parseInternalPlumeLink(href)
+    if (!parsed) continue
+    const isBroken = Boolean(knownNoteIds && !knownNoteIds.has(parsed.noteId))
+    anchor.classList.add('internal-link')
+    if (isBroken) anchor.classList.add('broken')
+    anchor.dataset.plumeNote = parsed.noteId
+    if (parsed.slug) anchor.dataset.plumeSlug = parsed.slug
+    anchor.removeAttribute('target')
+    anchor.removeAttribute('rel')
+  }
+  // Wrap fenced code blocks with language badge and Copy button.
+  for (const pre of Array.from(template.content.querySelectorAll('pre'))) {
+    const code = pre.querySelector('code')
+    const langClass = code?.className.match(/language-([\w+#.-]+)/)?.[1] ?? ''
+    const wrap = document.createElement('div')
+    wrap.className = 'code-block-wrap'
+    const head = document.createElement('div')
+    head.className = 'code-block-head'
+    const label = document.createElement('span')
+    label.textContent = langClass || 'code'
+    const copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.dataset.copyCode = '1'
+    copyBtn.textContent = tr('Copier le code')
+    head.append(label, copyBtn)
+    pre.parentNode?.insertBefore(wrap, pre)
+    wrap.append(head, pre)
   }
   if (!readOnly && !/<input\b/i.test(content)) {
     const inputs = template.content.querySelectorAll<HTMLInputElement>('input[type=checkbox]')

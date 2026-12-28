@@ -52,11 +52,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
@@ -126,8 +128,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.AppLanguage
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.Note
 import com.example.data.model.NoteAttachment
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteTemplate
@@ -140,15 +144,19 @@ import com.example.ui.components.DetectedLink
 import com.example.ui.components.DetectedLinkBar
 import com.example.ui.components.EditorLinkDraft
 import com.example.ui.components.FullscreenImageViewerDialog
+import com.example.ui.components.GfmTableBlock
 import com.example.ui.components.ImageSourcePickerSheet
 import com.example.ui.components.InNoteSearchHelper
+import com.example.ui.components.InlineGfmTableCard
 import com.example.ui.components.InlineNoteImageBlock
 import com.example.ui.components.InlineNoteMediaHelper
 import com.example.ui.components.InsertEditLinkDialog
 import com.example.ui.components.InteractiveChecklistEditor
+import com.example.ui.components.InternalLinkHelper
 import com.example.ui.components.LinkDetectorHelper
 import com.example.ui.components.MarkdownLiveVisualTransformation
 import com.example.ui.components.MarkdownRenderer
+import com.example.ui.components.MarkdownTableHelper
 import com.example.ui.components.MarkdownToolbar
 import com.example.ui.components.NoteAttachmentsStrip
 import com.example.ui.components.NoteContentSegment
@@ -163,6 +171,7 @@ import com.example.ui.components.SmartColorAdvisor
 import com.example.ui.components.RichImageClipboardScope
 import com.example.ui.components.SmartPasteHelper
 import com.example.ui.components.SmartPasteResult
+import com.example.ui.components.TableEditorDialog
 import com.example.ui.components.TemplateEditorDialog
 import com.example.ui.components.rememberImageAttachmentManager
 import com.example.ui.theme.FrauncesFontFamily
@@ -220,15 +229,37 @@ fun NoteEditorScreen(
     onRemoveAttachment: (String) -> Unit = {},
     onResizeAttachment: (String, Int) -> Unit = { _, _ -> },
     onInsertNewlineBeforeOffset: (Int) -> Unit = {},
-    onShareAttachment: suspend (NoteAttachment) -> Intent? = { null }
+    onShareAttachment: suspend (NoteAttachment) -> Intent? = { null },
+    onToggleArchive: (() -> Unit)? = null,
+    linkableNotes: List<Note> = emptyList(),
+    onOpenInternalNote: ((String) -> Boolean)? = null
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val isFrench = uiPrefs.language == AppLanguage.FR
+    val knownNoteIds = remember(linkableNotes) { linkableNotes.map { it.id }.toSet() }
 
     fun openUrlSafe(rawUrl: String) {
+        val internal = InternalLinkHelper.parseLink(rawUrl)
+        if (internal != null) {
+            val currentReady = uiState as? EditorUiState.Ready
+            if (currentReady?.note?.id == internal.noteId) {
+                if (!currentReady.isPreviewMode) onTogglePreview()
+                return
+            }
+            val opened = onOpenInternalNote?.invoke(internal.noteId) == true
+            if (!opened) {
+                scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (isFrench) "Note cible introuvable." else "Target note not found."
+                    )
+                }
+            }
+            return
+        }
         val target = LinkDetectorHelper.normalizeUrl(rawUrl) ?: rawUrl
         runCatching { uriHandler.openUri(target) }.onFailure {
             runCatching {
@@ -384,6 +415,7 @@ fun NoteEditorScreen(
             var activeMatchIdx by remember(note.id) { mutableIntStateOf(0) }
             var selectedAttachmentId by remember(note.id) { mutableStateOf<String?>(null) }
             var linkEditorState by remember(note.id) { mutableStateOf<EditorLinkDraft?>(null) }
+            var tableEditorState by remember(note.id) { mutableStateOf<Pair<GfmTableBlock?, Boolean>?>(null) }
             val editorScrollState = rememberScrollState()
             var bodyTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
             var bodyTopY by remember(note.id) { mutableFloatStateOf(0f) }
@@ -814,6 +846,30 @@ fun NoteEditorScreen(
                                                 onTogglePin()
                                             }
                                         )
+                                        if (onToggleArchive != null && !uiState.isExternalFile) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (note.isArchived) {
+                                                            if (isFrench) "Désarchiver" else "Unarchive"
+                                                        } else {
+                                                            if (isFrench) "Archiver" else "Archive"
+                                                        }
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = if (note.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showOverflowMenu = false
+                                                    onToggleArchive()
+                                                },
+                                                modifier = Modifier.testTag("editor_archive_menu_item")
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Text(if (note.isVaulted) strings.removeFromVault else strings.moveToVault)
@@ -994,6 +1050,16 @@ fun NoteEditorScreen(
                                     fallbackTypingToggle = { it.copy(strikethrough = !it.strikethrough) }
                                 )
                             },
+                            onToggleSimpleCode = {
+                                applySimpleSpanMutation(
+                                    mutate = { list, s, e ->
+                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.code }) { sp, v ->
+                                            sp.copy(code = v)
+                                        }
+                                    },
+                                    fallbackTypingToggle = { it.copy(code = !it.code) }
+                                )
+                            },
                             onSetSimpleTextColor = { hex ->
                                 applySimpleSpanMutation(
                                     mutate = { list, s, e ->
@@ -1072,7 +1138,18 @@ fun NoteEditorScreen(
                                 }
                             } else null,
                             hasActiveLink = cursorDetectedLink != null,
-                            onOpenLinkEditor = { openLinkDialogForSelectionOrLink(cursorDetectedLink) }
+                            onOpenLinkEditor = { openLinkDialogForSelectionOrLink(cursorDetectedLink) },
+                            isInTable = MarkdownTableHelper.parseTableAtOffset(
+                                bodyFieldValue.text,
+                                bodyFieldValue.selection.start
+                            ) != null,
+                            onOpenTableEditor = {
+                                val found = MarkdownTableHelper.parseTableAtOffset(
+                                    bodyFieldValue.text,
+                                    bodyFieldValue.selection.start
+                                )
+                                tableEditorState = found to true
+                            }
                         )
                         }
                     }
@@ -1363,6 +1440,10 @@ fun NoteEditorScreen(
                             imageAttachmentManager = imageAttachmentManager,
                             vaultKey = vaultKey,
                             onClickAttachment = { idx -> viewerAttachmentIndex = idx },
+                            knownNoteIds = if (linkableNotes.isNotEmpty()) knownNoteIds else null,
+                            onOpenInternalLink = { parsed ->
+                                openUrlSafe(InternalLinkHelper.buildLink(parsed.noteId, parsed.slug))
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 220.dp)
@@ -1388,7 +1469,10 @@ fun NoteEditorScreen(
                     } else {
                         val activeSearch = if (showFindBar) findQuery else ""
                         val hasInlineImages = segments.any { it is NoteContentSegment.Image }
-                        if (!hasInlineImages) {
+                        val hasSimpleTables = remember(note.type, note.content) {
+                            note.type == NoteType.SIMPLE && MarkdownTableHelper.parseAllTables(note.content).isNotEmpty()
+                        }
+                        if (!hasInlineImages && !hasSimpleTables) {
                             val visualTransformation = remember(
                                 note.type,
                                 richSpans,
@@ -1558,155 +1642,221 @@ fun NoteEditorScreen(
                                         }
                                         is NoteContentSegment.Text -> {
                                             val isLastSeg = segIdx == segments.lastIndex
-                                            var localField by remember(seg.id) {
-                                                mutableStateOf(TextFieldValue(seg.text))
+                                            val subTables = remember(note.type, seg.text) {
+                                                if (note.type == NoteType.SIMPLE) MarkdownTableHelper.parseAllTables(seg.text)
+                                                else emptyList()
                                             }
-                                            LaunchedEffect(seg.text, seg.startOffset, seg.endOffset, externalSyncVersion) {
-                                                val sel = bodyFieldValue.selection
-                                                val selInSeg = sel.min >= seg.startOffset && sel.max <= seg.endOffset
-                                                val targetSel = if (selInSeg) {
-                                                    TextRange(
-                                                        (sel.start - seg.startOffset).coerceIn(0, seg.text.length),
-                                                        (sel.end - seg.startOffset).coerceIn(0, seg.text.length)
-                                                    )
+                                            // Split text segment into editable text chunks and interactive visual table cards for Simple notes
+                                            val subBlocks = remember(seg.id, seg.startOffset, seg.endOffset, seg.text, subTables) {
+                                                if (subTables.isEmpty()) {
+                                                    listOf<Pair<GfmTableBlock?, NoteContentSegment.Text?>>(null to seg)
                                                 } else {
-                                                    TextRange(
-                                                        localField.selection.start.coerceIn(0, seg.text.length),
-                                                        localField.selection.end.coerceIn(0, seg.text.length)
-                                                    )
-                                                }
-                                                if (localField.text != seg.text || (selInSeg && localField.selection != targetSel)) {
-                                                    localField = localField.copy(
-                                                        text = seg.text,
-                                                        selection = targetSel
-                                                    )
-                                                }
-                                            }
-
-                                            val segSpans = remember(richSpans, seg.startOffset, seg.endOffset) {
-                                                richSpans.mapNotNull { span ->
-                                                    val s = (span.start - seg.startOffset).coerceIn(0, seg.text.length)
-                                                    val e = (span.end - seg.startOffset).coerceIn(0, seg.text.length)
-                                                    if (e > s) span.copy(start = s, end = e) else null
-                                                }
-                                            }
-
-                                            val segVisual = remember(
-                                                note.type,
-                                                segSpans,
-                                                effectiveFontSize,
-                                                isDark,
-                                                note.color.accent,
-                                                effectiveFont,
-                                                activeSearch
-                                            ) {
-                                                if (note.type == NoteType.MARKDOWN) {
-                                                    MarkdownLiveVisualTransformation(
-                                                        baseFontSize = fontSp,
-                                                        isDark = isDark,
-                                                        accentColor = note.color.accent,
-                                                        linkColor = note.color.accent,
-                                                        codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
-                                                        highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
-                                                        mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
-                                                        bodyFontFamily = effectiveFont,
-                                                        searchQuery = activeSearch,
-                                                        activeMatchIndex = 0
-                                                    )
-                                                } else {
-                                                    SimpleRichTextVisualTransformation(
-                                                        spans = segSpans,
-                                                        baseFontSize = fontSp,
-                                                        isDark = isDark,
-                                                        accentColor = note.color.accent,
-                                                        linkColor = note.color.accent,
-                                                        mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
-                                                        searchQuery = activeSearch,
-                                                        activeMatchIndex = 0
-                                                    )
-                                                }
-                                            }
-
-                                            val segContentReceiver = remember(seg.id, seg.startOffset, uiState.isExternalFile, note.isReadOnly) {
-                                                ReceiveContentListener { transferableContent ->
-                                                    val uris = SmartPasteHelper.extractImageUris(context, transferableContent.clipEntry.clipData)
-                                                    if (uris.isNotEmpty() && !uiState.isExternalFile && !note.isReadOnly) {
-                                                        val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
-                                                        onAddImagesFromUris(uris, offset)
-                                                        transferableContent.consume { item -> item.uri != null && uris.contains(item.uri) }
-                                                    } else {
-                                                        transferableContent
-                                                    }
-                                                }
-                                            }
-
-                                            RichImageClipboardScope(
-                                                enabled = !uiState.isExternalFile && !note.isReadOnly,
-                                                onPasteImages = { uris ->
-                                                    val offset = (seg.startOffset + localField.selection.max)
-                                                        .coerceIn(0, note.content.length)
-                                                    onAddImagesFromUris(uris, offset)
-                                                }
-                                            ) {
-                                                BasicTextField(
-                                                    value = localField,
-                                                    onValueChange = { updatedLocal ->
-                                                        val currentFull = note.content
-                                                        val safeStart = seg.startOffset.coerceIn(0, currentFull.length)
-                                                        val safeEnd = seg.endOffset.coerceIn(safeStart, currentFull.length)
-                                                        val needsLeadingNl = safeStart == currentFull.length &&
-                                                            safeStart > 0 &&
-                                                            currentFull[safeStart - 1] != '\n' &&
-                                                            updatedLocal.text.isNotEmpty()
-                                                        val prefix = if (needsLeadingNl) "\n" else ""
-                                                        val newFullText = currentFull.substring(0, safeStart) +
-                                                            prefix + updatedLocal.text +
-                                                            currentFull.substring(safeEnd)
-                                                        val baseOff = safeStart + prefix.length
-                                                        val globalSel = TextRange(
-                                                            (baseOff + updatedLocal.selection.start).coerceIn(0, newFullText.length),
-                                                            (baseOff + updatedLocal.selection.end).coerceIn(0, newFullText.length)
+                                                    val out = mutableListOf<Pair<GfmTableBlock?, NoteContentSegment.Text?>>()
+                                                    var cursor = 0
+                                                    var partIdx = 0
+                                                    for (tbl in subTables) {
+                                                        if (tbl.start > cursor) {
+                                                            val endOff = if (seg.text[tbl.start - 1] == '\n') tbl.start - 1 else tbl.start
+                                                            if (endOff >= cursor) {
+                                                                out += null to NoteContentSegment.Text(
+                                                                    id = "${seg.id}_p${partIdx++}",
+                                                                    startOffset = seg.startOffset + cursor,
+                                                                    endOffset = seg.startOffset + endOff,
+                                                                    text = seg.text.substring(cursor, endOff)
+                                                                )
+                                                            }
+                                                        }
+                                                        val globalTbl = GfmTableBlock(
+                                                            start = seg.startOffset + tbl.start,
+                                                            end = seg.startOffset + tbl.end,
+                                                            rows = tbl.rows
                                                         )
-                                                        val prevText = localField.text
-                                                        localField = updatedLocal
-                                                        if (updatedLocal.text == prevText) {
-                                                            bodyFieldValue = bodyFieldValue.copy(selection = globalSel)
+                                                        out += globalTbl to null
+                                                        cursor = if (tbl.end < seg.text.length && seg.text[tbl.end] == '\n') tbl.end + 1 else tbl.end
+                                                    }
+                                                    if (cursor < seg.text.length) {
+                                                        out += null to NoteContentSegment.Text(
+                                                            id = "${seg.id}_p${partIdx++}",
+                                                            startOffset = seg.startOffset + cursor,
+                                                            endOffset = seg.endOffset,
+                                                            text = seg.text.substring(cursor)
+                                                        )
+                                                    } else {
+                                                        out += null to NoteContentSegment.Text(
+                                                            id = "${seg.id}_p${partIdx++}",
+                                                            startOffset = seg.endOffset,
+                                                            endOffset = seg.endOffset,
+                                                            text = ""
+                                                        )
+                                                    }
+                                                    out
+                                                }
+                                            }
+                                            subBlocks.forEachIndexed { subIdx, (tblBlock, textPart) ->
+                                                if (tblBlock != null) {
+                                                    InlineGfmTableCard(
+                                                        rows = tblBlock.rows,
+                                                        isDark = isDark,
+                                                        isFrench = isFrench,
+                                                        onEditClick = {
+                                                            if (!note.isReadOnly) {
+                                                                tableEditorState = tblBlock to true
+                                                            }
+                                                        }
+                                                    )
+                                                } else if (textPart != null) {
+                                                    val isLastPart = isLastSeg && subIdx == subBlocks.lastIndex
+                                                    var localField by remember(textPart.id) {
+                                                        mutableStateOf(TextFieldValue(textPart.text))
+                                                    }
+                                                    LaunchedEffect(textPart.text, textPart.startOffset, textPart.endOffset, externalSyncVersion) {
+                                                        val sel = bodyFieldValue.selection
+                                                        val selInSeg = sel.min >= textPart.startOffset && sel.max <= textPart.endOffset
+                                                        val targetSel = if (selInSeg) {
+                                                            TextRange(
+                                                                (sel.start - textPart.startOffset).coerceIn(0, textPart.text.length),
+                                                                (sel.end - textPart.startOffset).coerceIn(0, textPart.text.length)
+                                                            )
                                                         } else {
-                                                            handleBodyValueChange(
-                                                                TextFieldValue(newFullText, globalSel),
-                                                                checkNativePaste = true
+                                                            TextRange(
+                                                                localField.selection.start.coerceIn(0, textPart.text.length),
+                                                                localField.selection.end.coerceIn(0, textPart.text.length)
                                                             )
                                                         }
-                                                    },
-                                                    textStyle = bodyTextStyle,
-                                                    visualTransformation = segVisual,
-                                                    cursorBrush = SolidColor(note.color.accent),
-                                                    onTextLayout = { segmentLayouts[seg.id] = it },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .defaultMinSize(minHeight = if (isLastSeg) 140.dp else 28.dp)
-                                                        .contentReceiver(segContentReceiver)
-                                                        .onPreviewKeyEvent { keyEvent ->
-                                                            if (keyEvent.type == KeyEventType.KeyDown &&
-                                                                keyEvent.isCtrlPressed &&
-                                                                keyEvent.key == Key.V &&
-                                                                !uiState.isExternalFile &&
-                                                                !note.isReadOnly
-                                                            ) {
-                                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                                val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
-                                                                if (clipUris.isNotEmpty()) {
-                                                                    val offset = (seg.startOffset + localField.selection.max).coerceIn(0, note.content.length)
-                                                                    onAddImagesFromUris(clipUris, offset)
-                                                                    return@onPreviewKeyEvent true
-                                                                }
-                                                            }
-                                                            false
+                                                        if (localField.text != textPart.text || (selInSeg && localField.selection != targetSel)) {
+                                                            localField = localField.copy(
+                                                                text = textPart.text,
+                                                                selection = targetSel
+                                                            )
                                                         }
-                                                        .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
-                                                        .onGloballyPositioned { segmentTopYs[seg.id] = it.positionInParent().y }
-                                                        .testTag("editor_segment_${seg.id}")
-                                                )
+                                                    }
+
+                                                    val segSpans = remember(richSpans, textPart.startOffset, textPart.endOffset) {
+                                                        richSpans.mapNotNull { span ->
+                                                            val s = (span.start - textPart.startOffset).coerceIn(0, textPart.text.length)
+                                                            val e = (span.end - textPart.startOffset).coerceIn(0, textPart.text.length)
+                                                            if (e > s) span.copy(start = s, end = e) else null
+                                                        }
+                                                    }
+
+                                                    val segVisual = remember(
+                                                        note.type,
+                                                        segSpans,
+                                                        effectiveFontSize,
+                                                        isDark,
+                                                        note.color.accent,
+                                                        effectiveFont,
+                                                        activeSearch
+                                                    ) {
+                                                        if (note.type == NoteType.MARKDOWN) {
+                                                            MarkdownLiveVisualTransformation(
+                                                                baseFontSize = fontSp,
+                                                                isDark = isDark,
+                                                                accentColor = note.color.accent,
+                                                                linkColor = note.color.accent,
+                                                                codeBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFECE6DC),
+                                                                highlightBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF5E4A16) else androidx.compose.ui.graphics.Color(0xFFFFF176).copy(alpha = 0.55f),
+                                                                mutedSyntaxColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF938B80),
+                                                                bodyFontFamily = effectiveFont,
+                                                                searchQuery = activeSearch,
+                                                                activeMatchIndex = 0
+                                                            )
+                                                        } else {
+                                                            SimpleRichTextVisualTransformation(
+                                                                spans = segSpans,
+                                                                baseFontSize = fontSp,
+                                                                isDark = isDark,
+                                                                accentColor = note.color.accent,
+                                                                linkColor = note.color.accent,
+                                                                mutedColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF8C8479) else androidx.compose.ui.graphics.Color(0xFF8C857B),
+                                                                searchQuery = activeSearch,
+                                                                activeMatchIndex = 0
+                                                            )
+                                                        }
+                                                    }
+
+                                                    val segContentReceiver = remember(textPart.id, textPart.startOffset, uiState.isExternalFile, note.isReadOnly) {
+                                                        ReceiveContentListener { transferableContent ->
+                                                            val uris = SmartPasteHelper.extractImageUris(context, transferableContent.clipEntry.clipData)
+                                                            if (uris.isNotEmpty() && !uiState.isExternalFile && !note.isReadOnly) {
+                                                                val offset = (textPart.startOffset + localField.selection.max).coerceIn(0, note.content.length)
+                                                                onAddImagesFromUris(uris, offset)
+                                                                transferableContent.consume { item -> item.uri != null && uris.contains(item.uri) }
+                                                            } else {
+                                                                transferableContent
+                                                            }
+                                                        }
+                                                    }
+
+                                                    RichImageClipboardScope(
+                                                        enabled = !uiState.isExternalFile && !note.isReadOnly,
+                                                        onPasteImages = { uris ->
+                                                            val offset = (textPart.startOffset + localField.selection.max)
+                                                                .coerceIn(0, note.content.length)
+                                                            onAddImagesFromUris(uris, offset)
+                                                        }
+                                                    ) {
+                                                        BasicTextField(
+                                                            value = localField,
+                                                            onValueChange = { updatedLocal ->
+                                                                val currentFull = note.content
+                                                                val safeStart = textPart.startOffset.coerceIn(0, currentFull.length)
+                                                                val safeEnd = textPart.endOffset.coerceIn(safeStart, currentFull.length)
+                                                                val needsLeadingNl = safeStart == currentFull.length &&
+                                                                    safeStart > 0 &&
+                                                                    currentFull[safeStart - 1] != '\n' &&
+                                                                    updatedLocal.text.isNotEmpty()
+                                                                val prefix = if (needsLeadingNl) "\n" else ""
+                                                                val newFullText = currentFull.substring(0, safeStart) +
+                                                                    prefix + updatedLocal.text +
+                                                                    currentFull.substring(safeEnd)
+                                                                val baseOff = safeStart + prefix.length
+                                                                val globalSel = TextRange(
+                                                                    (baseOff + updatedLocal.selection.start).coerceIn(0, newFullText.length),
+                                                                    (baseOff + updatedLocal.selection.end).coerceIn(0, newFullText.length)
+                                                                )
+                                                                val prevText = localField.text
+                                                                localField = updatedLocal
+                                                                if (updatedLocal.text == prevText) {
+                                                                    bodyFieldValue = bodyFieldValue.copy(selection = globalSel)
+                                                                } else {
+                                                                    handleBodyValueChange(
+                                                                        TextFieldValue(newFullText, globalSel),
+                                                                        checkNativePaste = true
+                                                                    )
+                                                                }
+                                                            },
+                                                            textStyle = bodyTextStyle,
+                                                            visualTransformation = segVisual,
+                                                            cursorBrush = SolidColor(note.color.accent),
+                                                            onTextLayout = { segmentLayouts[textPart.id] = it },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .defaultMinSize(minHeight = if (isLastPart) 140.dp else 28.dp)
+                                                                .contentReceiver(segContentReceiver)
+                                                                .onPreviewKeyEvent { keyEvent ->
+                                                                    if (keyEvent.type == KeyEventType.KeyDown &&
+                                                                        keyEvent.isCtrlPressed &&
+                                                                        keyEvent.key == Key.V &&
+                                                                        !uiState.isExternalFile &&
+                                                                        !note.isReadOnly
+                                                                    ) {
+                                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                                        val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
+                                                                        if (clipUris.isNotEmpty()) {
+                                                                            val offset = (textPart.startOffset + localField.selection.max).coerceIn(0, note.content.length)
+                                                                            onAddImagesFromUris(clipUris, offset)
+                                                                            return@onPreviewKeyEvent true
+                                                                        }
+                                                                    }
+                                                                    false
+                                                                }
+                                                                .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
+                                                                .onGloballyPositioned { segmentTopYs[textPart.id] = it.positionInParent().y }
+                                                                .testTag("editor_segment_${textPart.id}")
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1949,6 +2099,78 @@ fun NoteEditorScreen(
                                 onContentChange(newText)
                             }
                             linkEditorState = null
+                        }
+                    } else null,
+                    linkableNotes = linkableNotes,
+                    currentNoteId = note.id,
+                    isFrench = isFrench
+                )
+            }
+
+            val activeTableEditor = tableEditorState
+            if (activeTableEditor != null) {
+                val existingBlock = activeTableEditor.first
+                TableEditorDialog(
+                    initialRows = existingBlock?.rows ?: listOf(
+                        listOf(if (isFrench) "Colonne 1" else "Column 1", if (isFrench) "Colonne 2" else "Column 2"),
+                        listOf("", "")
+                    ),
+                    isEditingExisting = existingBlock != null,
+                    isFrench = isFrench,
+                    onDismiss = { tableEditorState = null },
+                    onConfirm = { rows ->
+                        val serialized = MarkdownTableHelper.serialize(rows)
+                        val oldText = bodyFieldValue.text
+                        val (newText, nextCaret) = if (existingBlock != null) {
+                            val s = existingBlock.start.coerceIn(0, oldText.length)
+                            val e = existingBlock.end.coerceIn(s, oldText.length)
+                            (oldText.substring(0, s) + serialized + oldText.substring(e)) to (s + serialized.length)
+                        } else {
+                            val pos = bodyFieldValue.selection.start.coerceIn(0, oldText.length)
+                            val leading = if (pos > 0 && oldText[pos - 1] != '\n') "\n" else ""
+                            val trailing = if (pos < oldText.length && oldText[pos] != '\n') "\n" else ""
+                            val insertion = "$leading$serialized$trailing"
+                            (oldText.substring(0, pos) + insertion + oldText.substring(pos)) to (pos + insertion.length)
+                        }
+                        lastLocalEditedText = newText
+                        bodyFieldValue = TextFieldValue(newText, TextRange(nextCaret.coerceIn(0, newText.length)))
+                        externalSyncVersion++
+                        if (note.type == NoteType.SIMPLE) {
+                            val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                richSpans,
+                                oldText,
+                                newText,
+                                RichTextStyleState()
+                            )
+                            richSpans = adjusted
+                            onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                        } else {
+                            onContentChange(newText)
+                        }
+                        tableEditorState = null
+                    },
+                    onDelete = if (existingBlock != null) {
+                        {
+                            val oldText = bodyFieldValue.text
+                            val s = existingBlock.start.coerceIn(0, oldText.length)
+                            val e = existingBlock.end.coerceIn(s, oldText.length)
+                            val newText = oldText.removeRange(s, e)
+                            lastLocalEditedText = newText
+                            bodyFieldValue = TextFieldValue(newText, TextRange(s.coerceIn(0, newText.length)))
+                            externalSyncVersion++
+                            if (note.type == NoteType.SIMPLE) {
+                                val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                    richSpans,
+                                    oldText,
+                                    newText,
+                                    RichTextStyleState()
+                                )
+                                richSpans = adjusted
+                                onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                            } else {
+                                onContentChange(newText)
+                            }
+                            tableEditorState = null
                         }
                     } else null
                 )

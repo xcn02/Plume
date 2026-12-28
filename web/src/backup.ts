@@ -38,7 +38,7 @@ export async function exportBackup(notes: Note[], name = 'plume-backup.zip') {
     files[name] = entry
     const formatted = !markdown && !!note.html
     metadata.push({ id, filename: name, title: note.title, type: note.type, color: androidColor(note.color),
-      tagsCsv: note.tags.join(','), isPinned: note.pinned, isReadOnly: note.readOnly,
+      tagsCsv: note.tags.join(','), isPinned: note.pinned, isArchived: note.archived === true, isReadOnly: note.readOnly,
       createdAt: note.createdAt, updatedAt: note.updatedAt, webTextSize: note.paperSize,
       fontSizeOverride: note.paperSize === undefined ? undefined : note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
       formattingJson: androidFormatting({ ...note, content: androidPlainText(note) }), formattedMarkdownHash: formatted ? await hash(content) : undefined,
@@ -53,7 +53,7 @@ export async function exportBackup(notes: Note[], name = 'plume-backup.zip') {
       }
     }
   }
-  files[indexName] = strToU8(JSON.stringify({ version: 2, notes: metadata }))
+  files[indexName] = strToU8(JSON.stringify({ version: 3, notes: metadata }))
   const archive = await new Promise<Uint8Array>((resolve, reject) =>
     zip(files, (error, data) => error ? reject(error) : resolve(data)))
   saveFile(new Blob([new Uint8Array(archive)], { type: 'application/zip' }), name)

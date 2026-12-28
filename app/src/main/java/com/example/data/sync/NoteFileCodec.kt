@@ -29,12 +29,13 @@ data class PlumeIndexEntry(
     val isReadOnly: Boolean = false,
     val formattedMarkdownHash: String? = null,
     val formattedMarkdownPlainText: String? = null,
-    val attachmentsJson: String = ""
+    val attachmentsJson: String = "",
+    val isArchived: Boolean = false
 )
 
 @Serializable
 data class PlumeIndexFile(
-    val version: Int = 2,
+    val version: Int = 3,
     val notes: List<PlumeIndexEntry> = emptyList()
 )
 
@@ -53,13 +54,15 @@ data class EncryptedVaultNotePayload(
     val fontStyleOverride: String? = null,
     val fontSizeOverride: String? = null,
     val isReadOnly: Boolean = false,
-    val encryptedAttachmentsJson: String = ""
+    val encryptedAttachmentsJson: String = "",
+    val isArchived: Boolean = false
 )
 
 object NoteFileCodec {
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
+        encodeDefaults = true
     }
 
     const val INDEX_FILENAME = ".plume-index.json"
@@ -103,6 +106,7 @@ object NoteFileCodec {
                 color = runCatching { NoteColor.valueOf(payload.color) }.getOrDefault(NoteColor.PAPER),
                 tagsCsv = payload.tagsCsv,
                 isPinned = payload.isPinned,
+                isArchived = payload.isArchived,
                 isVaulted = true,
                 isDeleted = false,
                 createdAt = payload.createdAt,
@@ -142,6 +146,7 @@ object NoteFileCodec {
                 ?: NoteColor.PAPER,
             tagsCsv = indexEntry?.tagsCsv ?: "",
             isPinned = indexEntry?.isPinned ?: false,
+            isArchived = indexEntry?.isArchived ?: false,
             isVaulted = false,
             isDeleted = false,
             createdAt = indexEntry?.createdAt ?: lastModified,
@@ -177,7 +182,8 @@ object NoteFileCodec {
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
             isReadOnly = note.isReadOnly,
-            encryptedAttachmentsJson = note.attachmentsJson
+            encryptedAttachmentsJson = note.attachmentsJson,
+            isArchived = note.isArchived
         )
         return json.encodeToString(payload)
     }
@@ -187,7 +193,51 @@ object NoteFileCodec {
     }
 
     fun encodeIndexEntries(entries: Collection<PlumeIndexEntry>): String =
-        json.encodeToString(PlumeIndexFile(notes = entries.sortedBy { it.filename }))
+        json.encodeToString(PlumeIndexFile(version = 3, notes = entries.sortedBy { it.filename }))
+
+    /**
+     * Per-note merge (id + updatedAt) so remote entries not present locally are preserved
+     * and newer metadata wins instead of performing a global index overwrite.
+     */
+    fun mergeIndexEntries(
+        existingRemote: Map<String, PlumeIndexEntry>,
+        localNotes: List<NoteEntity>,
+        deletedIds: Set<String> = emptySet()
+    ): Map<String, PlumeIndexEntry> {
+        val mergedById = linkedMapOf<String, PlumeIndexEntry>()
+        val withoutId = mutableListOf<PlumeIndexEntry>()
+        for (entry in existingRemote.values) {
+            if (entry.id in deletedIds) continue
+            if (entry.id.isBlank()) {
+                withoutId += entry
+            } else {
+                val prev = mergedById[entry.id]
+                if (prev == null || entry.updatedAt >= prev.updatedAt) {
+                    mergedById[entry.id] = entry
+                }
+            }
+        }
+        for (note in localNotes) {
+            if (note.isDeleted || note.id in deletedIds) {
+                mergedById.remove(note.id)
+                continue
+            }
+            val candidate = indexEntry(note)
+            if (candidate.filename.isBlank()) continue
+            val prev = mergedById[candidate.id]
+            if (prev == null || candidate.updatedAt >= prev.updatedAt) {
+                mergedById[candidate.id] = candidate
+            }
+        }
+        val result = linkedMapOf<String, PlumeIndexEntry>()
+        for (entry in withoutId) {
+            if (entry.filename.isNotBlank()) result[entry.filename] = entry
+        }
+        for (entry in mergedById.values) {
+            if (entry.filename.isNotBlank()) result[entry.filename] = entry
+        }
+        return result
+    }
 
     fun indexEntry(note: NoteEntity): PlumeIndexEntry =
         PlumeIndexEntry(
@@ -205,7 +255,8 @@ object NoteFileCodec {
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
             isReadOnly = note.isReadOnly,
-            attachmentsJson = if (note.isVaulted) "" else note.attachmentsJson
+            attachmentsJson = if (note.isVaulted) "" else note.attachmentsJson,
+            isArchived = note.isArchived
         )
 
     fun decodeIndex(rawJson: String): Map<String, PlumeIndexEntry> {

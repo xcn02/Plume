@@ -411,6 +411,27 @@ class EditorViewModel(
         updateCurrentNote { it.copy(isPinned = !it.isPinned) }
     }
 
+    fun toggleArchive(archivedMsg: String, unarchivedMsg: String, onDone: () -> Unit = {}) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile) return
+        val nextArchived = !current.note.isArchived
+        viewModelScope.launch {
+            saveImmediately()
+            notesRepository.setNoteArchived(current.note.id, nextArchived)
+            val updated = current.note.copy(
+                isArchived = nextArchived,
+                isPinned = if (nextArchived) false else current.note.isPinned,
+                updatedAt = System.currentTimeMillis()
+            )
+            _uiState.value = current.copy(
+                note = updated,
+                statusMessage = if (nextArchived) archivedMsg else unarchivedMsg
+            )
+            PlumeWidgetUpdater.refreshAll(appContext)
+            onDone()
+        }
+    }
+
     fun addTag(rawTag: String) {
         val cleaned = rawTag.trim().removePrefix("#").replace(",", "")
         if (cleaned.isEmpty()) return

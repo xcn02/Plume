@@ -2,9 +2,8 @@ import type { ReactNode, RefObject } from 'react'
 import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
-import { stripImageLines } from './images'
 import { language, local, saveLanguage, tr, type Language } from './locale'
-import { colors, type Note, type NoteColor } from './notes'
+import { colors, cleanMarkdownExcerpt, type Note, type NoteColor } from './notes'
 import {
   colorDisplayName, sortLabels, type DefaultNoteMode, type EditorFontChoice,
   type LineSpacingChoice, type SortKey, type SyncLogEntry, type Theme, type VaultAutoLock,
@@ -22,6 +21,7 @@ interface SettingsProps {
   notes: Note[]
   issues: Note[]
   trashedCount: number
+  archivedCount: number
   autoSync: number
   syncOnLaunch: boolean
   conflictStrategy: ConflictStrategy
@@ -75,12 +75,13 @@ interface SettingsProps {
   onSetVaultSearchCode: (value: string) => void
   onClearLogs: () => void
   onOpenTrash: () => void
+  onOpenArchives: () => void
   onMessage: (msg: string) => void
 }
 
 export function SettingsView(props: SettingsProps) {
   const {
-    provider, storageKey, syncing, importing, ready, lastSync, notes, issues, trashedCount,
+    provider, storageKey, syncing, importing, ready, lastSync, notes, issues, trashedCount, archivedCount,
     autoSync, syncOnLaunch, conflictStrategy, locale, theme, sort, pinnedFirst, defaultMode,
     defaultSize, editorFont, lineSpacing, previewLines, showWordCount, smartPaste, smartAutoColor,
     colorLabels, vaultAutoLock, vaultSearchCode, syncLogs, canInstall, importInput, folderInput, backupInput,
@@ -164,6 +165,13 @@ export function SettingsView(props: SettingsProps) {
             <option value="local">{tr('Priorité locale')}</option>
           </select>
         </label>
+        <p className="subtle">
+          {conflictStrategy === 'ask'
+            ? tr('Si une note a été modifiée des deux côtés, conserve les deux versions du texte (crée une copie de conflit). Les métadonnées les plus récentes sont fusionnées note par note.')
+            : conflictStrategy === 'remote'
+              ? tr('En cas de conflit, remplace la copie locale par celle du dossier/serveur.')
+              : tr('En cas de conflit, écrase le dossier/serveur avec la version de cet appareil.')}
+        </p>
       </section>
 
       <section className="setting-card">
@@ -351,10 +359,15 @@ export function SettingsView(props: SettingsProps) {
       </section>
 
       <section className="setting-card">
-        <h2>{tr('Corbeille')}</h2>
-        <button className="chip" onClick={props.onOpenTrash}>
-          <Trash2 size={16} />{tr('Voir les notes supprimées (')}{trashedCount})
-        </button>
+        <h2>{tr('Archives')} &amp; {tr('Corbeille')}</h2>
+        <div className="setting-actions">
+          <button className="chip" onClick={props.onOpenArchives}>
+            {tr('Voir les archives (')}{archivedCount})
+          </button>
+          <button className="chip" onClick={props.onOpenTrash}>
+            <Trash2 size={16} />{tr('Voir les notes supprimées (')}{trashedCount})
+          </button>
+        </div>
       </section>
 
       {syncLogs.length > 0 && (
@@ -376,7 +389,7 @@ export function SettingsView(props: SettingsProps) {
 
       <section className="setting-card credits-card">
         <div className="credits-header">
-          <span className="credits-badge"><ShieldCheck size={18} /> Plume v1.6 · Web</span>
+          <span className="credits-badge"><ShieldCheck size={18} /> Plume v1.7 · Web</span>
         </div>
         <h2>{tr('À propos & Crédits')}</h2>
         <p>{tr('Carnet de notes hors ligne minimaliste : texte enrichi, Markdown, coffre-fort chiffré AES-256 et synchronisation libre.')}</p>
@@ -414,12 +427,53 @@ export function TrashView({
         <div className="setting-card trash-row" key={note.id}>
           <div className="trash-info">
             <h2>{note.title || tr('Sans titre')}</h2>
-            <p>{stripImageLines(note.content).slice(0, 120)}</p>
+            <p>{cleanMarkdownExcerpt(note.content).slice(0, 120)}</p>
           </div>
           <div className="setting-actions">
             <button type="button" className="chip" onClick={() => onRestore(note)}>{tr('Restaurer')}</button>
             <button type="button" className="chip danger-chip" onClick={() => onDeleteForever(note)}>
               <Trash2 size={14} />{tr('Supprimer définitivement')}
+            </button>
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+export function ArchivesView({
+  archived,
+  onOpen,
+  onUnarchive,
+  onTrash,
+}: {
+  archived: Note[]
+  onOpen: (note: Note) => void
+  onUnarchive: (note: Note) => void
+  onTrash: (note: Note) => void
+}) {
+  return (
+    <section className="settings-content" aria-label={tr('Archives')}>
+      {!archived.length && (
+        <div className="empty">
+          <h2>{tr('Aucune note archivée.')}</h2>
+          <p>{tr('Les notes archivées quittent la liste principale sans perte de contenu, d’images ni d’étiquettes.')}</p>
+        </div>
+      )}
+      {archived.map(note => (
+        <div className="setting-card trash-row archived-card" key={note.id}>
+          <button type="button" className="trash-info archived-open" onClick={() => onOpen(note)}>
+            <div className="card-badges">
+              <span className="format-badge">{note.type === 'MARKDOWN' ? 'MD' : 'TXT'}</span>
+              <span className="color-label-pill">{tr('Archivée')}</span>
+            </div>
+            <h2>{note.title || tr('Sans titre')}</h2>
+            <p>{cleanMarkdownExcerpt(note.content).slice(0, 140)}</p>
+          </button>
+          <div className="setting-actions">
+            <button type="button" className="chip" onClick={() => onUnarchive(note)}>{tr('Désarchiver')}</button>
+            <button type="button" className="chip danger-chip" onClick={() => onTrash(note)}>
+              <Trash2 size={14} />{tr('Supprimer')}
             </button>
           </div>
         </div>

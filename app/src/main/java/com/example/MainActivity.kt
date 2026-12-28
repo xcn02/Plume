@@ -30,6 +30,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.data.local.AppUiPreferences
 import com.example.data.model.NoteType
+import com.example.ui.screens.ArchivesScreen
 import com.example.ui.screens.NoteEditorScreen
 import com.example.ui.screens.NotesHomeScreen
 import com.example.ui.screens.SyncSettingsScreen
@@ -59,6 +60,9 @@ data class StickyNoteRoute(val id: Long)
 
 @Serializable
 object SyncRoute
+
+@Serializable
+object ArchivesRoute
 
 @Serializable
 data class EditorRoute(
@@ -314,9 +318,15 @@ private fun PlumeRootNavigation(
                                 onSaveCustomTemplate = notesVm::saveCustomTemplate,
                                 onDeleteCustomTemplate = notesVm::deleteCustomTemplate,
                                 onTogglePin = notesVm::togglePin,
+                                onToggleArchive = notesVm::setNoteArchived,
+                                onDeleteNote = notesVm::deleteNote,
+                                onSetIncludeArchivesInSearch = notesVm::setIncludeArchivesInSearch,
                                 onSyncNow = { notesVm.triggerSync() },
                                 onOpenSettings = {
                                     navController.navigate(SyncRoute) { launchSingleTop = true }
+                                },
+                                onOpenArchives = {
+                                    navController.navigate(ArchivesRoute) { launchSingleTop = true }
                                 },
                                 onOpenPrivateNotes = {
                                     navController.navigate(VaultRoute) { launchSingleTop = true }
@@ -378,8 +388,26 @@ private fun PlumeRootNavigation(
                             )
                         }
 
+                        composable<ArchivesRoute> {
+                            val homeState by notesVm.uiState.collectAsStateWithLifecycle()
+                            val isFr = uiPrefs.language == com.example.data.model.AppLanguage.FR
+                            ArchivesScreen(
+                                archivedNotes = homeState.archivedNotes,
+                                isFrench = isFr,
+                                onOpenNote = { noteId ->
+                                    navController.navigate(EditorRoute(noteId = noteId))
+                                },
+                                onUnarchive = { noteId ->
+                                    notesVm.setNoteArchived(noteId, false)
+                                },
+                                onDelete = notesVm::deleteNote,
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
                         composable<SyncRoute> {
                             val syncState by syncVm.uiState.collectAsStateWithLifecycle()
+                            val homeState by notesVm.uiState.collectAsStateWithLifecycle()
                             val conflictPreview by syncVm.safConflictPreview.collectAsStateWithLifecycle()
                             val conflictBusy by syncVm.safConflictBusy.collectAsStateWithLifecycle()
                             val strings = com.example.ui.theme.LocalPlumeStrings.current
@@ -388,6 +416,10 @@ private fun PlumeRootNavigation(
                                 stickyNotesSettings = { StickyNotesPanel(linkedStickyNotes, uiPrefs.language) },
                                 safConflictPreview = conflictPreview,
                                 safConflictBusy = conflictBusy,
+                                archivedCount = homeState.archivedNotes.size,
+                                onOpenArchives = {
+                                    navController.navigate(ArchivesRoute) { launchSingleTop = true }
+                                },
                                 onOpenSafConflict = syncVm::openSafConflict,
                                 onCloseSafConflict = syncVm::closeSafConflict,
                                 onResolveSafConflict = syncVm::resolveSafConflict,
@@ -481,8 +513,12 @@ private fun PlumeRootNavigation(
                                 }
                             }
                             val editorState by editorVm.uiState.collectAsStateWithLifecycle()
+                            val homeState by notesVm.uiState.collectAsStateWithLifecycle()
                             val activeVaultKey by app.notesRepository.activeVaultKeyFlow.collectAsStateWithLifecycle()
                             val strings = com.example.ui.theme.LocalPlumeStrings.current
+                            val isFr = uiPrefs.language == com.example.data.model.AppLanguage.FR
+                            val linkableNotes = (homeState.pinnedNotes + homeState.otherNotes + homeState.archivedNotes)
+                                .distinctBy { it.id }
 
                             NoteEditorScreen(
                                 uiState = editorState,
@@ -573,7 +609,25 @@ private fun PlumeRootNavigation(
                                 },
                                 onResizeAttachment = editorVm::resizeAttachment,
                                 onInsertNewlineBeforeOffset = editorVm::insertNewlineAtOffset,
-                                onShareAttachment = editorVm::prepareShareAttachmentIntent
+                                onShareAttachment = editorVm::prepareShareAttachmentIntent,
+                                onToggleArchive = {
+                                    editorVm.toggleArchive(
+                                        archivedMsg = if (isFr) "Note archivée" else "Note archived",
+                                        unarchivedMsg = if (isFr) "Note désarchivée" else "Note unarchived"
+                                    ) {
+                                        navController.popBackStack()
+                                    }
+                                },
+                                linkableNotes = linkableNotes,
+                                onOpenInternalNote = { targetId ->
+                                    val exists = linkableNotes.any { it.id == targetId }
+                                    if (exists) {
+                                        navController.navigate(
+                                            EditorRoute(noteId = targetId, requestNonce = System.currentTimeMillis())
+                                        )
+                                    }
+                                    exists
+                                }
                             )
                         }
             }

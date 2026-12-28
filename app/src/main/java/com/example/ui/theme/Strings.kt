@@ -128,7 +128,10 @@ data class SyncStorageStrings(
     val conflictStrategyLabel: String,
     val conflictKeepBoth: String,
     val conflictPreferRemote: String,
-    val conflictPreferLocal: String
+    val conflictPreferLocal: String,
+    val conflictKeepBothDesc: String,
+    val conflictPreferRemoteDesc: String,
+    val conflictPreferLocalDesc: String
 )
 
 @Immutable
@@ -468,6 +471,9 @@ class PlumeStrings(
     val conflictKeepBoth: String get() = sync.conflictKeepBoth
     val conflictPreferRemote: String get() = sync.conflictPreferRemote
     val conflictPreferLocal: String get() = sync.conflictPreferLocal
+    val conflictKeepBothDesc: String get() = sync.conflictKeepBothDesc
+    val conflictPreferRemoteDesc: String get() = sync.conflictPreferRemoteDesc
+    val conflictPreferLocalDesc: String get() = sync.conflictPreferLocalDesc
     val vaultSecurityTitle: String get() = vault.vaultSecurityTitle
     val vaultAutoLockLabel: String get() = vault.vaultAutoLockLabel
     val lockImmediate: String get() = vault.lockImmediate
@@ -696,7 +702,7 @@ val FrenchStrings = PlumeStrings(
         newSimpleNote = "Note simple",
         newMarkdownNote = "Note Markdown",
         emptyNotesTitle = "Votre carnet est vierge",
-        emptyNotesSubtitle = "Créez une note simple façon Simplenote ou un document Markdown (.md) synchronisable avec votre kDrive.",
+        emptyNotesSubtitle = "Créez une note simple façon Simplenote ou un document Markdown (.md) synchronisable via dossier local, WebDAV ou Google Drive.",
         pinnedSection = "Épinglées",
         otherSection = "Notes",
         vaultTitle = "Coffre privé",
@@ -779,7 +785,7 @@ val FrenchStrings = PlumeStrings(
         appPassword = "Mot de passe d'application",
         testConnection = "Tester la connexion",
         safTitle = "Dossier synchronisé (SAF)",
-        safSubtitle = "Sélectionnez un dossier local ou un dossier proposé par kDrive ou DAVx5.",
+        safSubtitle = "Sélectionnez un dossier local ou un dossier partagé exposé par Android (SAF / DAVx5).",
         chooseFolder = "Choisir un dossier",
         calDavTitle = "CalDAV (VJOURNAL)",
         calDavSubtitle = "Synchronisation optionnelle des notes au format standard iCalendar VJOURNAL.",
@@ -803,7 +809,10 @@ val FrenchStrings = PlumeStrings(
         conflictStrategyLabel = "En cas de conflit d'édition",
         conflictKeepBoth = "Garder les deux",
         conflictPreferRemote = "Priorité serveur",
-        conflictPreferLocal = "Priorité locale"
+        conflictPreferLocal = "Priorité locale",
+        conflictKeepBothDesc = "Si une note a été modifiée des deux côtés, conserve les deux versions du texte (copie de conflit). Les métadonnées les plus récentes sont fusionnées note par note.",
+        conflictPreferRemoteDesc = "En cas de conflit, remplace la copie locale par celle du dossier/serveur.",
+        conflictPreferLocalDesc = "En cas de conflit, écrase le dossier/serveur avec la version de cet appareil."
     ),
     appearance = AppearanceOrgStrings(
         appearanceTitle = "Apparence & Langue",
@@ -1104,7 +1113,7 @@ val EnglishStrings = PlumeStrings(
         appPassword = "App password",
         testConnection = "Test connection",
         safTitle = "Synced Folder (SAF)",
-        safSubtitle = "Pick a local folder or one provided by kDrive or DAVx5.",
+        safSubtitle = "Pick a local folder or a shared folder exposed by Android (SAF / DAVx5).",
         chooseFolder = "Choose folder",
         calDavTitle = "CalDAV (VJOURNAL)",
         calDavSubtitle = "Optional note sync using standard iCalendar VJOURNAL entries.",
@@ -1128,7 +1137,10 @@ val EnglishStrings = PlumeStrings(
         conflictStrategyLabel = "On edit conflict",
         conflictKeepBoth = "Keep both",
         conflictPreferRemote = "Prefer server",
-        conflictPreferLocal = "Prefer local"
+        conflictPreferLocal = "Prefer local",
+        conflictKeepBothDesc = "If a note changed on both sides, keeps both text versions (conflict copy). Newest metadata is merged per note.",
+        conflictPreferRemoteDesc = "On conflict, replaces the local copy with the remote folder/server version.",
+        conflictPreferLocalDesc = "On conflict, overwrites the remote folder/server with this device's version."
     ),
     appearance = AppearanceOrgStrings(
         appearanceTitle = "Appearance & Language",

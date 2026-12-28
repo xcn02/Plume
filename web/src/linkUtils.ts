@@ -18,6 +18,7 @@ const BARE_DOMAIN_RE = /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+([/:?#].*)?$/
 export function normalizeWebUrl(raw: string): string | null {
   const trimmed = raw.trim().replace(/^<+|>+$/g, '')
   if (!trimmed) return null
+  if (/^plume:\/\/note\/[a-zA-Z0-9_-]+(?:#[a-zA-Z0-9_-]+)?$/i.test(trimmed)) return trimmed
   if (/^(?:https?:|mailto:)\/\//i.test(trimmed) || /^mailto:/i.test(trimmed)) return trimmed
   if (/^www\./i.test(trimmed)) return `https://${trimmed}`
   return null

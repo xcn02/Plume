@@ -251,10 +251,38 @@ class SyncOrchestrator(
                     }
                 }
                 val newEtag = if (remote != null && note.remoteEtag == null) {
-                    check(webDavClient.downloadFile(config, filename).getOrThrow() == payload) {
-                        "WebDAV : versions différentes sans historique de synchronisation"
+                    val remoteText = webDavClient.downloadFile(config, filename).getOrThrow()
+                    if (remoteText == payload) {
+                        remote.etag
+                    } else {
+                        when (settings.conflictStrategy) {
+                            com.example.data.model.ConflictStrategy.KEEP_BOTH -> {
+                                saveConflictCopy(note.id, filename, remoteText, indexMap[filename], remote.lastModified)
+                                webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
+                            }
+                            com.example.data.model.ConflictStrategy.PREFER_REMOTE -> {
+                                val parsed = NoteFileCodec.parseImportedNote(
+                                    filename = filename,
+                                    rawText = remoteText,
+                                    indexEntry = indexMap[filename],
+                                    lastModified = remote.lastModified
+                                )
+                                noteDao.upsertNote(
+                                    parsed.copy(
+                                        id = note.id,
+                                        remoteEtag = remote.etag?.trim('"'),
+                                        syncStatus = SyncStatus.SYNCED
+                                    )
+                                )
+                                processed.add(filename)
+                                downloaded++
+                                continue
+                            }
+                            com.example.data.model.ConflictStrategy.PREFER_LOCAL -> {
+                                webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
+                            }
+                        }
                     }
-                    remote.etag
                 } else {
                     webDavClient.uploadFile(config, filename, payload, remote).getOrThrow()
                 }
@@ -300,11 +328,14 @@ class SyncOrchestrator(
             }
         }
 
-        // 3. Update remote index
-        val latest = noteDao.getAllNotesIncludingDeleted().filter {
+        // 3. Update remote index with per-note merge (id + updatedAt)
+        val allAfter = noteDao.getAllNotesIncludingDeleted()
+        val deletedIds = allAfter.filter { it.isDeleted }.map { it.id }.toSet()
+        val latest = allAfter.filter {
             !it.isDeleted && (it.syncStatus != SyncStatus.CONFLICT || it.remoteFilename in remoteByName)
         }
-        val newIndex = NoteFileCodec.encodeIndex(latest)
+        val mergedIndex = NoteFileCodec.mergeIndexEntries(indexMap, latest, deletedIds)
+        val newIndex = NoteFileCodec.encodeIndexEntries(mergedIndex.values)
         if (newIndex != indexText) {
             webDavClient.uploadFile(config, NoteFileCodec.INDEX_FILENAME, newIndex, indexItem).getOrThrow()
         }
@@ -503,13 +534,16 @@ class SyncOrchestrator(
                 }
             }
 
-            val latest = noteDao.getAllNotesIncludingDeleted().filter { !it.isDeleted }
+            val allAfter = noteDao.getAllNotesIncludingDeleted()
+            val deletedIds = allAfter.filter { it.isDeleted }.map { it.id }.toSet()
+            val latest = allAfter.filter { !it.isDeleted }
+            val mergedIndex = NoteFileCodec.mergeIndexEntries(indexMap, latest, deletedIds)
             driveClient.uploadOrUpdateFile(
                 accessToken = accessToken,
                 folderId = folderId,
                 existingFileId = remoteByName[NoteFileCodec.INDEX_FILENAME]?.id,
                 filename = NoteFileCodec.INDEX_FILENAME,
-                content = NoteFileCodec.encodeIndex(latest)
+                content = NoteFileCodec.encodeIndexEntries(mergedIndex.values)
             ).getOrThrow()
 
             syncGoogleDriveAssets(accessToken, folderId, settings, latest)

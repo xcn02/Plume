@@ -224,7 +224,8 @@ data class Note(
     val fontStyleOverride: EditorFontStyle? = null,
     val fontSizeOverride: EditorFontSize? = null,
     val isReadOnly: Boolean = false,
-    val attachments: List<NoteAttachment> = emptyList()
+    val attachments: List<NoteAttachment> = emptyList(),
+    val isArchived: Boolean = false
 )
 
 @Serializable

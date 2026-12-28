@@ -1193,6 +1193,145 @@ class PlumeUnitTest {
         assertEquals("Ouvrir Google, vite", simpleRemoved.first)
         assertEquals(0, simpleRemoved.second.size)
     }
+
+    @Test
+    fun `markdownExcerptHelper cleans markdown syntax and decodes entities for card excerpts`() {
+        val raw = "# Titre principal\nTexte **gras**, *italique*, ~~barré~~, ==surligné== et `code`.\n- [ ] Faire\n- [x] Fait\nVoir [Ma Note](plume://note/abc-123#sec) et https://plume.app\nA&nbsp;&amp;&nbsp;B\n![Photo](.plume-assets/img.jpg)"
+        val cleaned = com.example.ui.components.MarkdownExcerptHelper.clean(raw)
+        assertEquals(false, cleaned.contains("# "))
+        assertEquals(false, cleaned.contains("**"))
+        assertEquals(false, cleaned.contains("~~"))
+        assertEquals(false, cleaned.contains("=="))
+        assertEquals(false, cleaned.contains("`"))
+        assertEquals(false, cleaned.contains("plume://"))
+        assertEquals(false, cleaned.contains("&nbsp;"))
+        assertEquals(false, cleaned.contains(".plume-assets/"))
+        assertEquals(true, cleaned.contains("Titre principal"))
+        assertEquals(true, cleaned.contains("gras"))
+        assertEquals(true, cleaned.contains("☐ Faire"))
+        assertEquals(true, cleaned.contains("☑ Fait"))
+        assertEquals(true, cleaned.contains("Ma Note"))
+        assertEquals(true, cleaned.contains("A & B"))
+    }
+
+    @Test
+    fun `noteFileCodec mergeIndexEntries merges per note, preserves remote entries, and supports legacy v2 index`() {
+        val legacyJson = """{"version":2,"notes":[{"id":"remote-1","filename":"r1.md","title":"Distante","type":"MARKDOWN","color":"PAPER","tagsCsv":"","isPinned":false,"isVaulted":false,"createdAt":100,"updatedAt":500}]}"""
+        val decodedLegacy = NoteFileCodec.decodeIndex(legacyJson)
+        assertEquals(1, decodedLegacy.size)
+        assertEquals(false, decodedLegacy["r1.md"]?.isArchived)
+
+        val sharedRemoteOlder = com.example.data.sync.PlumeIndexEntry(
+            id = "shared-1",
+            filename = "shared.md",
+            title = "Ancien titre",
+            type = "MARKDOWN",
+            color = "PAPER",
+            tagsCsv = "",
+            isPinned = false,
+            isVaulted = false,
+            createdAt = 100L,
+            updatedAt = 200L,
+            isArchived = false
+        )
+        val remoteOnly = decodedLegacy["r1.md"]!!
+        val sharedLocalNewer = NoteEntity(
+            id = "shared-1",
+            title = "Nouveau titre",
+            content = "Contenu",
+            type = NoteType.MARKDOWN,
+            color = NoteColor.SAGE,
+            remoteFilename = "shared.md",
+            createdAt = 100L,
+            updatedAt = 900L,
+            isArchived = true
+        )
+        val merged = NoteFileCodec.mergeIndexEntries(
+            existingRemote = mapOf("r1.md" to remoteOnly, "shared.md" to sharedRemoteOlder),
+            localNotes = listOf(sharedLocalNewer)
+        )
+        assertEquals(2, merged.size)
+        assertEquals("Distante", merged["r1.md"]?.title)
+        assertEquals("Nouveau titre", merged["shared.md"]?.title)
+        assertEquals(true, merged["shared.md"]?.isArchived)
+
+        val encodedV3 = NoteFileCodec.encodeIndexEntries(merged.values)
+        assertEquals(true, encodedV3.contains("\"version\": 3"))
+        assertEquals(true, NoteFileCodec.decodeIndex(encodedV3)["shared.md"]?.isArchived)
+    }
+
+    @Test
+    fun `internalLinkHelper extracts deduplicated heading slugs ignoring code fences and parses links`() {
+        val md = """
+            # Introduction
+            ## Détails étape
+            ```md
+            # Ignoré dans code
+            ```
+            ## Détails étape
+            ### Détails étape
+        """.trimIndent()
+        val headings = com.example.ui.components.InternalLinkHelper.extractHeadings(md)
+        assertEquals(4, headings.size)
+        assertEquals(listOf("introduction", "details-etape", "details-etape-2", "details-etape-3"), headings.map { it.slug })
+
+        val href = com.example.ui.components.InternalLinkHelper.buildLink("note-42", "details-etape-2")
+        assertEquals("plume://note/note-42#details-etape-2", href)
+        val parsed = com.example.ui.components.InternalLinkHelper.parseLink(href)
+        assertNotNull(parsed)
+        assertEquals("note-42", parsed!!.noteId)
+        assertEquals("details-etape-2", parsed.slug)
+        assertEquals(true, com.example.ui.components.LinkDetectorHelper.normalizeUserLinkInput(href) == href)
+        assertNull(com.example.ui.components.InternalLinkHelper.parseLink("https://example.com"))
+    }
+
+    @Test
+    fun `markdownTableHelper parses and serializes GFM tables with escaped pipes`() {
+        val doc = "Avant\n| Nom | Note |\n| --- | --- |\n| Alice | A\\|B |\n| Bob | OK |\nAprès"
+        val caretInTable = doc.indexOf("Alice") + 1
+        val block = com.example.ui.components.MarkdownTableHelper.parseTableAtOffset(doc, caretInTable)
+        assertNotNull(block)
+        assertEquals(3, block!!.rows.size)
+        assertEquals(listOf("Nom", "Note"), block.rows[0])
+        assertEquals(listOf("Alice", "A|B"), block.rows[1])
+        assertEquals(listOf("Bob", "OK"), block.rows[2])
+
+        val serialized = com.example.ui.components.MarkdownTableHelper.serialize(block.rows)
+        assertEquals("| Nom | Note |\n| --- | --- |\n| Alice | A\\|B |\n| Bob | OK |", serialized)
+        assertNull(com.example.ui.components.MarkdownTableHelper.parseTableAtOffset(doc, 2))
+    }
+
+    @Test
+    fun `simple and markdown parity preserves inline code, code blocks, and multiple tables`() {
+        val md = """
+            Texte avec `codeInline` et **gras**
+            ```kotlin
+            val x = 1
+            ```
+            | A | B |
+            | --- | --- |
+            | 1 | 2 |
+
+            Milieu
+
+            | C | D |
+            | --- | --- |
+            | 3 | 4 |
+        """.trimIndent()
+
+        val (plain, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(md)
+        assertEquals(true, spans.any { it.code && plain.substring(it.start, it.end) == "codeInline" })
+        assertEquals(true, plain.contains("```kotlin"))
+        assertEquals(true, plain.contains("val x = 1"))
+
+        val tables = com.example.ui.components.MarkdownTableHelper.parseAllTables(plain)
+        assertEquals(2, tables.size)
+        assertEquals(listOf("A", "B"), tables[0].rows[0])
+        assertEquals(listOf("C", "D"), tables[1].rows[0])
+
+        val roundtrip = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(plain, spans)
+        assertEquals(md, roundtrip)
+    }
 }
 
 

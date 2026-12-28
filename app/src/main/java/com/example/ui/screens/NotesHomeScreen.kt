@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -171,8 +172,12 @@ internal fun NotesHomeScreen(
     onSaveCustomTemplate: (NoteTemplate) -> Unit = {},
     onDeleteCustomTemplate: (String) -> Unit = {},
     onTogglePin: (String) -> Unit,
+    onToggleArchive: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteNote: (Note) -> Unit = {},
+    onSetIncludeArchivesInSearch: (Boolean) -> Unit = {},
     onSyncNow: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenArchives: () -> Unit = {},
     onOpenPrivateNotes: () -> Unit = {},
     onOpenExternalFile: (String) -> Unit = {},
     linkedStickyNotes: LinkedStickyNotes? = null,
@@ -699,6 +704,18 @@ internal fun NotesHomeScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = {
+                                    val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
+                                    Text(if (isFr) "Archives (${uiState.archivedNotes.size})" else "Archive (${uiState.archivedNotes.size})")
+                                },
+                                leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                                onClick = {
+                                    topOverflowExpanded = false
+                                    onOpenArchives()
+                                },
+                                modifier = Modifier.testTag("home_archives_menu_item")
+                            )
+                            DropdownMenuItem(
                                 text = { Text(strings.openPrivateNotesAction) },
                                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                 onClick = {
@@ -941,6 +958,17 @@ internal fun NotesHomeScreen(
                     }
 
                     IconButton(
+                        onClick = onOpenArchives,
+                        modifier = Modifier.testTag("home_archives_button")
+                    ) {
+                        val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
+                        Icon(
+                            imageVector = Icons.Default.Archive,
+                            contentDescription = if (isFr) "Archives" else "Archive"
+                        )
+                    }
+
+                    IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("home_settings_button")
                     ) {
@@ -1053,6 +1081,15 @@ internal fun NotesHomeScreen(
                 selected = uiState.tagFilter == tag,
                 onClick = { onToggleTagFilter(tag) },
                 label = { Text("#$tag") }
+            )
+        }
+        if (uiState.searchQuery.isNotBlank() && uiState.archivedNotes.isNotEmpty()) {
+            val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
+            FilterChip(
+                selected = uiState.includeArchivesInSearch,
+                onClick = { onSetIncludeArchivesInSearch(!uiState.includeArchivesInSearch) },
+                label = { Text(if (isFr) "Inclure les archives" else "Include archive") },
+                modifier = Modifier.testTag("filter_include_archives")
             )
         }
     }
@@ -1234,11 +1271,15 @@ internal fun NotesHomeScreen(
                                 item(span = StaggeredGridItemSpan.FullLine) {
                                     SectionHeader(strings.pinnedSection)
                                 }
+                                val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
                                 items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
                                     NoteCard(
                                         note = note,
                                         onClick = { onOpenNote(note.id) },
-                                        onTogglePin = { onTogglePin(note.id) }
+                                        onTogglePin = { onTogglePin(note.id) },
+                                        onToggleArchive = { onToggleArchive(note.id, !note.isArchived) },
+                                        onDelete = { onDeleteNote(note) },
+                                        isFrench = isFr
                                     )
                                 }
                             }
@@ -1248,11 +1289,15 @@ internal fun NotesHomeScreen(
                                         SectionHeader(strings.otherSection)
                                     }
                                 }
+                                val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
                                 items(uiState.otherNotes, key = { it.id }) { note ->
                                     NoteCard(
                                         note = note,
                                         onClick = { onOpenNote(note.id) },
-                                        onTogglePin = { onTogglePin(note.id) }
+                                        onTogglePin = { onTogglePin(note.id) },
+                                        onToggleArchive = { onToggleArchive(note.id, !note.isArchived) },
+                                        onDelete = { onDeleteNote(note) },
+                                        isFrench = isFr
                                     )
                                 }
                             }
@@ -1309,6 +1354,7 @@ internal fun NotesHomeScreen(
                             }
                             if (uiState.pinnedNotes.isNotEmpty()) {
                                 item { SectionHeader(strings.pinnedSection) }
+                                val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
                                 items(uiState.pinnedNotes, key = { "pin_${it.id}" }) { note ->
                                     if (isCompact) {
                                         CompactNoteRow(
@@ -1320,7 +1366,10 @@ internal fun NotesHomeScreen(
                                         NoteCard(
                                             note = note,
                                             onClick = { onOpenNote(note.id) },
-                                            onTogglePin = { onTogglePin(note.id) }
+                                            onTogglePin = { onTogglePin(note.id) },
+                                            onToggleArchive = { onToggleArchive(note.id, !note.isArchived) },
+                                            onDelete = { onDeleteNote(note) },
+                                            isFrench = isFr
                                         )
                                     }
                                 }
@@ -1329,6 +1378,7 @@ internal fun NotesHomeScreen(
                                 if (uiState.pinnedNotes.isNotEmpty() || uiState.externalOpenFiles.isNotEmpty() || hasStickySource) {
                                     item { SectionHeader(strings.otherSection) }
                                 }
+                                val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
                                 items(uiState.otherNotes, key = { it.id }) { note ->
                                     if (isCompact) {
                                         CompactNoteRow(
@@ -1340,7 +1390,10 @@ internal fun NotesHomeScreen(
                                         NoteCard(
                                             note = note,
                                             onClick = { onOpenNote(note.id) },
-                                            onTogglePin = { onTogglePin(note.id) }
+                                            onTogglePin = { onTogglePin(note.id) },
+                                            onToggleArchive = { onToggleArchive(note.id, !note.isArchived) },
+                                            onDelete = { onDeleteNote(note) },
+                                            isFrench = isFr
                                         )
                                     }
                                 }

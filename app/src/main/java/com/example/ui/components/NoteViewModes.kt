@@ -126,7 +126,7 @@ fun CompactNoteRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val compactPreview = InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+                val compactPreview = MarkdownExcerptHelper.clean(note.content)
                 if (compactPreview.isNotBlank()) {
                     Text(
                         text = compactPreview.replace("\n", " ").trim(),

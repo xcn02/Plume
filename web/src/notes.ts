@@ -56,6 +56,7 @@ export interface Note {
   paperSize?: number
   fontStyle?: FontStyle
   vaulted?: boolean
+  archived?: boolean
   encryptedPayload?: string
   revisions?: NoteRevision[]
   connection?: NoteConnection
@@ -115,13 +116,24 @@ DOMPurify.addHook('uponSanitizeAttribute', (_element, data) => {
 
 DOMPurify.addHook('afterSanitizeAttributes', node => {
   if (node.nodeName === 'A' && node.hasAttribute('href')) {
-    node.setAttribute('target', '_blank')
-    node.setAttribute('rel', 'noopener noreferrer')
+    const href = node.getAttribute('href') ?? ''
+    if (/^plume:\/\//i.test(href)) {
+      node.removeAttribute('target')
+      node.removeAttribute('rel')
+    } else {
+      node.setAttribute('target', '_blank')
+      node.setAttribute('rel', 'noopener noreferrer')
+    }
   }
 })
 
 export function sanitize(html: string): string {
-  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'style'], FORBID_ATTR: ['src', 'srcset', 'ping', 'poster', 'background'] })
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|plume):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
+    FORBID_TAGS: ['img', 'video', 'audio', 'source', 'iframe', 'form', 'style'],
+    FORBID_ATTR: ['src', 'srcset', 'ping', 'poster', 'background'],
+  })
 }
 
 export function markdownHtml(content: string): string {
@@ -143,6 +155,29 @@ turndown.addRule('plume-image', {
   replacement: (_content, node) => `\n\n${node.textContent ?? ''}\n\n`,
 })
 turndown.addRule('strike', { filter: node => ['S', 'STRIKE', 'DEL'].includes(node.nodeName), replacement: content => `~~${content}~~` })
+turndown.addRule('gfm-table', {
+  filter: 'table',
+  replacement: (_content, node) => {
+    const table = node as HTMLTableElement
+    const trs = Array.from(table.querySelectorAll('tr'))
+    if (!trs.length) return ''
+    const rows = trs.map(tr =>
+      Array.from(tr.querySelectorAll('th, td')).map(cell =>
+        (cell.textContent ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim(),
+      ),
+    )
+    const width = Math.max(1, ...rows.map(r => r.length))
+    const pad = (r: string[]) => Array.from({ length: width }, (_, i) => r[i] ?? '')
+    const header = pad(rows[0])
+    const sep = Array.from({ length: width }, () => '---')
+    const body = rows.slice(1).map(pad)
+    return '\n\n' + [
+      `| ${header.join(' | ')} |`,
+      `| ${sep.join(' | ')} |`,
+      ...body.map(r => `| ${r.join(' | ')} |`),
+    ].join('\n') + '\n\n'
+  },
+})
 export function htmlToText(html: string): string {
   const rendered = document.createElement('template')
   rendered.innerHTML = html.replace(/<\/(p|li|h[1-6]|pre|blockquote)>/gi, '</$1>\n').replace(/<br\s*\/?>/gi, '\n')
@@ -154,10 +189,57 @@ export function noteMarkdown(note: Note): string { return note.html === null ? n
 
 export type IndexedNote = {
   id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor | AndroidColor
-  tagsCsv?: string; isPinned?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
+  tagsCsv?: string; isPinned?: boolean; isArchived?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
   isReadOnly?: boolean; attachmentsJson?: string
   webTextSize?: number; fontSizeOverride?: string; fontStyleOverride?: string; webVisualHtml?: string
   formattedMarkdownHash?: string; formattedMarkdownPlainText?: string; formattingJson?: string
+}
+
+export function cleanMarkdownExcerpt(raw: string): string {
+  if (!raw) return ''
+  let text = raw
+    // Strip inline image markers (plume-assets and generic markdown images)
+    .replace(/^!\[[^\]]*\]\([^)]+\)\s*$/gm, '')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    // Replace internal/external links with their visible label
+    .replace(/\[([^\]]+)\]\((?:plume:\/\/|https?:\/\/|mailto:)[^)]+\)/g, '$1')
+    // Strip fenced code markers
+    .replace(/^```[^\n]*$/gm, '')
+    // Strip heading prefixes
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    // Strip blockquote prefixes
+    .replace(/^\s{0,3}>\s?/gm, '')
+    // Convert task markers to clean unicode checkboxes
+    .replace(/^\s*[-+*]\s+\[[xX]\]\s*/gm, '☑ ')
+    .replace(/^\s*[-+*]\s+\[\s\]\s*/gm, '☐ ')
+    // Strip horizontal rules and table separator rows
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gm, '')
+    .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, '')
+    // Strip table pipes gently into spaces
+    .replace(/\|/g, ' · ')
+    // Strip bold/italic/strike/highlight/code inline markers
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(~~)(.*?)\1/g, '$2')
+    .replace(/(==)(.*?)\1/g, '$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,;:!?])/g, '$1$2')
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,;:!?])/g, '$1$2')
+    // Strip simple HTML tags left over from rich/copied content
+    .replace(/<\/?(?:u|s|b|i|em|strong|mark|span|font|br|p|div)\b[^>]*>/gi, ' ')
+    // Decode common HTML entities
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    // Normalize excessive spaces and empty lines
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s·\s(?:·\s)+/g, ' · ')
+    .replace(/^\s*·\s*|\s*·\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return text
 }
 
 type Span = {
@@ -307,6 +389,7 @@ export async function readFiles(files: File[], existing: Note[], suppliedAssets?
       images: indexedImages.map(image => ({ ...image, blob: assets.get(image.filename) })),
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
       pinned: metadata?.isPinned === true,
+      archived: metadata?.isArchived === true,
       fontStyle: (['SANS', 'SERIF', 'MONO'] as const).find(s => s === metadata?.fontStyleOverride),
       paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
         ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],

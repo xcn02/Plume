@@ -4,7 +4,7 @@ import { CheckCircle2, Cloud, ExternalLink, FolderOpen, RefreshCw, Trash2 } from
 import { clearDirectory, getDirectory, rememberDirectory } from './notes'
 import {
   directoryProvider, driveFolderId, driveProvider, ensureDirectoryWriteAccess, folderAccessError, googleToken,
-  isEmbeddedFrame, kDriveShareUrl, listDriveFolders, loadGoogleIdentity, openComputerFolder,
+  isEmbeddedFrame, listDriveFolders, loadGoogleIdentity, openComputerFolder,
   verifyDirectoryWritable, webDavProvider, type Directory, type DriveFolder, type StorageProvider,
 } from './providers'
 
@@ -34,7 +34,6 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
   const [error, setError] = useState('')
   const disabled = busy || connecting || testingWrite
   const folderIssue = folderAccessError()
-  const shareUrl = kDriveShareUrl(address)
 
   useEffect(() => {
     if (connected || mode !== 'drive') return
@@ -147,24 +146,19 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
     </div> : <>
       <div className="chips" aria-label={tr("Fournisseur")}>
         <button type="button" className={`chip ${mode === 'folder' ? 'selected' : ''}`} aria-pressed={mode === 'folder'} disabled={disabled} onClick={() => selectProvider('folder')}>{tr("Dossier sur l’ordinateur")}</button>
-        <button type="button" className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => selectProvider('dav')}>kDrive / WebDAV</button>
+        <button type="button" className={`chip ${mode === 'dav' ? 'selected' : ''}`} aria-pressed={mode === 'dav'} disabled={disabled} onClick={() => selectProvider('dav')}>WebDAV</button>
         <button type="button" className={`chip ${mode === 'drive' ? 'selected' : ''}`} aria-pressed={mode === 'drive'} disabled={disabled} onClick={() => selectProvider('drive')}>Google Drive</button>
       </div>
       {mode === 'dav' && <form className="storage-fields" onSubmit={event => {
         event.preventDefault()
         void connect(async () => { await onConnect(webDavProvider(address, user, password)); setPassword('') })
       }}>
-        <label>{tr("Adresse WebDAV ou lien de partage kDrive")}<input type="url" required value={address} onChange={event => setAddress(event.target.value)} placeholder="https://…" />
+        <label>{tr("Adresse WebDAV du dossier")}<input type="url" required value={address} onChange={event => setAddress(event.target.value)} placeholder="https://…" />
         </label>
-        {shareUrl ? <>
-          <p>{tr("Ce lien ouvre la page de partage Infomaniak. Pour synchroniser dans Plume, il faut une adresse WebDAV et une offre qui l’autorise.")}</p>
-          <a href={shareUrl} target="_blank" rel="noopener noreferrer">{tr("Ouvrir le dossier dans kDrive")}</a>
-        </> : <>
-          <label>{tr("Identifiant")}<input required autoComplete="username" value={user} onChange={event => setUser(event.target.value)} /></label>
-          <label>{tr("Mot de passe d’application")}<input required type="password" autoComplete="off" value={password} onChange={event => setPassword(event.target.value)} /></label>
-          <button className="soft-button" disabled={disabled}><Cloud size={17} />{tr("Connecter WebDAV")}</button>
-          <p>{tr("Pour synchroniser kDrive en ligne, utilise l’adresse WebDAV du dossier.")}</p>
-        </>}
+        <label>{tr("Identifiant")}<input required autoComplete="username" value={user} onChange={event => setUser(event.target.value)} /></label>
+        <label>{tr("Mot de passe d’application")}<input required type="password" autoComplete="off" value={password} onChange={event => setPassword(event.target.value)} /></label>
+        <button className="soft-button" disabled={disabled}><Cloud size={17} />{tr("Connecter WebDAV")}</button>
+        <p>{tr("Indique l’URL HTTPS complète du dossier sur ton serveur WebDAV (Nextcloud, Synology, serveur personnel…).")}</p>
       </form>}
       {mode === 'drive' && <div className="storage-fields">
         <form className="storage-fields" onSubmit={event => {
@@ -197,7 +191,7 @@ export function StorageSettings({ connected, isFolderConnected, busy, onConnect,
       </div>}
       {mode === 'folder' && <div className="storage-fields">
         <div className="setting-actions">
-          <button type="button" className="soft-button" disabled={connecting || testingWrite} onClick={() => void connect(async () => {
+          <button type="button" className="soft-button" disabled={connecting || testingWrite || Boolean(folderIssue)} title={folderIssue ? tr(folderIssue) : undefined} onClick={() => void connect(async () => {
             const handle = await openComputerFolder()
             if (busy) throw new Error("Plume termine de charger ou de synchroniser les notes. Réessaie dans un instant.")
             await useDirectory(handle)

@@ -376,5 +376,60 @@ test('linkUtils normalizes bare domains like google.com and resolves domain toke
   assert.equal(findBareDomainTokenAt(sentence, 2), null)
 })
 
+const { cleanMarkdownExcerpt } = await import('../src/notes.ts')
+const {
+  extractHeadings,
+  buildInternalPlumeLink,
+  parseInternalPlumeLink,
+  parseGfmTableAt,
+  serializeGfmTable,
+  applyMarkdownListEnter,
+} = await import('../src/editorExtras.ts')
+
+test('cleanMarkdownExcerpt strips Markdown syntax while preserving readable text', () => {
+  const raw = '# Titre\n**Gras**, ~~barré~~, ==fluo== et `code`\n- [ ] Faire\n- [x] Fait\n[Note liée](plume://note/id-1#sec)\nA&nbsp;&amp;&nbsp;B'
+  const cleaned = cleanMarkdownExcerpt(raw)
+  assert.ok(!cleaned.includes('# '))
+  assert.ok(!cleaned.includes('**'))
+  assert.ok(!cleaned.includes('~~'))
+  assert.ok(!cleaned.includes('=='))
+  assert.ok(!cleaned.includes('`'))
+  assert.ok(!cleaned.includes('plume://'))
+  assert.ok(!cleaned.includes('&nbsp;'))
+  assert.ok(cleaned.includes('Titre'))
+  assert.ok(cleaned.includes('Gras'))
+  assert.ok(cleaned.includes('☐ Faire'))
+  assert.ok(cleaned.includes('☑ Fait'))
+  assert.ok(cleaned.includes('Note liée'))
+  assert.ok(cleaned.includes('A & B'))
+})
+
+test('editorExtras handles heading deduplication, internal links, GFM tables, and list Enter continuation', () => {
+  const md = '# Intro\n## Section test\n```\n# Ignoré\n```\n## Section test'
+  const headings = extractHeadings(md)
+  assert.deepEqual(headings.map(h => h.slug), ['intro', 'section-test', 'section-test-2'])
+
+  const link = buildInternalPlumeLink('uuid-99', 'section-test-2')
+  assert.equal(link, 'plume://note/uuid-99#section-test-2')
+  assert.deepEqual(parseInternalPlumeLink(link), { noteId: 'uuid-99', slug: 'section-test-2' })
+  assert.equal(normalizeUserLinkInput(link), link)
+
+  const doc = 'Début\n| Col 1 | Col 2 |\n| --- | --- |\n| A | B\\|C |\nFin'
+  const table = parseGfmTableAt(doc, doc.indexOf('Col 1') + 2)
+  assert.ok(table)
+  assert.deepEqual(table.rows, [['Col 1', 'Col 2'], ['A', 'B|C']])
+  assert.equal(serializeGfmTable(table.rows), '| Col 1 | Col 2 |\n| --- | --- |\n| A | B\\|C |')
+
+  const bulletCont = applyMarkdownListEnter('  - Item 1', 10)
+  assert.deepEqual(bulletCont, { text: '  - Item 1\n  - ', caret: 15 })
+
+  const numCont = applyMarkdownListEnter('1. Un', 5)
+  assert.deepEqual(numCont, { text: '1. Un\n2. ', caret: 9 })
+
+  const exitEmpty = applyMarkdownListEnter('- Item\n- ', 9)
+  assert.deepEqual(exitEmpty, { text: '- Item\n', caret: 7 })
+})
+
+
 
 

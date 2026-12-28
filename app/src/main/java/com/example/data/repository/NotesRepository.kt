@@ -276,6 +276,14 @@ class NotesRepository(
         saveNote(note.copy(isDeleted = false))
     }
 
+    fun observeArchivedNotes(): Flow<List<Note>> {
+        return noteDao.observeArchivedNotes().map { list -> list.map { it.toDomain() } }
+    }
+
+    suspend fun setNoteArchived(id: String, archived: Boolean) {
+        noteDao.setNoteArchived(id, archived)
+    }
+
     fun observeTrashNotes(): Flow<List<Note>> {
         return noteDao.observeTrashNotes().map { list -> list.map { it.toDomain() } }
     }
@@ -451,7 +459,8 @@ fun NoteEntity.toDomain(): Note = Note(
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
     isReadOnly = isReadOnly,
-    attachments = NoteAttachmentCodec.decode(attachmentsJson)
+    attachments = NoteAttachmentCodec.decode(attachmentsJson),
+    isArchived = isArchived
 )
 
 fun Note.toEntity(): NoteEntity = NoteEntity(
@@ -462,6 +471,7 @@ fun Note.toEntity(): NoteEntity = NoteEntity(
     color = color,
     tagsCsv = tags.joinToString(","),
     isPinned = isPinned,
+    isArchived = isArchived,
     isVaulted = isVaulted,
     isDeleted = isDeleted,
     createdAt = createdAt,

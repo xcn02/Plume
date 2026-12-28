@@ -12,6 +12,7 @@ data class NoteEntity(
     val color: NoteColor = NoteColor.PAPER,
     val tagsCsv: String = "",
     val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
     val isVaulted: Boolean = false,
     val isDeleted: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),

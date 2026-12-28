@@ -30,10 +30,11 @@ data class RichSpan(
     val textColorHex: String? = null,
     val highlightHex: String? = null,
     val fontScale: Float? = null,
-    val linkUrl: String? = null
+    val linkUrl: String? = null,
+    val code: Boolean = false
 ) {
     fun hasAnyFormatting(): Boolean =
-        bold || italic || underline || strikethrough ||
+        bold || italic || underline || strikethrough || code ||
             textColorHex != null || highlightHex != null ||
             (fontScale != null && fontScale != 1.0f) ||
             !linkUrl.isNullOrBlank()
@@ -47,10 +48,11 @@ data class RichTextStyleState(
     val textColorHex: String? = null,
     val highlightHex: String? = null,
     val fontScale: Float? = null,
-    val linkUrl: String? = null
+    val linkUrl: String? = null,
+    val code: Boolean = false
 ) {
     fun hasAnyFormatting(): Boolean =
-        bold || italic || underline || strikethrough ||
+        bold || italic || underline || strikethrough || code ||
             textColorHex != null || highlightHex != null ||
             (fontScale != null && fontScale != 1.0f) ||
             !linkUrl.isNullOrBlank()
@@ -65,7 +67,8 @@ data class RichTextStyleState(
         textColorHex = textColorHex,
         highlightHex = highlightHex,
         fontScale = fontScale,
-        linkUrl = linkUrl
+        linkUrl = linkUrl,
+        code = code
     )
 }
 
@@ -215,7 +218,7 @@ object RichTextCodec {
                         }
                     }
                     codeBody != null -> {
-                        appendPlain(codeBody, currentStyle)
+                        appendPlain(codeBody, currentStyle.copy(code = true))
                     }
                     boldItalicBody != null -> {
                         parseInlineStyled(boldItalicBody, currentStyle.copy(bold = true, italic = true))
@@ -246,6 +249,11 @@ object RichTextCodec {
             val trimmed = line.substring(indentLen)
 
             if (trimmed.startsWith("```")) {
+                if (!firstEmittedLine) {
+                    allChars.add(StyledChar('\n', RichTextStyleState()))
+                }
+                firstEmittedLine = false
+                appendPlain(line)
                 inCodeBlock = !inCodeBlock
                 continue
             }
@@ -360,6 +368,7 @@ object RichTextCodec {
         if (plainText.isEmpty()) return ""
         val sb = StringBuilder()
         var index = 0
+        var inCodeBlock = false
         val lines = plainText.split('\n')
         for ((lineIdx, line) in lines.withIndex()) {
             val lineStart = index
@@ -368,7 +377,18 @@ object RichTextCodec {
             val indent = line.substring(0, indentLen)
             val trimmed = line.substring(indentLen)
 
-            if (InlineNoteMediaHelper.isImageMarkerLine(trimmed)) {
+            if (trimmed.startsWith("```")) {
+                inCodeBlock = !inCodeBlock
+                sb.append(line)
+                if (lineIdx < lines.lastIndex) sb.append('\n')
+                index = lineEnd + 1
+                continue
+            }
+
+            if (inCodeBlock || InlineNoteMediaHelper.isImageMarkerLine(trimmed) ||
+                (trimmed.contains('|') && trimmed.startsWith("|")) ||
+                trimmed.startsWith("> ")
+            ) {
                 sb.append(line)
                 if (lineIdx < lines.lastIndex) sb.append('\n')
                 index = lineEnd + 1
@@ -474,6 +494,7 @@ object RichTextCodec {
                         val isBold = !suppressLineBold && active.any { it.bold }
                         val isItalic = active.any { it.italic }
                         val isStrike = active.any { it.strikethrough }
+                        val isCode = active.any { it.code }
                         val linkHref = active.lastOrNull { !it.linkUrl.isNullOrBlank() }?.linkUrl
                         val isUnderline = linkHref == null && active.any { it.underline }
                         val inlineScale = if (headingPrefix.isEmpty()) {
@@ -482,6 +503,9 @@ object RichTextCodec {
                         val colorHex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
                         val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
 
+                        if (isCode) {
+                            core = "`$core`"
+                        }
                         if (isBold && isItalic) {
                             core = "***$core***"
                         } else if (isBold) {
@@ -584,7 +608,8 @@ object RichSpanEngine {
                         textColorHex = activeStyle.textColorHex ?: it.textColorHex,
                         highlightHex = activeStyle.highlightHex ?: it.highlightHex,
                         fontScale = activeStyle.fontScale ?: it.fontScale,
-                        linkUrl = activeStyle.linkUrl ?: it.linkUrl
+                        linkUrl = activeStyle.linkUrl ?: it.linkUrl,
+                        code = activeStyle.code || it.code
                     )
                 }
                 return updated.filter { it.end > it.start && it.hasAnyFormatting() }
@@ -606,7 +631,8 @@ object RichSpanEngine {
             strikethrough = active.any { it.strikethrough },
             textColorHex = active.lastOrNull { it.textColorHex != null }?.textColorHex,
             highlightHex = active.lastOrNull { it.highlightHex != null }?.highlightHex,
-            fontScale = active.lastOrNull { it.fontScale != null }?.fontScale
+            fontScale = active.lastOrNull { it.fontScale != null }?.fontScale,
+            code = active.any { it.code }
         )
     }
 
@@ -778,6 +804,7 @@ object LinkDetectorHelper {
         val trimmed = raw.trim().removePrefix("<").removeSuffix(">")
         if (trimmed.isEmpty()) return null
         return when {
+            InternalLinkHelper.isInternalLink(trimmed) -> trimmed
             trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("mailto:", ignoreCase = true) -> trimmed
@@ -996,7 +1023,9 @@ class SimpleRichTextVisualTransformation(
         val styled = buildAnnotatedString {
             append(raw)
 
-            // Line-level polish for simple lists, checkboxes, dividers, URLs
+            // Line-level polish for simple lists, checkboxes, quotes, code fences, dividers
+            val codeBg = if (isDark) Color(0xFF33302B) else Color(0xFFECE6DC)
+            var inFence = false
             var offset = 0
             raw.split('\n').forEach { line ->
                 val lineStart = offset
@@ -1005,74 +1034,115 @@ class SimpleRichTextVisualTransformation(
                 if (trimmedStart >= 0) {
                     val trimmed = line.substring(trimmedStart)
                     val markerStart = lineStart + trimmedStart
-                    when {
-                        trimmed.startsWith("☐ ") -> {
-                            addStyle(
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                markerStart,
-                                (markerStart + 1).coerceAtMost(lineEnd)
-                            )
-                        }
-                        trimmed.startsWith("☑ ") -> {
-                            addStyle(
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                markerStart,
-                                (markerStart + 1).coerceAtMost(lineEnd)
-                            )
-                            if (markerStart + 2 < lineEnd) {
+                    if (trimmed.startsWith("```")) {
+                        addStyle(
+                            SpanStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = mutedColor,
+                                background = codeBg,
+                                fontSize = (baseFontSize.value * 0.88f).sp
+                            ),
+                            lineStart,
+                            lineEnd
+                        )
+                        inFence = !inFence
+                    } else if (inFence) {
+                        addStyle(
+                            SpanStyle(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                background = codeBg,
+                                fontSize = (baseFontSize.value * 0.90f).sp
+                            ),
+                            lineStart,
+                            lineEnd
+                        )
+                    } else {
+                        when {
+                            trimmed.startsWith("☐ ") -> {
                                 addStyle(
-                                    SpanStyle(
-                                        color = mutedColor,
-                                        textDecoration = TextDecoration.LineThrough
-                                    ),
-                                    markerStart + 2,
-                                    lineEnd
-                                )
-                            }
-                        }
-                        trimmed.startsWith("- [ ] ") -> {
-                            addStyle(
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                markerStart,
-                                (markerStart + 5).coerceAtMost(lineEnd)
-                            )
-                        }
-                        trimmed.startsWith("- [x] ", ignoreCase = true) -> {
-                            addStyle(
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                markerStart,
-                                (markerStart + 5).coerceAtMost(lineEnd)
-                            )
-                            if (markerStart + 6 < lineEnd) {
-                                addStyle(
-                                    SpanStyle(
-                                        color = mutedColor,
-                                        textDecoration = TextDecoration.LineThrough
-                                    ),
-                                    markerStart + 6,
-                                    lineEnd
-                                )
-                            }
-                        }
-                        trimmed.startsWith("• ") -> {
-                            addStyle(
-                                SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
-                                markerStart,
-                                (markerStart + 1).coerceAtMost(lineEnd)
-                            )
-                        }
-                        Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
-                            val dotIdx = trimmed.indexOf('.')
-                            if (dotIdx > 0) {
-                                addStyle(
-                                    SpanStyle(color = accentColor, fontWeight = FontWeight.SemiBold),
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
                                     markerStart,
-                                    (markerStart + dotIdx + 1).coerceAtMost(lineEnd)
+                                    (markerStart + 1).coerceAtMost(lineEnd)
                                 )
                             }
-                        }
-                        trimmed == "──────────" -> {
-                            addStyle(SpanStyle(color = mutedColor), markerStart, lineEnd)
+                            trimmed.startsWith("☑ ") -> {
+                                addStyle(
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                    markerStart,
+                                    (markerStart + 1).coerceAtMost(lineEnd)
+                                )
+                                if (markerStart + 2 < lineEnd) {
+                                    addStyle(
+                                        SpanStyle(
+                                            color = mutedColor,
+                                            textDecoration = TextDecoration.LineThrough
+                                        ),
+                                        markerStart + 2,
+                                        lineEnd
+                                    )
+                                }
+                            }
+                            trimmed.startsWith("- [ ] ") -> {
+                                addStyle(
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                    markerStart,
+                                    (markerStart + 5).coerceAtMost(lineEnd)
+                                )
+                            }
+                            trimmed.startsWith("- [x] ", ignoreCase = true) -> {
+                                addStyle(
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                    markerStart,
+                                    (markerStart + 5).coerceAtMost(lineEnd)
+                                )
+                                if (markerStart + 6 < lineEnd) {
+                                    addStyle(
+                                        SpanStyle(
+                                            color = mutedColor,
+                                            textDecoration = TextDecoration.LineThrough
+                                        ),
+                                        markerStart + 6,
+                                        lineEnd
+                                    )
+                                }
+                            }
+                            trimmed.startsWith("• ") -> {
+                                addStyle(
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                    markerStart,
+                                    (markerStart + 1).coerceAtMost(lineEnd)
+                                )
+                            }
+                            trimmed.startsWith("> ") -> {
+                                addStyle(
+                                    SpanStyle(color = accentColor, fontWeight = FontWeight.Bold),
+                                    markerStart,
+                                    (markerStart + 1).coerceAtMost(lineEnd)
+                                )
+                                if (markerStart + 2 < lineEnd) {
+                                    addStyle(
+                                        SpanStyle(
+                                            color = mutedColor,
+                                            fontStyle = FontStyle.Italic
+                                        ),
+                                        markerStart + 2,
+                                        lineEnd
+                                    )
+                                }
+                            }
+                            Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
+                                val dotIdx = trimmed.indexOf('.')
+                                if (dotIdx > 0) {
+                                    addStyle(
+                                        SpanStyle(color = accentColor, fontWeight = FontWeight.SemiBold),
+                                        markerStart,
+                                        (markerStart + dotIdx + 1).coerceAtMost(lineEnd)
+                                    )
+                                }
+                            }
+                            trimmed == "──────────" -> {
+                                addStyle(SpanStyle(color = mutedColor), markerStart, lineEnd)
+                            }
                         }
                     }
                 }
@@ -1101,18 +1171,19 @@ class SimpleRichTextVisualTransformation(
                     val textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations)
                     val fg = RichTextCodec.parseHexColor(span.textColorHex, isDark)
                         ?: if (hasLink) linkColor else Color.Unspecified
-                    val bg = RichTextCodec.parseHighlightColor(span.highlightHex, isDark) ?: Color.Unspecified
+                    val bg = RichTextCodec.parseHighlightColor(span.highlightHex, isDark)
+                        ?: if (span.code) codeBg else Color.Unspecified
                     val scale = span.fontScale
-                    val size = if (scale != null && scale != 1.0f) {
-                        (baseFontSize.value * scale).sp
-                    } else {
-                        TextUnit.Unspecified
+                    val size = when {
+                        scale != null && scale != 1.0f -> (baseFontSize.value * scale).sp
+                        span.code -> (baseFontSize.value * 0.92f).sp
+                        else -> TextUnit.Unspecified
                     }
 
-                    val family = if (span.bold && scale != null && scale >= 1.15f) {
-                        FrauncesFontFamily
-                    } else {
-                        null
+                    val family = when {
+                        span.code -> JetBrainsMonoFontFamily
+                        span.bold && scale != null && scale >= 1.15f -> FrauncesFontFamily
+                        else -> null
                     }
 
                     addStyle(

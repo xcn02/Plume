@@ -22,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.ui.layout.ContentScale
 import com.example.data.media.ImageAttachmentManager
@@ -30,15 +32,22 @@ import com.example.data.model.NoteAttachment
 import javax.crypto.SecretKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -55,15 +64,16 @@ private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class CodeBlock(val language: String, val code: String) : MdBlock
     data class BlockQuote(val text: String) : MdBlock
-    data class CheckItem(val lineIndex: Int, val checked: Boolean, val text: String) : MdBlock
-    data class BulletItem(val text: String) : MdBlock
-    data class NumberedItem(val number: String, val text: String) : MdBlock
+    data class CheckItem(val lineIndex: Int, val checked: Boolean, val text: String, val indentLevel: Int = 0) : MdBlock
+    data class BulletItem(val text: String, val indentLevel: Int = 0) : MdBlock
+    data class NumberedItem(val number: String, val text: String, val indentLevel: Int = 0) : MdBlock
     data class TableBlock(val rows: List<List<String>>) : MdBlock
     data class ImageRef(val alt: String, val path: String) : MdBlock
     data object Divider : MdBlock
     data class Paragraph(val text: String) : MdBlock
 }
 
+@Suppress("DEPRECATION")
 @Composable
 fun MarkdownRenderer(
     markdown: String,
@@ -76,14 +86,27 @@ fun MarkdownRenderer(
     attachments: List<NoteAttachment> = emptyList(),
     imageAttachmentManager: ImageAttachmentManager? = null,
     vaultKey: SecretKey? = null,
-    onClickAttachment: ((Int) -> Unit)? = null
+    onClickAttachment: ((Int) -> Unit)? = null,
+    knownNoteIds: Set<String>? = null,
+    onOpenInternalLink: ((ParsedInternalLink) -> Unit)? = null
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
     val primaryColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val highlightBg = MaterialTheme.colorScheme.tertiaryContainer
     val bodyColor = MaterialTheme.colorScheme.onSurface
+
+    val handleUrl: (String) -> Unit = { url ->
+        val internal = InternalLinkHelper.parseLink(url)
+        if (internal != null && onOpenInternalLink != null) {
+            onOpenInternalLink(internal)
+        } else {
+            runCatching { uriHandler.openUri(url) }
+        }
+    }
 
     // If the note has Simple-mode RichSpans, render line-by-line preserving exact character offsets for spans
     if (richSpans.isNotEmpty()) {
@@ -222,36 +245,78 @@ fun MarkdownRenderer(
                         raw = block.text,
                         style = style.copy(color = bodyColor),
                         linkColor = primaryColor,
+                        brokenLinkColor = errorColor,
                         codeBg = codeBg,
                         highlightBg = highlightBg,
                         isDark = isDark,
                         baseFontSizeSp = style.fontSize.value.takeIf { it > 0f } ?: baseFontSizeSp,
                         searchQuery = searchQuery,
-                        onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                        knownNoteIds = knownNoteIds,
+                        onOpenUrl = handleUrl
                     )
                 }
 
                 is MdBlock.CodeBlock -> {
-                    Box(
+                    var copied by remember(block.code) { mutableStateOf(false) }
+                    LaunchedEffect(copied) {
+                        if (copied) {
+                            delay(1500)
+                            copied = false
+                        }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                 RoundedCornerShape(12.dp)
                             )
-                            .horizontalScroll(rememberScrollState())
-                            .padding(12.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                     ) {
-                        Text(
-                            text = highlightSearchInPlainText(block.code, searchQuery, isDark),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                                .padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = block.language.ifBlank { "code" },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(block.code))
+                                    copied = true
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                    contentDescription = if (copied) "Code copié" else "Copier le code",
+                                    tint = if (copied) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = highlightSearchInPlainText(block.code, searchQuery, isDark),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
 
@@ -273,13 +338,23 @@ fun MarkdownRenderer(
                                     )
                             ) {
                                 cells.forEach { cell ->
-                                    Text(
-                                        text = cell.trim(),
+                                    InlineMarkdownText(
+                                        raw = cell.trim().replace("\\|", "|"),
                                         style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal
+                                            fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
+                                            color = bodyColor
                                         ),
+                                        linkColor = primaryColor,
+                                        brokenLinkColor = errorColor,
+                                        codeBg = codeBg,
+                                        highlightBg = highlightBg,
+                                        isDark = isDark,
+                                        baseFontSizeSp = (baseFontSizeSp - 2f).coerceAtLeast(12f),
+                                        searchQuery = searchQuery,
+                                        knownNoteIds = knownNoteIds,
+                                        onOpenUrl = handleUrl,
                                         modifier = Modifier
-                                            .width(130.dp)
+                                            .width(136.dp)
                                             .padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
                                 }
@@ -313,12 +388,14 @@ fun MarkdownRenderer(
                                 fontStyle = FontStyle.Italic
                             ),
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } },
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
@@ -328,6 +405,7 @@ fun MarkdownRenderer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(start = (block.indentLevel * 18).dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onToggleCheckbox(block.lineIndex) }
                             .padding(vertical = 4.dp, horizontal = 2.dp),
@@ -348,23 +426,25 @@ fun MarkdownRenderer(
                                 textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None
                             ),
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl
                         )
                     }
                 }
 
                 is MdBlock.BulletItem -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = (6 + block.indentLevel * 18).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
-                            text = "•",
+                            text = if (block.indentLevel > 0) "◦" else "•",
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = baseFontSizeSp.sp,
                                 color = primaryColor,
@@ -379,19 +459,21 @@ fun MarkdownRenderer(
                                 color = bodyColor
                             ),
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl
                         )
                     }
                 }
 
                 is MdBlock.NumberedItem -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = (6 + block.indentLevel * 18).dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Text(
@@ -410,12 +492,14 @@ fun MarkdownRenderer(
                                 color = bodyColor
                             ),
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl
                         )
                     }
                 }
@@ -477,12 +561,14 @@ fun MarkdownRenderer(
                                 color = bodyColor
                             ),
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
                             codeBg = codeBg,
                             highlightBg = highlightBg,
                             isDark = isDark,
                             baseFontSizeSp = baseFontSizeSp,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl
                         )
                     }
                 }
@@ -612,16 +698,18 @@ private fun InlineMarkdownText(
     raw: String,
     style: TextStyle,
     linkColor: Color,
+    brokenLinkColor: Color,
     codeBg: Color,
     highlightBg: Color,
     isDark: Boolean,
     baseFontSizeSp: Float,
     searchQuery: String = "",
+    knownNoteIds: Set<String>? = null,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery) {
-        buildInlineMarkdown(raw, linkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery)
+    val annotated = remember(raw, linkColor, brokenLinkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery, knownNoteIds) {
+        buildInlineMarkdown(raw, linkColor, brokenLinkColor, codeBg, highlightBg, isDark, baseFontSizeSp, searchQuery, knownNoteIds)
     }
     ClickableText(
         text = annotated,
@@ -672,20 +760,23 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             continue
         }
 
+        val leadingSpaces = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4 else 1 }
+        val indentLevel = (leadingSpaces / 2).coerceIn(0, 4)
+
         when {
             trimmed == "---" || trimmed == "***" || trimmed == "──────────" -> blocks.add(MdBlock.Divider)
             trimmed.startsWith("### ") -> blocks.add(MdBlock.Heading(3, trimmed.removePrefix("### ")))
             trimmed.startsWith("## ") -> blocks.add(MdBlock.Heading(2, trimmed.removePrefix("## ")))
             trimmed.startsWith("# ") -> blocks.add(MdBlock.Heading(1, trimmed.removePrefix("# ")))
             trimmed.startsWith("> ") -> blocks.add(MdBlock.BlockQuote(trimmed.removePrefix("> ")))
-            trimmed.startsWith("- [ ] ") -> blocks.add(MdBlock.CheckItem(i, false, trimmed.removePrefix("- [ ] ")))
+            trimmed.startsWith("- [ ] ") -> blocks.add(MdBlock.CheckItem(i, false, trimmed.removePrefix("- [ ] "), indentLevel))
             trimmed.startsWith("- [x] ", ignoreCase = true) ->
-                blocks.add(MdBlock.CheckItem(i, true, trimmed.substring(6)))
-            trimmed.startsWith("☐ ") -> blocks.add(MdBlock.CheckItem(i, false, trimmed.removePrefix("☐ ")))
-            trimmed.startsWith("☑ ") -> blocks.add(MdBlock.CheckItem(i, true, trimmed.removePrefix("☑ ")))
-            trimmed.startsWith("- ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("- ")))
-            trimmed.startsWith("* ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("* ")))
-            trimmed.startsWith("• ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("• ")))
+                blocks.add(MdBlock.CheckItem(i, true, trimmed.substring(6), indentLevel))
+            trimmed.startsWith("☐ ") -> blocks.add(MdBlock.CheckItem(i, false, trimmed.removePrefix("☐ "), indentLevel))
+            trimmed.startsWith("☑ ") -> blocks.add(MdBlock.CheckItem(i, true, trimmed.removePrefix("☑ "), indentLevel))
+            trimmed.startsWith("- ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("- "), indentLevel))
+            trimmed.startsWith("* ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("* "), indentLevel))
+            trimmed.startsWith("• ") -> blocks.add(MdBlock.BulletItem(trimmed.removePrefix("• "), indentLevel))
             Regex("""^!\[([^\]]*)\]\(([^)]+)\)$""").matches(trimmed) -> {
                 val m = Regex("""^!\[([^\]]*)\]\(([^)]+)\)$""").matchEntire(trimmed)!!
                 blocks.add(MdBlock.ImageRef(m.groupValues[1], m.groupValues[2]))
@@ -693,7 +784,7 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             Regex("^\\d+\\.\\s+.*").matches(trimmed) -> {
                 val num = trimmed.substringBefore(".")
                 val body = trimmed.substringAfter(". ").trimStart()
-                blocks.add(MdBlock.NumberedItem(num, body))
+                blocks.add(MdBlock.NumberedItem(num, body, indentLevel))
             }
             else -> blocks.add(MdBlock.Paragraph(line))
         }
@@ -705,11 +796,13 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
 private fun buildInlineMarkdown(
     text: String,
     linkColor: Color,
+    brokenLinkColor: Color,
     codeBg: Color,
     highlightBg: Color,
     isDark: Boolean,
     baseFontSizeSp: Float,
-    searchQuery: String = ""
+    searchQuery: String = "",
+    knownNoteIds: Set<String>? = null
 ): AnnotatedString {
     val tokenRegex = Regex(
         """(<span style="color:(#[0-9A-Fa-f]{6});?">([^<]+)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([^<]+)</mark>|<u>([^<]+)</u>|<small>([^<]+)</small>|<big>([^<]+)</big>|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*]+)\*)"""
@@ -785,8 +878,15 @@ private fun buildInlineMarkdown(
                 }
                 linkText != null && linkUrl != null -> {
                     val normalized = LinkDetectorHelper.normalizeUrl(linkUrl) ?: linkUrl.trim()
+                    val internal = InternalLinkHelper.parseLink(normalized)
+                    val isBroken = internal != null && knownNoteIds != null && !knownNoteIds.contains(internal.noteId)
                     val start = length
-                    pushStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+                    pushStyle(
+                        SpanStyle(
+                            color = if (isBroken) brokenLinkColor else linkColor,
+                            textDecoration = if (isBroken) TextDecoration.LineThrough else TextDecoration.Underline
+                        )
+                    )
                     append(linkText)
                     pop()
                     addStringAnnotation("URL", normalized, start, length)

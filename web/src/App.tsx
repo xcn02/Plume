@@ -1,19 +1,19 @@
 import { useLinkedNoteGrids } from './LinkedNoteGrids'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  ArrowLeft, ArrowUpDown, Check, CheckCircle2, Code, FileText, FolderOpen,
-  Grid2X2, List, ListChecks, ListFilter, Lock, NotebookPen, PanelLeft, Pin,
-  Plus, RefreshCw, Search, Settings, X,
+  Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Check, CheckCircle2, Code, EllipsisVertical,
+  FileText, FolderOpen, Grid2X2, List, ListChecks, ListFilter, Lock, NotebookPen, PanelLeft, Pin,
+  Plus, RefreshCw, Search, Settings, Trash2, X,
 } from 'lucide-react'
 import { EditorView } from './EditorView'
-import { SettingsView, TrashView } from './SettingsView'
+import { ArchivesView, SettingsView, TrashView } from './SettingsView'
 import { TemplatesModal } from './TemplatesModal'
 import { VaultModal } from './VaultModal'
 import { importBackup } from './backup'
-import { assetFolder, stripImageLines } from './images'
+import { assetFolder } from './images'
 import { language, local, tr, type Language } from './locale'
 import {
-  clearDirectory, colors, getDirectory, loadNotes, newNote, readFiles, rememberDirectory,
+  cleanMarkdownExcerpt, clearDirectory, colors, getDirectory, loadNotes, newNote, readFiles, rememberDirectory,
   removeNotes, saveNote, saveNotes, type Note, type NoteColor, type NoteType,
 } from './notes'
 import {
@@ -29,7 +29,7 @@ import { previewStorageConflict, syncStorage, type ConflictChoice, type Conflict
 import type { NoteTemplate } from './templates'
 import { changeVaultPassword, decryptWithPassword, encryptWithPassword, isVaultConfigured } from './vault'
 
-type Page = 'notes' | 'settings' | 'trash'
+type Page = 'notes' | 'settings' | 'trash' | 'archives'
 type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }
 
 const layoutLabels: Record<Layout, string> = { grid: 'Grille', list: 'Liste', compact: 'Condensée', tabs: 'Onglets verticaux' }
@@ -58,6 +58,8 @@ export function App() {
   const [filter, setFilter] = useState<'all' | NoteType>('all')
   const [colorFilter, setColorFilter] = useState<NoteColor | ''>('')
   const [tag, setTag] = useState('')
+  const [includeArchives, setIncludeArchives] = useState(false)
+  const [lastDeletedId, setLastDeletedId] = useState<string | null>(null)
 
   const [layout, setLayout] = useState(() => preference<Layout>('plume-layout', ['grid', 'list', 'compact', 'tabs'], 'grid'))
   const [theme, setTheme] = useState(() => preference<Theme>('plume-theme', ['paper', 'dark', 'system'], 'paper'))
@@ -218,9 +220,9 @@ export function App() {
 
   useEffect(() => {
     if (!message) return
-    const timeout = window.setTimeout(() => setMessage(''), 4500)
+    const timeout = window.setTimeout(() => { setMessage(''); setLastDeletedId(null) }, lastDeletedId ? 6500 : 4500)
     return () => window.clearTimeout(timeout)
-  }, [message])
+  }, [message, lastDeletedId])
 
   useEffect(() => {
     const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(null) }
@@ -506,14 +508,16 @@ export function App() {
 
   const active = notes.find(note => note.id === opened && !note.deleted)
   const workspace = notes.filter(note => (note.connection?.storage ?? '') === storageKey)
-  const live = workspace.filter(note => !note.deleted && !note.vaulted)
+  const live = workspace.filter(note => !note.deleted && !note.vaulted && !note.archived)
+  const archivedNotes = workspace.filter(note => !note.deleted && !note.vaulted && note.archived).sort((a, b) => b.updatedAt - a.updatedAt)
   const vaultedNotes = notes.filter(note => !note.deleted && note.vaulted)
   const issues = live.filter(note => note.connection?.issue)
   const trashed = workspace.filter(note => note.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
   const localUnlinkedCount = notes.filter(n => !n.deleted && !n.vaulted && !n.connection).length
   const tags = [...new Set(live.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b))
   const words = query.trim().toLowerCase()
-  const shown = live
+  const searchablePool = words && includeArchives ? [...live, ...archivedNotes] : live
+  const shown = searchablePool
     .filter(note =>
       (filter === 'all' || filter === note.type) &&
       (!colorFilter || note.color === colorFilter) &&
@@ -690,20 +694,40 @@ export function App() {
             setMessage(tr('Enregistré'))
           }}
           onTrash={() => {
-            patch(active.id, { deleted: true })
+            const deletedId = active.id
+            patch(deletedId, { deleted: true })
             setOpened(null)
             setOpenedChecklist(false)
             flushFolderSyncNow()
+            setLastDeletedId(deletedId)
             setMessage(active.connection && provider
               ? tr('Note placée dans la corbeille et retirée du dossier synchronisé.')
               : tr('Note placée dans la corbeille.'))
+          }}
+          onToggleArchive={!active.vaulted ? () => {
+            const nextArchived = !active.archived
+            patch(active.id, { archived: nextArchived, ...(nextArchived ? { pinned: false } : {}) })
+            setOpened(null)
+            setOpenedChecklist(false)
+            flushFolderSyncNow()
+            setMessage(nextArchived ? tr('Note archivée.') : tr('Note désarchivée.'))
+          } : undefined}
+          linkableNotes={workspace.filter(n => !n.deleted && !n.vaulted)}
+          onOpenNoteById={targetId => {
+            const target = notesRef.current.find(n => n.id === targetId && !n.deleted)
+            if (target) {
+              setOpenedChecklist(false)
+              setOpened(target.id)
+              return true
+            }
+            return false
           }}
         />
       </div>
     ) : (
       <main className="shell">
         <header className="topbar">
-          {page !== 'notes' && <IconButton label={tr('Retour')} onClick={() => setPage(page === 'trash' ? 'settings' : 'notes')}><ArrowLeft /></IconButton>}
+          {page !== 'notes' && <IconButton label={tr('Retour')} onClick={() => setPage(page === 'trash' || page === 'archives' ? 'settings' : 'notes')}><ArrowLeft /></IconButton>}
           <h1
             className="brand-title"
             title={page === 'notes' ? tr('Coffre-fort privé') : undefined}
@@ -714,7 +738,7 @@ export function App() {
                 Plume
                 {provider && <CheckCircle2 size={16} className="sync-connected-dot" aria-label={provider.label} />}
               </span>
-            ) : page === 'settings' ? tr('Paramètres') : tr('Corbeille')}
+            ) : page === 'settings' ? tr('Paramètres') : page === 'archives' ? tr('Archives') : tr('Corbeille')}
           </h1>
           {page === 'notes' && (
             <div className="toolbar">
@@ -845,6 +869,19 @@ export function App() {
                 </div>
               )}
 
+              {words && archivedNotes.length > 0 && (
+                <div className="chips">
+                  <button
+                    type="button"
+                    className={`chip ${includeArchives ? 'selected' : ''}`}
+                    aria-pressed={includeArchives}
+                    onClick={() => setIncludeArchives(!includeArchives)}
+                  >
+                    <Archive size={14} />{tr('Inclure les archives')} ({archivedNotes.length})
+                  </button>
+                </div>
+              )}
+
               {linkedNotes.grids}
 
               {shown.length > 0 ? (
@@ -863,6 +900,20 @@ export function App() {
                             colorLabels={colorLabels}
                             onOpen={() => { if (!syncing) { setOpenedChecklist(false); setOpened(note.id) } }}
                             onPin={() => { if (!syncing) patch(note.id, { pinned: !note.pinned }) }}
+                            onArchive={() => {
+                              if (syncing) return
+                              const nextArchived = !note.archived
+                              patch(note.id, { archived: nextArchived, ...(nextArchived ? { pinned: false } : {}) })
+                              flushFolderSyncNow()
+                              setMessage(nextArchived ? tr('Note archivée.') : tr('Note désarchivée.'))
+                            }}
+                            onTrash={() => {
+                              if (syncing) return
+                              patch(note.id, { deleted: true })
+                              flushFolderSyncNow()
+                              setLastDeletedId(note.id)
+                              setMessage(tr('Note placée dans la corbeille.'))
+                            }}
                           />
                         ))}
                       </section>
@@ -882,6 +933,20 @@ export function App() {
                             colorLabels={colorLabels}
                             onOpen={() => { if (!syncing) { setOpenedChecklist(false); setOpened(note.id) } }}
                             onPin={() => { if (!syncing) patch(note.id, { pinned: !note.pinned }) }}
+                            onArchive={() => {
+                              if (syncing) return
+                              const nextArchived = !note.archived
+                              patch(note.id, { archived: nextArchived, ...(nextArchived ? { pinned: false } : {}) })
+                              flushFolderSyncNow()
+                              setMessage(nextArchived ? tr('Note archivée.') : tr('Note désarchivée.'))
+                            }}
+                            onTrash={() => {
+                              if (syncing) return
+                              patch(note.id, { deleted: true })
+                              flushFolderSyncNow()
+                              setLastDeletedId(note.id)
+                              setMessage(tr('Note placée dans la corbeille.'))
+                            }}
                           />
                         ))}
                       </section>
@@ -949,6 +1014,7 @@ export function App() {
             notes={notes}
             issues={issues}
             trashedCount={trashed.length}
+            archivedCount={archivedNotes.length}
             autoSync={autoSync}
             syncOnLaunch={syncOnLaunch}
             conflictStrategy={conflictStrategy}
@@ -1009,7 +1075,26 @@ export function App() {
             onSetVaultSearchCode={setVaultSearchCode}
             onClearLogs={() => { setSyncLogs([]); saveSyncLogs([]) }}
             onOpenTrash={() => setPage('trash')}
+            onOpenArchives={() => setPage('archives')}
             onMessage={setMessage}
+          />
+        )}
+
+        {page === 'archives' && (
+          <ArchivesView
+            archived={archivedNotes}
+            onOpen={note => { setOpenedChecklist(false); setOpened(note.id) }}
+            onUnarchive={note => {
+              patch(note.id, { archived: false })
+              flushFolderSyncNow()
+              setMessage(tr('Note désarchivée.'))
+            }}
+            onTrash={note => {
+              patch(note.id, { deleted: true })
+              flushFolderSyncNow()
+              setLastDeletedId(note.id)
+              setMessage(tr('Note placée dans la corbeille.'))
+            }}
           />
         )}
 
@@ -1034,7 +1119,27 @@ export function App() {
             <div><h3>{tr('Fichier distant')}</h3><pre>{comparison.text}</pre></div>
           </div>
           <div className="setting-actions">
-            <button className="soft-button" disabled={syncing} onClick={() => syncNow({ ...comparison.version, choice: 'local' })}>{tr('Garder la version Web')}</button>
+            <button
+              className="soft-button"
+              disabled={syncing}
+              onClick={() => {
+                const copyBase = newNote(comparison.note.type)
+                apply({
+                  ...comparison.note,
+                  id: copyBase.id,
+                  title: `${comparison.note.title || tr('Sans titre')} ${local('(conflit Web)', '(Web conflict)', '(conflicto Web)')}`,
+                  createdAt: copyBase.createdAt,
+                  updatedAt: copyBase.updatedAt,
+                  source: undefined,
+                  importedHash: undefined,
+                  connection: comparison.note.connection && { storage: comparison.note.connection.storage },
+                })
+                syncNow({ ...comparison.version, choice: 'remote' })
+              }}
+            >
+              {tr('Garder les deux versions')}
+            </button>
+            <button className="soft-button secondary" disabled={syncing} onClick={() => syncNow({ ...comparison.version, choice: 'local' })}>{tr('Garder la version Web')}</button>
             <button className="soft-button secondary" disabled={syncing} onClick={() => syncNow({ ...comparison.version, choice: 'remote' })}>{tr('Garder le fichier distant')}</button>
             <button className="chip" disabled={syncing} onClick={() => setComparison(null)}>{tr('Fermer')}</button>
           </div>
@@ -1043,7 +1148,25 @@ export function App() {
     )}
 
     {storageError && <p className="snackbar error" role="alert">{storageError}</p>}
-    {message && !storageError && <p className="snackbar" role="status">{message}</p>}
+    {message && !storageError && (
+      <div className="snackbar" role="status">
+        <span>{message}</span>
+        {lastDeletedId && (
+          <button
+            type="button"
+            className="snackbar-action"
+            onClick={() => {
+              patch(lastDeletedId, { deleted: false })
+              flushFolderSyncNow()
+              setLastDeletedId(null)
+              setMessage(tr('Note restaurée.'))
+            }}
+          >
+            {tr('Annuler')}
+          </button>
+        )}
+      </div>
+    )}
   </>
 }
 
@@ -1055,6 +1178,8 @@ function NoteCard({
   colorLabels,
   onOpen,
   onPin,
+  onArchive,
+  onTrash,
 }: {
   note: Note
   compact: boolean
@@ -1063,23 +1188,54 @@ function NoteCard({
   colorLabels: Partial<Record<NoteColor, string>>
   onOpen: () => void
   onPin: () => void
+  onArchive?: () => void
+  onTrash?: () => void
 }) {
+  const [menuOpen, setMenuOpen] = useState(false)
   const words = showWordCount ? noteStats(note).words : 0
   const customColorName = colorLabels[note.color]?.trim()
   return (
-    <article className="note-card" style={{ ...noteStyle(note), '--preview-lines': previewLines } as CSSProperties}>
+    <article className={`note-card ${note.archived ? 'is-archived' : ''}`} style={{ ...noteStyle(note), '--preview-lines': previewLines } as CSSProperties}>
       <div className="card-top">
         <div className="card-badges">
           <span className="format-badge">{note.type === 'MARKDOWN' ? 'MD' : 'TXT'}</span>
+          {note.archived && <span className="color-label-pill">{tr('Archivée')}</span>}
           {customColorName && <span className="color-label-pill">{customColorName}</span>}
         </div>
-        <IconButton label={note.pinned ? tr('Désépingler la note') : tr('Épingler la note')} active={note.pinned} onClick={onPin}>
-          <Pin size={17} fill={note.pinned ? 'currentColor' : 'none'} />
-        </IconButton>
+        <div className="card-actions">
+          {!note.archived && (
+            <IconButton label={note.pinned ? tr('Désépingler la note') : tr('Épingler la note')} active={note.pinned} onClick={onPin}>
+              <Pin size={17} fill={note.pinned ? 'currentColor' : 'none'} />
+            </IconButton>
+          )}
+          {(onArchive || onTrash) && (
+            <div className="menu-anchor">
+              <IconButton label={tr('Options de la note')} active={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+                <EllipsisVertical size={17} />
+              </IconButton>
+              {menuOpen && (
+                <div className="dropdown">
+                  {onArchive && (
+                    <button type="button" onClick={() => { setMenuOpen(false); onArchive() }}>
+                      {note.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+                      {note.archived ? tr('Désarchiver') : tr('Archiver')}
+                    </button>
+                  )}
+                  {onTrash && (
+                    <button type="button" className="danger" onClick={() => { setMenuOpen(false); onTrash() }}>
+                      <Trash2 size={15} />
+                      {tr('Supprimer')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       <button className="note-open" onClick={onOpen} aria-label={`${local('Ouvrir', 'Open', 'Abrir')} ${note.title || tr('Sans titre')}`}>
         <h2>{note.title || tr('Sans titre')}</h2>
-        {!compact && note.content && <p className="excerpt">{stripImageLines(note.content).trim()}</p>}
+        {!compact && note.content && <p className="excerpt">{cleanMarkdownExcerpt(note.content)}</p>}
         {!compact && note.tags.length > 0 && (
           <div className="card-tags">{note.tags.slice(0, 3).map(value => <span key={value}>#{value}</span>)}</div>
         )}

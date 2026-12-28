@@ -78,7 +78,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Note
 import com.example.data.model.NoteType
 import com.example.ui.theme.LocalPlumeStrings
 import java.text.SimpleDateFormat
@@ -106,6 +109,7 @@ fun MarkdownToolbar(
     onToggleSimpleItalic: () -> Unit = {},
     onToggleSimpleUnderline: () -> Unit = {},
     onToggleSimpleStrike: () -> Unit = {},
+    onToggleSimpleCode: () -> Unit = {},
     onSetSimpleTextColor: (String?) -> Unit = {},
     onSetSimpleHighlight: (String?) -> Unit = {},
     onSetSimpleFontScale: (Float?) -> Unit = {},
@@ -114,6 +118,8 @@ fun MarkdownToolbar(
     onAddImage: (() -> Unit)? = null,
     onOpenLinkEditor: (() -> Unit)? = null,
     hasActiveLink: Boolean = false,
+    onOpenTableEditor: (() -> Unit)? = null,
+    isInTable: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -466,6 +472,37 @@ fun MarkdownToolbar(
                     ToolbarIconButton(Icons.AutoMirrored.Filled.FormatIndentDecrease, "Désindenter", "simple_btn_outdent") {
                         onValueChange(removeLineIndent(value))
                     }
+                    ToolbarIconButton(Icons.Default.FormatQuote, "Citation", "simple_btn_quote") {
+                        onValueChange(insertLinePrefix(value, "> "))
+                    }
+                    ToolbarIconButton(
+                        icon = Icons.Default.Code,
+                        description = "Code en ligne",
+                        tag = "simple_btn_code",
+                        selected = activeSimpleStyle.code,
+                        onClick = onToggleSimpleCode
+                    )
+                    ToolbarIconButton(Icons.Default.DataObject, "Bloc de code", "simple_btn_codeblock") {
+                        onValueChange(insertSnippet(value, "\n```\n\n```\n", cursorOffsetFromEnd = 5))
+                    }
+                    ToolbarIconButton(
+                        icon = Icons.Default.TableChart,
+                        description = if (isInTable) "Modifier le tableau" else "Tableau",
+                        tag = "simple_btn_table",
+                        selected = isInTable,
+                        onClick = {
+                            if (onOpenTableEditor != null) {
+                                onOpenTableEditor()
+                            } else {
+                                onValueChange(
+                                    insertSnippet(
+                                        value,
+                                        "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n"
+                                    )
+                                )
+                            }
+                        }
+                    )
                     ToolbarIconButton(Icons.Default.HorizontalRule, "Séparateur", "simple_btn_divider") {
                         onValueChange(insertSnippet(value, "\n──────────\n"))
                     }
@@ -556,14 +593,24 @@ fun MarkdownToolbar(
                     ToolbarIconButton(Icons.Default.DataObject, "Bloc de code", "md_btn_codeblock") {
                         onValueChange(insertSnippet(value, "\n```\n\n```\n", cursorOffsetFromEnd = 5))
                     }
-                    ToolbarIconButton(Icons.Default.TableChart, "Tableau", "md_btn_table") {
-                        onValueChange(
-                            insertSnippet(
-                                value,
-                                "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n"
-                            )
-                        )
-                    }
+                    ToolbarIconButton(
+                        icon = Icons.Default.TableChart,
+                        description = if (isInTable) "Modifier le tableau" else "Tableau",
+                        tag = "md_btn_table",
+                        selected = isInTable,
+                        onClick = {
+                            if (onOpenTableEditor != null) {
+                                onOpenTableEditor()
+                            } else {
+                                onValueChange(
+                                    insertSnippet(
+                                        value,
+                                        "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n"
+                                    )
+                                )
+                            }
+                        }
+                    )
                     ToolbarIconButton(Icons.Default.HorizontalRule, "Séparateur", "md_btn_divider") {
                         onValueChange(insertSnippet(value, "\n---\n"))
                     }
@@ -860,11 +907,16 @@ fun InsertEditLinkDialog(
     isEditingExisting: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (label: String, url: String) -> Unit,
-    onRemove: (() -> Unit)? = null
+    onRemove: (() -> Unit)? = null,
+    linkableNotes: List<Note> = emptyList(),
+    currentNoteId: String? = null,
+    isFrench: Boolean = true
 ) {
     val strings = LocalPlumeStrings.current
     var label by remember(initialLabel) { mutableStateOf(initialLabel) }
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var pickInternalTab by remember { mutableStateOf(false) }
+    var pickerQuery by remember { mutableStateOf("") }
     val validUrl = remember(url) { LinkDetectorHelper.normalizeUserLinkInput(url) }
 
     AlertDialog(
@@ -874,24 +926,112 @@ fun InsertEditLinkDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text(strings.linkLabelHint) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("link_dialog_label_input")
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text(strings.linkUrlHint) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("link_dialog_url_input")
-                )
+                if (linkableNotes.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !pickInternalTab,
+                            onClick = { pickInternalTab = false },
+                            label = { Text("Web / URL") },
+                            modifier = Modifier.testTag("link_tab_web")
+                        )
+                        FilterChip(
+                            selected = pickInternalTab,
+                            onClick = { pickInternalTab = true },
+                            label = { Text(if (isFrench) "Note / Section" else "Note / Section") },
+                            modifier = Modifier.testTag("link_tab_note")
+                        )
+                    }
+                }
+                if (!pickInternalTab) {
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text(strings.linkLabelHint) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("link_dialog_label_input")
+                    )
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text(strings.linkUrlHint) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("link_dialog_url_input")
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = pickerQuery,
+                        onValueChange = { pickerQuery = it },
+                        label = { Text(strings.searchHint) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("link_dialog_note_search")
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val q = pickerQuery.trim()
+                        val filtered = linkableNotes.filter { n ->
+                            q.isEmpty() || n.title.contains(q, ignoreCase = true) || n.content.contains(q, ignoreCase = true)
+                        }.take(25)
+                        filtered.forEach { candidate ->
+                            val titleLabel = candidate.title.ifBlank { if (isFrench) "Sans titre" else "Untitled" }
+                            val headings = remember(candidate.content) { InternalLinkHelper.extractHeadings(candidate.content) }
+                            Surface(
+                                onClick = {
+                                    label = titleLabel
+                                    url = InternalLinkHelper.buildLink(candidate.id)
+                                    pickInternalTab = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (candidate.id == currentNoteId) {
+                                        "$titleLabel (${if (isFrench) "cette note" else "this note"})"
+                                    } else titleLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                            headings.forEach { heading ->
+                                Surface(
+                                    onClick = {
+                                        label = "$titleLabel § ${heading.text}"
+                                        url = InternalLinkHelper.buildLink(candidate.id, heading.slug)
+                                        pickInternalTab = false
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp)
+                                ) {
+                                    Text(
+                                        text = "${"#".repeat(heading.level.coerceAtMost(3))} ${heading.text}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         dismissButton = {
@@ -915,7 +1055,7 @@ fun InsertEditLinkDialog(
         confirmButton = {
             Button(
                 onClick = { if (validUrl != null) onConfirm(label, validUrl) },
-                enabled = validUrl != null,
+                enabled = !pickInternalTab && validUrl != null,
                 modifier = Modifier.testTag("link_dialog_confirm_btn")
             ) {
                 Text(strings.applyAction)

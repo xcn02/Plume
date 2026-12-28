@@ -17,19 +17,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,13 +63,17 @@ fun NoteCard(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
-    vaultKey: javax.crypto.SecretKey? = null
+    vaultKey: javax.crypto.SecretKey? = null,
+    onToggleArchive: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    isFrench: Boolean = true
 ) {
     val strings = LocalPlumeStrings.current
     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardColor = note.color.containerColor(isDarkSurface)
     val accentColor = note.color.accent
     val checklistStats = ChecklistHelper.countChecklistStats(note.content)
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Card(
         onClick = onClick,
@@ -157,20 +171,101 @@ fun NoteCard(
                     }
                 }
 
+                if (note.isArchived) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = if (isFrench) "Archivée" else "Archived",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.weight(1f))
 
-                IconButton(
-                    onClick = onTogglePin,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("pin_note_${note.id}")
-                ) {
-                    Icon(
-                        imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = if (note.isPinned) strings.unpinAction else strings.pinAction,
-                        tint = if (note.isPinned) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (!note.isArchived) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pin_note_${note.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (note.isPinned) strings.unpinAction else strings.pinAction,
+                            tint = if (note.isPinned) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (onToggleArchive != null || onDelete != null) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("note_card_menu_${note.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = if (isFrench) "Options de la note" else "Note options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            if (onToggleArchive != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            when {
+                                                note.isArchived && isFrench -> "Désarchiver"
+                                                note.isArchived -> "Unarchive"
+                                                isFrench -> "Archiver"
+                                                else -> "Archive"
+                                            }
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (note.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onToggleArchive()
+                                    }
+                                )
+                            }
+                            if (onDelete != null) {
+                                DropdownMenuItem(
+                                    text = { Text(strings.deleteNote) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDelete()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -213,7 +308,7 @@ fun NoteCard(
                     }
                 }
             } else {
-                val previewText = InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+                val previewText = MarkdownExcerptHelper.clean(note.content)
                 if (previewText.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
