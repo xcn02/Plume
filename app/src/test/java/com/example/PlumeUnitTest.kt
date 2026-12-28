@@ -1332,6 +1332,25 @@ class PlumeUnitTest {
         val roundtrip = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(plain, spans)
         assertEquals(md, roundtrip)
     }
+
+    @Test
+    fun `markdownTableHelper parses empty 3x3 grid without leaking pipe lines`() {
+        val emptyRows = List(3) { List(3) { "" } }
+        val serialized = com.example.ui.components.MarkdownTableHelper.serialize(emptyRows)
+        val doc = "Intro\n$serialized\nSuite"
+
+        val all = com.example.ui.components.MarkdownTableHelper.parseAllTables(doc)
+        assertEquals(1, all.size)
+        assertEquals(3, all[0].rows.size)
+        assertEquals(listOf("", "", ""), all[0].rows[0])
+        assertEquals(listOf("", "", ""), all[0].rows[2])
+        assertEquals("Intro", doc.substring(0, all[0].start).trim())
+        assertEquals("Suite", doc.substring(all[0].end).trim())
+
+        val atCaret = com.example.ui.components.MarkdownTableHelper.parseTableAtOffset(doc, all[0].end - 1)
+        assertNotNull(atCaret)
+        assertEquals(3, atCaret!!.rows.size)
+    }
 }
 
 

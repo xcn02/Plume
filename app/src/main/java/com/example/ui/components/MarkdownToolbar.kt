@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DataObject
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatClear
 import androidx.compose.material.icons.filled.FormatColorText
@@ -120,11 +121,26 @@ fun MarkdownToolbar(
     hasActiveLink: Boolean = false,
     onOpenTableEditor: (() -> Unit)? = null,
     isInTable: Boolean = false,
+    canRemoveTableRow: Boolean = false,
+    canRemoveTableCol: Boolean = false,
+    onTableAddRow: (() -> Unit)? = null,
+    onTableAddCol: (() -> Unit)? = null,
+    onTableRemoveRow: (() -> Unit)? = null,
+    onTableRemoveCol: (() -> Unit)? = null,
+    onTableDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     var openPanel by remember { mutableStateOf(ToolbarSubPanel.NONE) }
+    val rowScrollState = rememberScrollState()
+    var wasInTable by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(isInTable) {
+        if (isInTable && !wasInTable) {
+            rowScrollState.animateScrollTo(rowScrollState.maxValue)
+        }
+        wasInTable = isInTable
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -360,7 +376,7 @@ fun MarkdownToolbar(
 
             Row(
                 modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(rowScrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -487,7 +503,7 @@ fun MarkdownToolbar(
                     }
                     ToolbarIconButton(
                         icon = Icons.Default.TableChart,
-                        description = if (isInTable) "Modifier le tableau" else "Tableau",
+                        description = if (isInTable) "Tableau actif" else "Insérer un tableau",
                         tag = "simple_btn_table",
                         selected = isInTable,
                         onClick = {
@@ -497,12 +513,23 @@ fun MarkdownToolbar(
                                 onValueChange(
                                     insertSnippet(
                                         value,
-                                        "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n"
+                                        "\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n"
                                     )
                                 )
                             }
                         }
                     )
+                    if (isInTable) {
+                        ContextualTableButtons(
+                            canRemoveRow = canRemoveTableRow,
+                            canRemoveCol = canRemoveTableCol,
+                            onAddRow = onTableAddRow,
+                            onAddCol = onTableAddCol,
+                            onRemoveRow = onTableRemoveRow,
+                            onRemoveCol = onTableRemoveCol,
+                            onDeleteTable = onTableDelete
+                        )
+                    }
                     ToolbarIconButton(Icons.Default.HorizontalRule, "Séparateur", "simple_btn_divider") {
                         onValueChange(insertSnippet(value, "\n──────────\n"))
                     }
@@ -595,7 +622,7 @@ fun MarkdownToolbar(
                     }
                     ToolbarIconButton(
                         icon = Icons.Default.TableChart,
-                        description = if (isInTable) "Modifier le tableau" else "Tableau",
+                        description = if (isInTable) "Tableau actif" else "Insérer un tableau",
                         tag = "md_btn_table",
                         selected = isInTable,
                         onClick = {
@@ -605,12 +632,23 @@ fun MarkdownToolbar(
                                 onValueChange(
                                     insertSnippet(
                                         value,
-                                        "\n| Colonne 1 | Colonne 2 |\n| --- | --- |\n| Valeur | Valeur |\n"
+                                        "\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n"
                                     )
                                 )
                             }
                         }
                     )
+                    if (isInTable) {
+                        ContextualTableButtons(
+                            canRemoveRow = canRemoveTableRow,
+                            canRemoveCol = canRemoveTableCol,
+                            onAddRow = onTableAddRow,
+                            onAddCol = onTableAddCol,
+                            onRemoveRow = onTableRemoveRow,
+                            onRemoveCol = onTableRemoveCol,
+                            onDeleteTable = onTableDelete
+                        )
+                    }
                     ToolbarIconButton(Icons.Default.HorizontalRule, "Séparateur", "md_btn_divider") {
                         onValueChange(insertSnippet(value, "\n---\n"))
                     }
@@ -686,6 +724,154 @@ private fun ToolbarIconButton(
     ) {
         Icon(imageVector = icon, contentDescription = description)
     }
+}
+
+@Composable
+private fun ContextualTableButtons(
+    canRemoveRow: Boolean,
+    canRemoveCol: Boolean,
+    onAddRow: (() -> Unit)?,
+    onAddCol: (() -> Unit)?,
+    onRemoveRow: (() -> Unit)?,
+    onRemoveCol: (() -> Unit)?,
+    onDeleteTable: (() -> Unit)?
+) {
+    if (onAddRow != null) {
+        ToolbarIconButton(
+            icon = TableAddRowIcon,
+            description = "Ajouter une ligne",
+            tag = "toolbar_table_add_row",
+            onClick = onAddRow
+        )
+    }
+    if (onAddCol != null) {
+        ToolbarIconButton(
+            icon = TableAddColIcon,
+            description = "Ajouter une colonne",
+            tag = "toolbar_table_add_col",
+            onClick = onAddCol
+        )
+    }
+    if (onRemoveRow != null) {
+        ToolbarIconButton(
+            icon = TableRemoveRowIcon,
+            description = "Supprimer la ligne",
+            tag = "toolbar_table_remove_row",
+            enabled = canRemoveRow,
+            onClick = onRemoveRow
+        )
+    }
+    if (onRemoveCol != null) {
+        ToolbarIconButton(
+            icon = TableRemoveColIcon,
+            description = "Supprimer la colonne",
+            tag = "toolbar_table_remove_col",
+            enabled = canRemoveCol,
+            onClick = onRemoveCol
+        )
+    }
+    if (onDeleteTable != null) {
+        FilledTonalIconButton(
+            onClick = onDeleteTable,
+            shape = RoundedCornerShape(10.dp),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                contentColor = MaterialTheme.colorScheme.error
+            ),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("toolbar_table_delete")
+        ) {
+            Icon(
+                imageVector = Icons.Default.DeleteOutline,
+                contentDescription = "Supprimer le tableau"
+            )
+        }
+    }
+}
+
+private val TableAddRowIcon: ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "TableAddRow",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Horizontal row box + bottom plus sign
+        val stroke = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M4,4 H20 V12 H4 Z M4,8 H20 M9.3,4 V12 M14.7,4 V12 M12,15 V21 M9,18 H15"
+            ).toNodes(),
+            stroke = stroke,
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+    }.build()
+}
+
+private val TableAddColIcon: ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "TableAddCol",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M4,4 H12 V20 H4 Z M8,4 V20 M4,9.3 H12 M4,14.7 H12 M15,12 H21 M18,9 V15"
+            ).toNodes(),
+            stroke = stroke,
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+    }.build()
+}
+
+private val TableRemoveRowIcon: ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "TableRemoveRow",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M4,6 H20 V11 H4 Z M9.3,6 V11 M14.7,6 V11 M9.5,15.5 L14.5,20.5 M14.5,15.5 L9.5,20.5"
+            ).toNodes(),
+            stroke = stroke,
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+    }.build()
+}
+
+private val TableRemoveColIcon: ImageVector by lazy {
+    androidx.compose.ui.graphics.vector.ImageVector.Builder(
+        name = "TableRemoveCol",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val stroke = androidx.compose.ui.graphics.SolidColor(Color.Black)
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathParser().parsePathString(
+                "M6,4 H11 V20 H6 Z M6,9.3 H11 M6,14.7 H11 M15.5,9.5 L20.5,14.5 M20.5,9.5 L15.5,14.5"
+            ).toNodes(),
+            stroke = stroke,
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+    }.build()
 }
 
 @Composable

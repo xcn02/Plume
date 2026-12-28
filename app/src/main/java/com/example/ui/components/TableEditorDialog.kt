@@ -4,9 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -27,15 +33,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalPlumeStrings
 
@@ -80,7 +93,9 @@ object MarkdownTableHelper {
 
     private fun isTableRowLine(line: String): Boolean {
         val trimmed = line.trim()
-        return trimmed.contains('|') && trimmed.replace("|", "").isNotBlank()
+        if (!trimmed.contains('|')) return false
+        return (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.count { it == '|' } >= 2) ||
+            trimmed.replace("|", "").isNotBlank()
     }
 
     fun parseTableAtOffset(content: String, offset: Int): GfmTableBlock? {
@@ -189,66 +204,137 @@ object MarkdownTableHelper {
 
 @Composable
 fun InlineGfmTableCard(
+    tableKey: String,
     rows: List<List<String>>,
     isDark: Boolean,
-    isFrench: Boolean,
-    onEditClick: () -> Unit,
+    readOnly: Boolean = false,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    pendingFocusCell: Pair<Int, Int>? = null,
+    focusTrigger: Int = 0,
+    onCellFocusChanged: (rowIdx: Int, colIdx: Int, focused: Boolean) -> Unit = { _, _, _ -> },
+    onRowsChanged: (List<List<String>>) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val borderColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF47423A) else androidx.compose.ui.graphics.Color(0xFFD6CEC2)
-    val headerBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF33302B) else androidx.compose.ui.graphics.Color(0xFFEDE7DC)
-    val cellBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF23211E) else androidx.compose.ui.graphics.Color(0xFFFAF7F2)
-    val shape = RoundedCornerShape(10.dp)
+    val borderColor = if (isDark) Color(0xFF34373D) else Color(0xFFD5D2CB)
+    val headerBg = if (isDark) Color(0xFF22252A) else Color(0xFFEFECE6)
+    val bodyBg = Color.Transparent
     val colCount = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
 
-    androidx.compose.material3.Surface(
-        onClick = onEditClick,
-        shape = shape,
-        color = cellBg,
-        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
             .testTag("simple_inline_table_card")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            ) {
-                rows.forEachIndexed { rIdx, row ->
-                    val isHeader = rIdx == 0
-                    Row(
-                        modifier = Modifier
-                            .background(if (isHeader) headerBg else cellBg)
-                    ) {
-                        for (cIdx in 0 until colCount) {
-                            val cellText = row.getOrElse(cIdx) { "" }
-                            androidx.compose.foundation.layout.Box(
-                                modifier = Modifier
-                                    .width(120.dp)
-                                    .border(0.5.dp, borderColor.copy(alpha = 0.7f))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = cellText.ifBlank { if (isHeader) "—" else "" },
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
+        val cellWidth = if (colCount <= 4) {
+            maxOf(84.dp, minOf(128.dp, (maxWidth - 2.dp) / colCount))
+        } else {
+            108.dp
+        }
+        val scrollState = rememberScrollState()
+        val gridModifier = if (colCount > 4) {
+            Modifier.horizontalScroll(scrollState)
+        } else {
+            Modifier
+        }
+
+        Column(
+            modifier = gridModifier
+                .clip(RoundedCornerShape(2.dp))
+                .border(1.dp, borderColor, RoundedCornerShape(2.dp))
+        ) {
+            rows.forEachIndexed { rIdx, row ->
+                val isHeader = rIdx == 0
+                Row(
+                    modifier = Modifier
+                        .background(if (isHeader) headerBg else bodyBg)
+                        .height(IntrinsicSize.Min)
+                ) {
+                    for (cIdx in 0 until colCount) {
+                        val cellText = row.getOrElse(cIdx) { "" }
+                        val focusRequester = remember(tableKey, rIdx, cIdx) {
+                            FocusRequester()
+                        }
+                        var localField by remember(tableKey, rIdx, cIdx) {
+                            mutableStateOf(
+                                TextFieldValue(
+                                    cellText,
+                                    TextRange(cellText.length)
+                                )
+                            )
+                        }
+                        LaunchedEffect(cellText) {
+                            if (localField.text != cellText) {
+                                localField = localField.copy(
+                                    text = cellText,
+                                    selection = TextRange(
+                                        localField.selection.start.coerceIn(0, cellText.length),
+                                        localField.selection.end.coerceIn(0, cellText.length)
+                                    )
                                 )
                             }
+                        }
+                        LaunchedEffect(focusTrigger, pendingFocusCell) {
+                            if (focusTrigger > 0 && pendingFocusCell?.first == rIdx && pendingFocusCell.second == cIdx) {
+                                runCatching { focusRequester.requestFocus() }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .width(cellWidth)
+                                .fillMaxHeight()
+                                .defaultMinSize(minHeight = 40.dp)
+                                .border(0.5.dp, borderColor)
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                        ) {
+                            BasicTextField(
+                                value = localField,
+                                onValueChange = { next ->
+                                    if (!readOnly) {
+                                        val clean = next.text.replace("\r", "").replace("\n", " ")
+                                        val adjusted = if (clean != next.text) {
+                                            next.copy(
+                                                text = clean,
+                                                selection = TextRange(
+                                                    next.selection.start.coerceIn(0, clean.length),
+                                                    next.selection.end.coerceIn(0, clean.length)
+                                                )
+                                            )
+                                        } else next
+                                        val textChanged = adjusted.text != localField.text
+                                        localField = adjusted
+                                        if (textChanged) {
+                                            val updated = rows.mapIndexed { ri, r ->
+                                                if (ri == rIdx) {
+                                                    List(colCount) { ci ->
+                                                        if (ci == cIdx) adjusted.text else r.getOrElse(ci) { "" }
+                                                    }
+                                                } else r
+                                            }
+                                            onRowsChanged(updated)
+                                        }
+                                    }
+                                },
+                                readOnly = readOnly,
+                                singleLine = false,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(accentColor),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .onFocusChanged { state ->
+                                        onCellFocusChanged(rIdx, cIdx, state.isFocused)
+                                    }
+                                    .testTag("inline_table_cell_${rIdx}_$cIdx")
+                            )
                         }
                     }
                 }
             }
-            Text(
-                text = if (isFrench) "Appuyer pour modifier le tableau" else "Tap to edit table",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
         }
     }
 }
@@ -292,7 +378,7 @@ fun TableEditorDialog(
                         selected = false,
                         onClick = { rows = rows + listOf(List(colCount) { "" }) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
-                        label = { Text(if (isFrench) "Ligne" else "Row") },
+                        label = { Text(if (isFrench) "+ Ligne" else "+ Row") },
                         modifier = Modifier.testTag("table_add_row_btn")
                     )
                     FilterChip(
@@ -300,7 +386,7 @@ fun TableEditorDialog(
                         enabled = rows.size > 2,
                         onClick = { if (rows.size > 2) rows = rows.dropLast(1) },
                         leadingIcon = { Icon(Icons.Default.Remove, contentDescription = null) },
-                        label = { Text(if (isFrench) "Ligne" else "Row") },
+                        label = { Text(if (isFrench) "- Ligne" else "- Row") },
                         modifier = Modifier.testTag("table_remove_row_btn")
                     )
                     FilterChip(
@@ -311,7 +397,7 @@ fun TableEditorDialog(
                             }
                         },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
-                        label = { Text(if (isFrench) "Col." else "Col") },
+                        label = { Text(if (isFrench) "+ Col" else "+ Col") },
                         modifier = Modifier.testTag("table_add_col_btn")
                     )
                     FilterChip(
@@ -319,7 +405,7 @@ fun TableEditorDialog(
                         enabled = colCount > 1,
                         onClick = { if (colCount > 1) rows = rows.map { it.dropLast(1) } },
                         leadingIcon = { Icon(Icons.Default.Remove, contentDescription = null) },
-                        label = { Text(if (isFrench) "Col." else "Col") },
+                        label = { Text(if (isFrench) "- Col" else "- Col") },
                         modifier = Modifier.testTag("table_remove_col_btn")
                     )
                 }
@@ -330,14 +416,14 @@ fun TableEditorDialog(
                         .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState())
                         .horizontalScroll(rememberScrollState())
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                 ) {
                     rows.forEachIndexed { ri, row ->
                         val isHeader = ri == 0
                         Row(
                             modifier = Modifier.background(
-                                if (isHeader) MaterialTheme.colorScheme.surfaceVariant
+                                if (isHeader) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
                                 else MaterialTheme.colorScheme.surface
                             )
                         ) {
@@ -357,12 +443,12 @@ fun TableEditorDialog(
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     modifier = Modifier
-                                        .width(120.dp)
+                                        .width(130.dp)
                                         .border(
                                             width = 0.5.dp,
                                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                                         )
-                                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
                                         .testTag("table_cell_${ri}_$ci")
                                 )
                             }

@@ -415,7 +415,10 @@ fun NoteEditorScreen(
             var activeMatchIdx by remember(note.id) { mutableIntStateOf(0) }
             var selectedAttachmentId by remember(note.id) { mutableStateOf<String?>(null) }
             var linkEditorState by remember(note.id) { mutableStateOf<EditorLinkDraft?>(null) }
-            var tableEditorState by remember(note.id) { mutableStateOf<Pair<GfmTableBlock?, Boolean>?>(null) }
+            var activeInlineTableFocus by remember(note.id) { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+            var pendingTableFocusStart by remember(note.id) { mutableIntStateOf(-1) }
+            var pendingTableFocusCell by remember(note.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+            var tableFocusTrigger by remember(note.id) { mutableIntStateOf(0) }
             val editorScrollState = rememberScrollState()
             var bodyTextLayout by remember(note.id) { mutableStateOf<TextLayoutResult?>(null) }
             var bodyTopY by remember(note.id) { mutableFloatStateOf(0f) }
@@ -998,6 +1001,133 @@ fun NoteEditorScreen(
                                 },
                                 onEditLink = { existing -> openLinkDialogForSelectionOrLink(existing) }
                             )
+                            val activeTableBlock = remember(
+                                note.type,
+                                bodyFieldValue.text,
+                                bodyFieldValue.selection,
+                                activeInlineTableFocus
+                            ) {
+                                if (note.type == NoteType.SIMPLE) {
+                                    val focused = activeInlineTableFocus
+                                    if (focused != null) {
+                                        val all = MarkdownTableHelper.parseAllTables(bodyFieldValue.text)
+                                        all.firstOrNull { it.start == focused.first }
+                                            ?: all.firstOrNull { focused.first in it.start..it.end }
+                                    } else null
+                                } else {
+                                    MarkdownTableHelper.parseTableAtOffset(
+                                        bodyFieldValue.text,
+                                        bodyFieldValue.selection.start
+                                    )
+                                }
+                            }
+
+                            fun currentTableCellCoords(block: GfmTableBlock): Pair<Int, Int> {
+                                if (note.type == NoteType.SIMPLE) {
+                                    val focused = activeInlineTableFocus
+                                    val r = (focused?.second ?: 0).coerceIn(0, (block.rows.size - 1).coerceAtLeast(0))
+                                    val cols = block.rows.firstOrNull()?.size ?: 1
+                                    val c = (focused?.third ?: 0).coerceIn(0, (cols - 1).coerceAtLeast(0))
+                                    return r to c
+                                }
+                                val text = bodyFieldValue.text
+                                val caret = bodyFieldValue.selection.start.coerceIn(block.start, block.end)
+                                val rel = text.substring(block.start, caret)
+                                val linesBefore = rel.split("\n")
+                                val lineIdx = (linesBefore.size - 1).coerceAtLeast(0)
+                                val r = if (lineIdx <= 1) 0 else (lineIdx - 1).coerceIn(0, (block.rows.size - 1).coerceAtLeast(0))
+                                val curLinePrefix = linesBefore.lastOrNull().orEmpty()
+                                val pipes = curLinePrefix.count { it == '|' }
+                                val cols = block.rows.firstOrNull()?.size ?: 1
+                                val c = (pipes - 1).coerceIn(0, (cols - 1).coerceAtLeast(0))
+                                return r to c
+                            }
+
+                            fun applyTableRowsMutation(
+                                block: GfmTableBlock,
+                                newRows: List<List<String>>,
+                                nextFocusRow: Int,
+                                nextFocusCol: Int
+                            ) {
+                                val serialized = MarkdownTableHelper.serialize(newRows)
+                                val oldText = bodyFieldValue.text
+                                val s = block.start.coerceIn(0, oldText.length)
+                                val e = block.end.coerceIn(s, oldText.length)
+                                val newText = oldText.substring(0, s) + serialized + oldText.substring(e)
+                                val colCount = newRows.firstOrNull()?.size ?: 1
+                                val clampedR = nextFocusRow.coerceIn(0, (newRows.size - 1).coerceAtLeast(0))
+                                val clampedC = nextFocusCol.coerceIn(0, (colCount - 1).coerceAtLeast(0))
+                                lastLocalEditedText = newText
+                                externalSyncVersion++
+                                if (note.type == NoteType.SIMPLE) {
+                                    bodyFieldValue = TextFieldValue(newText, TextRange((s + serialized.length).coerceIn(0, newText.length)))
+                                    activeInlineTableFocus = Triple(s, clampedR, clampedC)
+                                    pendingTableFocusStart = s
+                                    pendingTableFocusCell = clampedR to clampedC
+                                    tableFocusTrigger++
+                                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                        richSpans, oldText, newText, RichTextStyleState()
+                                    )
+                                    richSpans = adjusted
+                                    onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                                } else {
+                                    bodyFieldValue = TextFieldValue(newText, TextRange((s + 2).coerceIn(0, newText.length)))
+                                    onContentChange(newText)
+                                }
+                            }
+
+                            fun insertNewEmptyTable() {
+                                val emptyRows = List(3) { List(3) { "" } }
+                                val serialized = MarkdownTableHelper.serialize(emptyRows)
+                                val oldText = bodyFieldValue.text
+                                val pos = bodyFieldValue.selection.start.coerceIn(0, oldText.length)
+                                val leading = if (pos > 0 && oldText[pos - 1] != '\n') "\n" else ""
+                                val trailing = if (pos < oldText.length && oldText[pos] != '\n') "\n" else "\n"
+                                val tableStart = pos + leading.length
+                                val insertion = "$leading$serialized$trailing"
+                                val newText = oldText.substring(0, pos) + insertion + oldText.substring(pos)
+                                lastLocalEditedText = newText
+                                externalSyncVersion++
+                                if (note.type == NoteType.SIMPLE) {
+                                    bodyFieldValue = TextFieldValue(newText, TextRange(tableStart))
+                                    activeInlineTableFocus = Triple(tableStart, 0, 0)
+                                    pendingTableFocusStart = tableStart
+                                    pendingTableFocusCell = 0 to 0
+                                    tableFocusTrigger++
+                                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                        richSpans, oldText, newText, RichTextStyleState()
+                                    )
+                                    richSpans = adjusted
+                                    onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                                } else {
+                                    bodyFieldValue = TextFieldValue(newText, TextRange((tableStart + 2).coerceIn(0, newText.length)))
+                                    onContentChange(newText)
+                                }
+                            }
+
+                            fun deleteTableBlock(block: GfmTableBlock) {
+                                val oldText = bodyFieldValue.text
+                                val s = block.start.coerceIn(0, oldText.length)
+                                val e = block.end.coerceIn(s, oldText.length)
+                                val removeEnd = if (e < oldText.length && oldText[e] == '\n') e + 1 else e
+                                val newText = oldText.removeRange(s, removeEnd)
+                                lastLocalEditedText = newText
+                                activeInlineTableFocus = null
+                                pendingTableFocusStart = -1
+                                pendingTableFocusCell = null
+                                bodyFieldValue = TextFieldValue(newText, TextRange(s.coerceIn(0, newText.length)))
+                                externalSyncVersion++
+                                if (note.type == NoteType.SIMPLE) {
+                                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                        richSpans, oldText, newText, RichTextStyleState()
+                                    )
+                                    richSpans = adjusted
+                                    onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                                } else {
+                                    onContentChange(newText)
+                                }
+                            }
+
                             MarkdownToolbar(
                                 noteType = note.type,
                                 value = bodyFieldValue,
@@ -1005,152 +1135,200 @@ fun NoteEditorScreen(
                                     handleBodyValueChange(updated, checkNativePaste = false)
                                     externalSyncVersion++
                                 },
-                            canUndo = uiState.canUndo,
-                            canRedo = uiState.canRedo,
-                            onUndo = onUndo,
-                            onRedo = onRedo,
-                            activeSimpleStyle = activeSimpleStyle,
-                            onToggleSimpleBold = {
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.bold }) { sp, v ->
-                                            sp.copy(bold = v)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(bold = !it.bold) }
-                                )
-                            },
-                            onToggleSimpleItalic = {
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.italic }) { sp, v ->
-                                            sp.copy(italic = v)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(italic = !it.italic) }
-                                )
-                            },
-                            onToggleSimpleUnderline = {
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.underline }) { sp, v ->
-                                            sp.copy(underline = v)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(underline = !it.underline) }
-                                )
-                            },
-                            onToggleSimpleStrike = {
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.strikethrough }) { sp, v ->
-                                            sp.copy(strikethrough = v)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(strikethrough = !it.strikethrough) }
-                                )
-                            },
-                            onToggleSimpleCode = {
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.code }) { sp, v ->
-                                            sp.copy(code = v)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(code = !it.code) }
-                                )
-                            },
-                            onSetSimpleTextColor = { hex ->
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.applyStyleValue(list, s, e) { sp ->
-                                            sp.copy(textColorHex = hex)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(textColorHex = hex) }
-                                )
-                            },
-                            onSetSimpleHighlight = { hex ->
-                                applySimpleSpanMutation(
-                                    mutate = { list, s, e ->
-                                        RichSpanEngine.applyStyleValue(list, s, e) { sp ->
-                                            sp.copy(highlightHex = hex)
-                                        }
-                                    },
-                                    fallbackTypingToggle = { it.copy(highlightHex = hex) }
-                                )
-                            },
-                            onSetSimpleFontScale = { scale ->
-                                val selStart = bodyFieldValue.selection.min
-                                val selEnd = bodyFieldValue.selection.max
-                                if (selEnd > selStart) {
-                                    val updated = RichSpanEngine.applyStyleValue(richSpans, selStart, selEnd) { sp ->
-                                        sp.copy(fontScale = scale)
-                                    }
-                                    richSpans = updated
-                                    onFormattingChange(RichTextCodec.encodeSpans(updated))
-                                    activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
-                                } else {
-                                    // Also resize current line if cursor is on a non-empty line
-                                    val text = bodyFieldValue.text
-                                    val cursor = selStart.coerceIn(0, text.length)
-                                    val lineStart = text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
-                                    val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
-                                    if (lineEnd > lineStart) {
-                                        val updated = RichSpanEngine.applyStyleValue(richSpans, lineStart, lineEnd) { sp ->
+                                canUndo = uiState.canUndo,
+                                canRedo = uiState.canRedo,
+                                onUndo = onUndo,
+                                onRedo = onRedo,
+                                activeSimpleStyle = activeSimpleStyle,
+                                onToggleSimpleBold = {
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.bold }) { sp, v ->
+                                                sp.copy(bold = v)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(bold = !it.bold) }
+                                    )
+                                },
+                                onToggleSimpleItalic = {
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.italic }) { sp, v ->
+                                                sp.copy(italic = v)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(italic = !it.italic) }
+                                    )
+                                },
+                                onToggleSimpleUnderline = {
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.underline }) { sp, v ->
+                                                sp.copy(underline = v)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(underline = !it.underline) }
+                                    )
+                                },
+                                onToggleSimpleStrike = {
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.strikethrough }) { sp, v ->
+                                                sp.copy(strikethrough = v)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(strikethrough = !it.strikethrough) }
+                                    )
+                                },
+                                onToggleSimpleCode = {
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.code }) { sp, v ->
+                                                sp.copy(code = v)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(code = !it.code) }
+                                    )
+                                },
+                                onSetSimpleTextColor = { hex ->
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.applyStyleValue(list, s, e) { sp ->
+                                                sp.copy(textColorHex = hex)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(textColorHex = hex) }
+                                    )
+                                },
+                                onSetSimpleHighlight = { hex ->
+                                    applySimpleSpanMutation(
+                                        mutate = { list, s, e ->
+                                            RichSpanEngine.applyStyleValue(list, s, e) { sp ->
+                                                sp.copy(highlightHex = hex)
+                                            }
+                                        },
+                                        fallbackTypingToggle = { it.copy(highlightHex = hex) }
+                                    )
+                                },
+                                onSetSimpleFontScale = { scale ->
+                                    val selStart = bodyFieldValue.selection.min
+                                    val selEnd = bodyFieldValue.selection.max
+                                    if (selEnd > selStart) {
+                                        val updated = RichSpanEngine.applyStyleValue(richSpans, selStart, selEnd) { sp ->
                                             sp.copy(fontScale = scale)
                                         }
                                         richSpans = updated
                                         onFormattingChange(RichTextCodec.encodeSpans(updated))
+                                        activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
+                                    } else {
+                                        val text = bodyFieldValue.text
+                                        val cursor = selStart.coerceIn(0, text.length)
+                                        val lineStart = text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
+                                        val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
+                                        if (lineEnd > lineStart) {
+                                            val updated = RichSpanEngine.applyStyleValue(richSpans, lineStart, lineEnd) { sp ->
+                                                sp.copy(fontScale = scale)
+                                            }
+                                            richSpans = updated
+                                            onFormattingChange(RichTextCodec.encodeSpans(updated))
+                                        }
+                                        activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
                                     }
-                                    activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
-                                }
-                            },
-                            onClearSimpleFormatting = {
-                                val selStart = bodyFieldValue.selection.min
-                                val selEnd = bodyFieldValue.selection.max
-                                if (selEnd > selStart) {
-                                    val updated = RichSpanEngine.clearAllFormatting(richSpans, selStart, selEnd)
-                                    richSpans = updated
-                                    onFormattingChange(RichTextCodec.encodeSpans(updated))
-                                }
-                                activeSimpleStyle = RichTextStyleState()
-                            },
-                            onSmartPaste = {
-                                val result = SmartPasteHelper.readSmartClipboard(context, note.type)
-                                if (result is SmartPasteResult.ImagePaste) {
-                                    if (!uiState.isExternalFile && !note.isReadOnly) {
-                                        onAddImagesFromUris(result.uris, bodyFieldValue.selection.max)
+                                },
+                                onClearSimpleFormatting = {
+                                    val selStart = bodyFieldValue.selection.min
+                                    val selEnd = bodyFieldValue.selection.max
+                                    if (selEnd > selStart) {
+                                        val updated = RichSpanEngine.clearAllFormatting(richSpans, selStart, selEnd)
+                                        richSpans = updated
+                                        onFormattingChange(RichTextCodec.encodeSpans(updated))
                                     }
-                                } else if (result != null) {
-                                    applySmartPasteResult(
-                                        replaceStart = bodyFieldValue.selection.min,
-                                        replaceEnd = bodyFieldValue.selection.max,
-                                        result = result
-                                    )
-                                    scope.launch { snackbarHostState.showSnackbar(strings.smartPasteAppliedSnackbar) }
+                                    activeSimpleStyle = RichTextStyleState()
+                                },
+                                onSmartPaste = {
+                                    val result = SmartPasteHelper.readSmartClipboard(context, note.type)
+                                    if (result is SmartPasteResult.ImagePaste) {
+                                        if (!uiState.isExternalFile && !note.isReadOnly) {
+                                            onAddImagesFromUris(result.uris, bodyFieldValue.selection.max)
+                                        }
+                                    } else if (result != null) {
+                                        applySmartPasteResult(
+                                            replaceStart = bodyFieldValue.selection.min,
+                                            replaceEnd = bodyFieldValue.selection.max,
+                                            result = result
+                                        )
+                                        scope.launch { snackbarHostState.showSnackbar(strings.smartPasteAppliedSnackbar) }
+                                    }
+                                },
+                                onAddImage = if (!uiState.isExternalFile && !note.isReadOnly) {
+                                    {
+                                        pendingInsertCursorOffset = bodyFieldValue.selection.max
+                                        showImageSourceSheet = true
+                                    }
+                                } else null,
+                                hasActiveLink = cursorDetectedLink != null,
+                                onOpenLinkEditor = { openLinkDialogForSelectionOrLink(cursorDetectedLink) },
+                                isInTable = activeTableBlock != null,
+                                canRemoveTableRow = (activeTableBlock?.rows?.size ?: 0) > 1,
+                                canRemoveTableCol = (activeTableBlock?.rows?.firstOrNull()?.size ?: 0) > 1,
+                                onOpenTableEditor = {
+                                    if (activeTableBlock == null) {
+                                        insertNewEmptyTable()
+                                    }
+                                },
+                                onTableAddRow = activeTableBlock?.let { blk ->
+                                    {
+                                        val (r, c) = currentTableCellCoords(blk)
+                                        val colCount = blk.rows.firstOrNull()?.size ?: 1
+                                        val insertIdx = (r + 1).coerceIn(1, blk.rows.size)
+                                        val nextRows = blk.rows.toMutableList().apply {
+                                            add(insertIdx, List(colCount) { "" })
+                                        }
+                                        applyTableRowsMutation(blk, nextRows, insertIdx, c)
+                                    }
+                                },
+                                onTableAddCol = activeTableBlock?.let { blk ->
+                                    {
+                                        val (r, c) = currentTableCellCoords(blk)
+                                        val colCount = blk.rows.firstOrNull()?.size ?: 1
+                                        val insertCol = (c + 1).coerceIn(0, colCount)
+                                        val nextRows = blk.rows.map { row ->
+                                            val padded = MutableList(colCount) { idx -> row.getOrElse(idx) { "" } }
+                                            padded.add(insertCol, "")
+                                            padded
+                                        }
+                                        applyTableRowsMutation(blk, nextRows, r, insertCol)
+                                    }
+                                },
+                                onTableRemoveRow = activeTableBlock?.let { blk ->
+                                    {
+                                        if (blk.rows.size > 1) {
+                                            val (r, c) = currentTableCellCoords(blk)
+                                            val removeIdx = r.coerceIn(0, blk.rows.lastIndex)
+                                            val nextRows = blk.rows.toMutableList().apply { removeAt(removeIdx) }
+                                            val nextFocusR = removeIdx.coerceIn(0, nextRows.lastIndex)
+                                            applyTableRowsMutation(blk, nextRows, nextFocusR, c)
+                                        }
+                                    }
+                                },
+                                onTableRemoveCol = activeTableBlock?.let { blk ->
+                                    {
+                                        val colCount = blk.rows.firstOrNull()?.size ?: 1
+                                        if (colCount > 1) {
+                                            val (r, c) = currentTableCellCoords(blk)
+                                            val removeCol = c.coerceIn(0, colCount - 1)
+                                            val nextRows = blk.rows.map { row ->
+                                                row.filterIndexed { idx, _ -> idx != removeCol }
+                                            }
+                                            val nextFocusC = removeCol.coerceIn(0, colCount - 2)
+                                            applyTableRowsMutation(blk, nextRows, r, nextFocusC)
+                                        }
+                                    }
+                                },
+                                onTableDelete = activeTableBlock?.let { blk ->
+                                    { deleteTableBlock(blk) }
                                 }
-                            },
-                            onAddImage = if (!uiState.isExternalFile && !note.isReadOnly) {
-                                {
-                                    pendingInsertCursorOffset = bodyFieldValue.selection.max
-                                    showImageSourceSheet = true
-                                }
-                            } else null,
-                            hasActiveLink = cursorDetectedLink != null,
-                            onOpenLinkEditor = { openLinkDialogForSelectionOrLink(cursorDetectedLink) },
-                            isInTable = MarkdownTableHelper.parseTableAtOffset(
-                                bodyFieldValue.text,
-                                bodyFieldValue.selection.start
-                            ) != null,
-                            onOpenTableEditor = {
-                                val found = MarkdownTableHelper.parseTableAtOffset(
-                                    bodyFieldValue.text,
-                                    bodyFieldValue.selection.start
-                                )
-                                tableEditorState = found to true
-                            }
-                        )
+                            )
                         }
                     }
                 }
@@ -1555,6 +1733,7 @@ fun NoteEditorScreen(
                                             }
                                             false
                                         }
+                                        .onFocusChanged { if (it.isFocused) activeInlineTableFocus = null }
                                         .onGloballyPositioned { bodyTopY = it.positionInParent().y }
                                         .testTag("editor_body_input"),
                                     decorationBox = { inner ->
@@ -1695,12 +1874,41 @@ fun NoteEditorScreen(
                                             subBlocks.forEachIndexed { subIdx, (tblBlock, textPart) ->
                                                 if (tblBlock != null) {
                                                     InlineGfmTableCard(
+                                                        tableKey = "${seg.id}_tbl_${tblBlock.start}",
                                                         rows = tblBlock.rows,
                                                         isDark = isDark,
-                                                        isFrench = isFrench,
-                                                        onEditClick = {
+                                                        readOnly = note.isReadOnly,
+                                                        accentColor = note.color.accent,
+                                                        pendingFocusCell = if (pendingTableFocusStart == tblBlock.start) pendingTableFocusCell else null,
+                                                        focusTrigger = if (pendingTableFocusStart == tblBlock.start) tableFocusTrigger else 0,
+                                                        onCellFocusChanged = { rIdx, cIdx, focused ->
+                                                            if (focused) {
+                                                                selectedAttachmentId = null
+                                                                activeInlineTableFocus = Triple(tblBlock.start, rIdx, cIdx)
+                                                            }
+                                                        },
+                                                        onRowsChanged = { newRows ->
                                                             if (!note.isReadOnly) {
-                                                                tableEditorState = tblBlock to true
+                                                                val serialized = MarkdownTableHelper.serialize(newRows)
+                                                                val oldText = bodyFieldValue.text
+                                                                val s = tblBlock.start.coerceIn(0, oldText.length)
+                                                                val e = tblBlock.end.coerceIn(s, oldText.length)
+                                                                val newText = oldText.substring(0, s) + serialized + oldText.substring(e)
+                                                                lastLocalEditedText = newText
+                                                                bodyFieldValue = TextFieldValue(newText, TextRange((s + serialized.length).coerceIn(0, newText.length)))
+                                                                externalSyncVersion++
+                                                                if (note.type == NoteType.SIMPLE) {
+                                                                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
+                                                                        richSpans,
+                                                                        oldText,
+                                                                        newText,
+                                                                        RichTextStyleState()
+                                                                    )
+                                                                    richSpans = adjusted
+                                                                    onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
+                                                                } else {
+                                                                    onContentChange(newText)
+                                                                }
                                                             }
                                                         }
                                                     )
@@ -1851,7 +2059,12 @@ fun NoteEditorScreen(
                                                                     }
                                                                     false
                                                                 }
-                                                                .onFocusChanged { if (it.isFocused) selectedAttachmentId = null }
+                                                                .onFocusChanged {
+                                                                    if (it.isFocused) {
+                                                                        selectedAttachmentId = null
+                                                                        activeInlineTableFocus = null
+                                                                    }
+                                                                }
                                                                 .onGloballyPositioned { segmentTopYs[textPart.id] = it.positionInParent().y }
                                                                 .testTag("editor_segment_${textPart.id}")
                                                         )
@@ -2104,75 +2317,6 @@ fun NoteEditorScreen(
                     linkableNotes = linkableNotes,
                     currentNoteId = note.id,
                     isFrench = isFrench
-                )
-            }
-
-            val activeTableEditor = tableEditorState
-            if (activeTableEditor != null) {
-                val existingBlock = activeTableEditor.first
-                TableEditorDialog(
-                    initialRows = existingBlock?.rows ?: listOf(
-                        listOf(if (isFrench) "Colonne 1" else "Column 1", if (isFrench) "Colonne 2" else "Column 2"),
-                        listOf("", "")
-                    ),
-                    isEditingExisting = existingBlock != null,
-                    isFrench = isFrench,
-                    onDismiss = { tableEditorState = null },
-                    onConfirm = { rows ->
-                        val serialized = MarkdownTableHelper.serialize(rows)
-                        val oldText = bodyFieldValue.text
-                        val (newText, nextCaret) = if (existingBlock != null) {
-                            val s = existingBlock.start.coerceIn(0, oldText.length)
-                            val e = existingBlock.end.coerceIn(s, oldText.length)
-                            (oldText.substring(0, s) + serialized + oldText.substring(e)) to (s + serialized.length)
-                        } else {
-                            val pos = bodyFieldValue.selection.start.coerceIn(0, oldText.length)
-                            val leading = if (pos > 0 && oldText[pos - 1] != '\n') "\n" else ""
-                            val trailing = if (pos < oldText.length && oldText[pos] != '\n') "\n" else ""
-                            val insertion = "$leading$serialized$trailing"
-                            (oldText.substring(0, pos) + insertion + oldText.substring(pos)) to (pos + insertion.length)
-                        }
-                        lastLocalEditedText = newText
-                        bodyFieldValue = TextFieldValue(newText, TextRange(nextCaret.coerceIn(0, newText.length)))
-                        externalSyncVersion++
-                        if (note.type == NoteType.SIMPLE) {
-                            val adjusted = RichSpanEngine.adjustSpansForTextChange(
-                                richSpans,
-                                oldText,
-                                newText,
-                                RichTextStyleState()
-                            )
-                            richSpans = adjusted
-                            onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
-                        } else {
-                            onContentChange(newText)
-                        }
-                        tableEditorState = null
-                    },
-                    onDelete = if (existingBlock != null) {
-                        {
-                            val oldText = bodyFieldValue.text
-                            val s = existingBlock.start.coerceIn(0, oldText.length)
-                            val e = existingBlock.end.coerceIn(s, oldText.length)
-                            val newText = oldText.removeRange(s, e)
-                            lastLocalEditedText = newText
-                            bodyFieldValue = TextFieldValue(newText, TextRange(s.coerceIn(0, newText.length)))
-                            externalSyncVersion++
-                            if (note.type == NoteType.SIMPLE) {
-                                val adjusted = RichSpanEngine.adjustSpansForTextChange(
-                                    richSpans,
-                                    oldText,
-                                    newText,
-                                    RichTextStyleState()
-                                )
-                                richSpans = adjusted
-                                onContentAndFormattingChange(newText, RichTextCodec.encodeSpans(adjusted))
-                            } else {
-                                onContentChange(newText)
-                            }
-                            tableEditorState = null
-                        }
-                    } else null
                 )
             }
 

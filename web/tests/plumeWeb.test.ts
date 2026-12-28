@@ -428,6 +428,14 @@ test('editorExtras handles heading deduplication, internal links, GFM tables, an
 
   const exitEmpty = applyMarkdownListEnter('- Item\n- ', 9)
   assert.deepEqual(exitEmpty, { text: '- Item\n', caret: 7 })
+
+  const emptyTableMd = serializeGfmTable([['', '', ''], ['', '', ''], ['', '', '']])
+  const emptyDoc = `Début\n${emptyTableMd}\nFin`
+  const emptyParsed = parseGfmTableAt(emptyDoc, emptyDoc.indexOf('---'))
+  assert.ok(emptyParsed)
+  assert.equal(emptyParsed.rows.length, 3)
+  assert.deepEqual(emptyParsed.rows, [['', '', ''], ['', '', ''], ['', '', '']])
+  assert.equal(emptyDoc.slice(emptyParsed.end).trim(), 'Fin')
 })
 
 

@@ -103,7 +103,10 @@ function isTableSeparatorLine(line: string): boolean {
 
 function isTableRowLine(line: string): boolean {
   const trimmed = line.trim()
-  return trimmed.includes('|') && trimmed.replace(/[|\s]/g, '').length > 0
+  if (!trimmed.includes('|')) return false
+  const pipeCount = (trimmed.match(/\|/g) ?? []).length
+  return (trimmed.startsWith('|') && trimmed.endsWith('|') && pipeCount >= 2) ||
+    trimmed.replace(/[|\s]/g, '').length > 0
 }
 
 export function parseGfmTableAt(content: string, offset: number): GfmTableBlock | null {

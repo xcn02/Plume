@@ -265,9 +265,9 @@ time { display:block; margin-top:8px; color:var(--muted); font-size:11px; }
 .table-editor-grid input { width:100%; min-width:110px; border:0; background:transparent; padding:8px 10px; font-size:13px; }
 .table-editor-grid th input { font-weight:700; }
 .table-editor-grid input:focus { outline:2px solid var(--primary); outline-offset:-2px; }
-.rich-editor table, .markdown-preview table { border-collapse:collapse; width:100%; margin:.5rem 0; font-size:.94em; overflow:auto; display:block; }
-.rich-editor th, .rich-editor td, .markdown-preview th, .markdown-preview td { border:1px solid var(--outline); padding:6px 10px; text-align:left; min-width:80px; }
-.rich-editor th, .markdown-preview th { background:var(--variant); font-weight:700; }
+.rich-editor table, .markdown-preview table { border-collapse:collapse; width:auto; max-width:100%; margin:.6rem 0; font-size:.94em; overflow-x:auto; }
+.rich-editor th, .rich-editor td, .markdown-preview th, .markdown-preview td { border:1px solid var(--outline); padding:7px 10px; text-align:left; min-width:96px; height:36px; vertical-align:top; }
+.rich-editor th, .markdown-preview th { background:var(--variant); font-weight:600; }
 .rich-editor code, .markdown-preview code { font-family:JetBrains,monospace; font-size:.9em; background:var(--variant); border-radius:5px; padding:1px 5px; }
 .rich-editor pre, .markdown-preview pre { font-family:JetBrains,monospace; font-size:.9em; background:var(--variant); border:1px solid var(--line); border-radius:10px; padding:10px 12px; overflow:auto; margin:.5rem 0; }
 .rich-editor pre code, .markdown-preview pre code { background:none; padding:0; }

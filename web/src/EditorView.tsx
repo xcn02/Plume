@@ -156,7 +156,6 @@ export function EditorView({
   const [linkLabel, setLinkLabel] = useState('')
   const [linkTab, setLinkTab] = useState<'web' | 'note'>('web')
   const [linkPickerQuery, setLinkPickerQuery] = useState('')
-  const [tableDraft, setTableDraft] = useState<{ rows: string[][]; range: [number, number] | null; htmlTable?: HTMLTableElement | null } | null>(null)
   const [activeTableRange, setActiveTableRange] = useState<[number, number] | null>(null)
   const activeHtmlTableRef = useRef<HTMLTableElement | null>(null)
   const [hasActiveHtmlTable, setHasActiveHtmlTable] = useState(false)
@@ -518,59 +517,182 @@ export function EditorView({
     setLinkPickerQuery('')
   }
 
-  function openTableEditor() {
-    if (editing && activeHtmlTableRef.current && activeHtmlTableRef.current.isConnected) {
-      const el = activeHtmlTableRef.current
-      const trs = Array.from(el.querySelectorAll('tr'))
-      const parsed = trs.map(tr =>
-        Array.from(tr.querySelectorAll('th, td')).map(cell => (cell.textContent ?? '').trim()),
-      ).filter(row => row.length > 0)
-      if (parsed.length >= 2) {
-        const width = Math.max(1, ...parsed.map(r => r.length))
-        const normalized = parsed.map(r => Array.from({ length: width }, (_, i) => r[i] ?? ''))
-        setTableDraft({ rows: normalized, range: null, htmlTable: el })
-        return
-      }
-    }
-    const caret = markdownRange()[0]
-    const existing = note.type === 'MARKDOWN' ? parseGfmTableAt(note.content, caret) : null
-    if (existing) {
-      setTableDraft({ rows: existing.rows.map(r => [...r]), range: [existing.start, existing.end], htmlTable: null })
-    } else {
-      setTableDraft({
-        rows: [
-          ['Colonne 1', 'Colonne 2'],
-          ['', ''],
-        ],
-        range: null,
-        htmlTable: null,
-      })
-    }
+  function focusDomCell(cell: Element | null | undefined) {
+    if (!(cell instanceof HTMLElement)) return
+    const sel = window.getSelection()
+    if (!sel) return
+    const range = document.createRange()
+    range.selectNodeContents(cell)
+    range.collapse(true)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    cell.closest<HTMLElement>('[contenteditable]')?.focus()
   }
 
-  function applyTableDraft() {
-    if (!tableDraft) return
-    const md = serializeGfmTable(tableDraft.rows)
+  function insertEmptyTableInstant() {
+    const emptyMd = serializeGfmTable([
+      ['', '', ''],
+      ['', '', ''],
+      ['', '', ''],
+    ])
     if (editing) {
-      if (tableDraft.htmlTable && tableDraft.htmlTable.isConnected) {
-        const wrapper = document.createElement('template')
-        wrapper.innerHTML = markdownHtml(md)
-        const nextTable = wrapper.content.querySelector('table')
-        if (nextTable) {
-          tableDraft.htmlTable.replaceWith(nextTable)
-          activeHtmlTableRef.current = nextTable as HTMLTableElement
-          setHasActiveHtmlTable(true)
-          recordRichText()
-        }
-      } else {
-        format('insertHTML', markdownHtml(md) + '<p><br></p>')
+      if (activeHtmlTableRef.current && activeHtmlTableRef.current.isConnected) return
+      const surface = activeRich()
+      if (!surface) return
+      surface.focus()
+      const table = document.createElement('table')
+      const thead = document.createElement('thead')
+      const headerTr = document.createElement('tr')
+      for (let c = 0; c < 3; c++) {
+        const th = document.createElement('th')
+        th.appendChild(document.createElement('br'))
+        headerTr.appendChild(th)
       }
-    } else if (tableDraft.range) {
-      insertMarkdown(() => md, tableDraft.range)
-    } else {
-      insertMarkdown(() => `\n${md}\n`)
+      thead.appendChild(headerTr)
+      table.appendChild(thead)
+      const tbody = document.createElement('tbody')
+      for (let r = 0; r < 2; r++) {
+        const tr = document.createElement('tr')
+        for (let c = 0; c < 3; c++) {
+          const td = document.createElement('td')
+          td.appendChild(document.createElement('br'))
+          tr.appendChild(td)
+        }
+        tbody.appendChild(tr)
+      }
+      table.appendChild(tbody)
+
+      const sel = window.getSelection()
+      const range = sel?.rangeCount ? sel.getRangeAt(0) : null
+      if (range && surface.contains(range.commonAncestorContainer)) {
+        range.deleteContents()
+        const spacer = document.createElement('p')
+        spacer.appendChild(document.createElement('br'))
+        range.insertNode(spacer)
+        range.insertNode(table)
+      } else {
+        surface.appendChild(table)
+        const spacer = document.createElement('p')
+        spacer.appendChild(document.createElement('br'))
+        surface.appendChild(spacer)
+      }
+      activeHtmlTableRef.current = table
+      setHasActiveHtmlTable(true)
+      focusDomCell(headerTr.cells[0])
+      recordRichText()
+      return
     }
-    setTableDraft(null)
+    const caret = markdownRange()[0]
+    const existing = parseGfmTableAt(note.content, caret)
+    if (existing) {
+      setActiveTableRange([existing.start, existing.end])
+      return
+    }
+    insertMarkdown(() => `\n${emptyMd}\n`)
+  }
+
+  function mutateActiveTable(action: 'add-row' | 'add-col' | 'del-row' | 'del-col' | 'del-table') {
+    if (editing) {
+      const table = activeHtmlTableRef.current
+      if (!table || !table.isConnected) return
+      const sel = window.getSelection()
+      const anchorEl = sel?.anchorNode instanceof Element
+        ? sel.anchorNode
+        : sel?.anchorNode?.parentElement
+      const activeCell = anchorEl?.closest('th, td') as HTMLTableCellElement | null
+      const activeRow = activeCell?.closest('tr') as HTMLTableRowElement | null
+      const allRows = Array.from(table.querySelectorAll('tr'))
+      const rowIndex = activeRow ? allRows.indexOf(activeRow) : allRows.length - 1
+      const colIndex = activeCell ? activeCell.cellIndex : 0
+      const colCount = Math.max(1, allRows[0]?.cells.length ?? 1)
+
+      if (action === 'del-table') {
+        table.remove()
+        activeHtmlTableRef.current = null
+        setHasActiveHtmlTable(false)
+        recordRichText()
+        return
+      }
+      if (action === 'add-row') {
+        const tbody = table.tBodies[0] ?? table.appendChild(document.createElement('tbody'))
+        const tr = document.createElement('tr')
+        for (let c = 0; c < colCount; c++) {
+          const td = document.createElement('td')
+          td.appendChild(document.createElement('br'))
+          tr.appendChild(td)
+        }
+        if (activeRow && activeRow.parentElement === tbody && activeRow.nextElementSibling) {
+          tbody.insertBefore(tr, activeRow.nextElementSibling)
+        } else if (activeRow && activeRow.parentElement?.tagName === 'THEAD' && tbody.firstChild) {
+          tbody.insertBefore(tr, tbody.firstChild)
+        } else {
+          tbody.appendChild(tr)
+        }
+        focusDomCell(tr.cells[Math.min(colIndex, tr.cells.length - 1)])
+        recordRichText()
+        return
+      }
+      if (action === 'add-col') {
+        const insertAt = Math.max(0, Math.min(colCount, colIndex + 1))
+        let focusTarget: Element | null = null
+        for (const r of allRows) {
+          const isHeaderRow = r.parentElement?.tagName === 'THEAD' || r.querySelector('th') !== null
+          const cell = document.createElement(isHeaderRow ? 'th' : 'td')
+          cell.appendChild(document.createElement('br'))
+          const ref = r.cells[insertAt] ?? null
+          r.insertBefore(cell, ref)
+          if (r === activeRow) focusTarget = cell
+        }
+        focusDomCell(focusTarget ?? allRows[0]?.cells[insertAt])
+        recordRichText()
+        return
+      }
+      if (action === 'del-row') {
+        if (allRows.length <= 1) return
+        const targetRow = allRows[Math.max(0, rowIndex)]
+        const nextFocusRow = allRows[Math.max(0, Math.min(allRows.length - 2, rowIndex))] === targetRow
+          ? allRows[rowIndex - 1]
+          : allRows[Math.min(allRows.length - 1, rowIndex + 1)]
+        targetRow?.remove()
+        focusDomCell(nextFocusRow?.cells[Math.min(colIndex, (nextFocusRow.cells.length || 1) - 1)])
+        recordRichText()
+        return
+      }
+      if (action === 'del-col') {
+        if (colCount <= 1) return
+        const removeAt = Math.max(0, Math.min(colCount - 1, colIndex))
+        for (const r of allRows) {
+          if (r.cells[removeAt]) r.deleteCell(removeAt)
+        }
+        const nextC = Math.max(0, Math.min(colCount - 2, removeAt))
+        focusDomCell((activeRow ?? allRows[0])?.cells[nextC])
+        recordRichText()
+        return
+      }
+      return
+    }
+
+    const caret = markdownRange()[0]
+    const found = parseGfmTableAt(note.content, caret)
+    if (!found) return
+    if (action === 'del-table') {
+      insertMarkdown(() => '', [found.start, found.end])
+      setActiveTableRange(null)
+      return
+    }
+    const rows = found.rows.map(r => [...r])
+    const colCount = Math.max(1, rows[0]?.length ?? 1)
+    let nextRows = rows
+    if (action === 'add-row') {
+      nextRows = [...rows, Array.from({ length: colCount }, () => '')]
+    } else if (action === 'add-col') {
+      nextRows = rows.map(r => [...r, ''])
+    } else if (action === 'del-row' && rows.length > 1) {
+      nextRows = rows.slice(0, -1)
+    } else if (action === 'del-col' && colCount > 1) {
+      nextRows = rows.map(r => r.slice(0, -1))
+    }
+    insertMarkdown(() => serializeGfmTable(nextRows), [found.start, found.end])
   }
 
   function insertRichCode(block: boolean) {
@@ -1697,14 +1819,66 @@ export function EditorView({
             <Braces size={18} />
           </button>
           <button
-            aria-label={activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
-            title={activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
+            aria-label={activeTableRange || hasActiveHtmlTable ? tr('Tableau') : tr('Tableau')}
+            title={activeTableRange || hasActiveHtmlTable ? tr('Tableau') : tr('Tableau')}
             className={activeTableRange || hasActiveHtmlTable ? 'active' : undefined}
             onMouseDown={event => event.preventDefault()}
-            onClick={openTableEditor}
+            onClick={insertEmptyTableInstant}
           >
             <Table2 size={19} />
           </button>
+          {(activeTableRange || hasActiveHtmlTable) && (
+            <>
+              <button
+                aria-label={tr('Ajouter une ligne')}
+                title={tr('Ajouter une ligne')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => mutateActiveTable('add-row')}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 4h16v8H4zM4 8h16M9.3 4v8M14.7 4v8M12 15v6M9 18h6" />
+                </svg>
+              </button>
+              <button
+                aria-label={tr('Ajouter une colonne')}
+                title={tr('Ajouter une colonne')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => mutateActiveTable('add-col')}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 4h8v16H4zM8 4v16M4 9.3h8M4 14.7h8M15 12h6M18 9v6" />
+                </svg>
+              </button>
+              <button
+                aria-label={tr('Retirer une ligne')}
+                title={tr('Retirer une ligne')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => mutateActiveTable('del-row')}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 6h16v5H4zM9.3 6v5M14.7 6v5M9.5 15.5l5 5M14.5 15.5l-5 5" />
+                </svg>
+              </button>
+              <button
+                aria-label={tr('Retirer une colonne')}
+                title={tr('Retirer une colonne')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => mutateActiveTable('del-col')}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 4h5v16H6zM6 9.3h5M6 14.7h5M15.5 9.5l5 5M20.5 9.5l-5 5" />
+                </svg>
+              </button>
+              <button
+                aria-label={tr('Supprimer le tableau')}
+                title={tr('Supprimer le tableau')}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => mutateActiveTable('del-table')}
+              >
+                <Trash2 size={18} />
+              </button>
+            </>
+          )}
           {editing && (
             <label className="format-color" title={tr('Couleur du texte')}>
               <Palette size={18} />
@@ -1749,8 +1923,8 @@ export function EditorView({
       )}
       {external !== 'sticky' && !viewing && !checklistMode && showMoreTools && (
         <div className="format-toolbar-drawer" aria-label={tr('Plus d’outils')}>
-          <button type="button" onMouseDown={event => event.preventDefault()} onClick={openTableEditor}>
-            <Table2 size={16} />{activeTableRange || hasActiveHtmlTable ? tr('Modifier le tableau') : tr('Tableau')}
+          <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertEmptyTableInstant}>
+            <Table2 size={16} />{tr('Tableau')}
           </button>
           <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}>
             <Minus size={16} />{tr('Séparateur')}
@@ -1889,98 +2063,6 @@ export function EditorView({
               <button className="chip" type="button" onClick={closeLinkModal}>{tr('Annuler')}</button>
             </div>
           </form>
-        </div>
-      )}
-
-      {tableDraft && (
-        <div className="comparison-backdrop" onClick={() => setTableDraft(null)}>
-          <section className="setting-card storage-fields comparison" role="dialog" aria-modal="true" aria-label={tr('Tableau')} onClick={event => event.stopPropagation()}>
-            <div className="modal-header">
-              <h2>{tableDraft.range || tableDraft.htmlTable ? tr('Modifier le tableau') : tr('Tableau')}</h2>
-              <button type="button" className="icon-button" aria-label={tr('Fermer')} onClick={() => setTableDraft(null)}><X size={18} /></button>
-            </div>
-            <div className="chips">
-              <button type="button" className="chip" onClick={() => setTableDraft(prev => prev && ({ ...prev, rows: [...prev.rows, prev.rows[0].map(() => '')] }))}>
-                <Plus size={14} />{tr('Ajouter une ligne')}
-              </button>
-              <button type="button" className="chip" disabled={tableDraft.rows.length <= 2} onClick={() => setTableDraft(prev => prev && prev.rows.length > 2 ? ({ ...prev, rows: prev.rows.slice(0, -1) }) : prev)}>
-                <Minus size={14} />{tr('Retirer une ligne')}
-              </button>
-              <button type="button" className="chip" onClick={() => setTableDraft(prev => prev && ({ ...prev, rows: prev.rows.map((r, ri) => [...r, ri === 0 ? `Colonne ${r.length + 1}` : '']) }))}>
-                <Plus size={14} />{tr('Ajouter une colonne')}
-              </button>
-              <button type="button" className="chip" disabled={(tableDraft.rows[0]?.length ?? 0) <= 1} onClick={() => setTableDraft(prev => prev && (prev.rows[0]?.length ?? 0) > 1 ? ({ ...prev, rows: prev.rows.map(r => r.slice(0, -1)) }) : prev)}>
-                <Minus size={14} />{tr('Retirer une colonne')}
-              </button>
-            </div>
-            <div className="table-editor-scroll">
-              <table className="table-editor-grid">
-                <thead>
-                  <tr>
-                    {tableDraft.rows[0]?.map((cell, ci) => (
-                      <th key={`h_${ci}`}>
-                        <input
-                          value={cell}
-                          placeholder={`Colonne ${ci + 1}`}
-                          onChange={event => {
-                            const val = event.target.value
-                            setTableDraft(prev => prev && ({
-                              ...prev,
-                              rows: prev.rows.map((r, ri) => ri === 0 ? r.map((c, j) => j === ci ? val : c) : r),
-                            }))
-                          }}
-                        />
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tableDraft.rows.slice(1).map((row, ri) => (
-                    <tr key={`r_${ri}`}>
-                      {row.map((cell, ci) => (
-                        <td key={`c_${ri}_${ci}`}>
-                          <input
-                            value={cell}
-                            onChange={event => {
-                              const val = event.target.value
-                              setTableDraft(prev => prev && ({
-                                ...prev,
-                                rows: prev.rows.map((r, rIdx) => rIdx === ri + 1 ? r.map((c, cIdx) => cIdx === ci ? val : c) : r),
-                              }))
-                            }}
-                          />
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="setting-actions">
-              <button type="button" className="soft-button" onClick={applyTableDraft}>{tableDraft.range || tableDraft.htmlTable ? tr('Appliquer') : tr('Insérer')}</button>
-              {(tableDraft.range || tableDraft.htmlTable) && (
-                <button
-                  type="button"
-                  className="chip danger"
-                  onClick={() => {
-                    if (tableDraft.htmlTable && tableDraft.htmlTable.isConnected) {
-                      tableDraft.htmlTable.remove()
-                      activeHtmlTableRef.current = null
-                      setHasActiveHtmlTable(false)
-                      recordRichText()
-                    } else if (tableDraft.range) {
-                      insertMarkdown(() => '', tableDraft.range)
-                      setActiveTableRange(null)
-                    }
-                    setTableDraft(null)
-                  }}
-                >
-                  <Trash2 size={14} />{tr('Supprimer le tableau')}
-                </button>
-              )}
-              <button type="button" className="chip" onClick={() => setTableDraft(null)}>{tr('Annuler')}</button>
-            </div>
-          </section>
         </div>
       )}
 
