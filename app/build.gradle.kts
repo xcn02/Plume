@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.plume.vkmrqp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.7"
+    versionCode = 9
+    versionName = "2.0"
 
     ndk {
       abiFilters += listOf("arm64-v8a")

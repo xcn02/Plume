@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
+import { Download, ExternalLink, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
 import { language, local, saveLanguage, tr, type Language } from './locale'
@@ -427,11 +427,21 @@ export function SettingsView(props: SettingsProps) {
 
       <section className="setting-card credits-card">
         <div className="credits-header">
-          <span className="credits-badge"><ShieldCheck size={18} /> Plume v1.7 · Web</span>
+          <span className="credits-badge"><ShieldCheck size={18} /> Plume v2.0 · Web</span>
         </div>
         <h2>{tr('À propos & Crédits')}</h2>
         <p>{tr('Carnet de notes hors ligne minimaliste : texte enrichi, Markdown, coffre-fort chiffré AES-256 et synchronisation libre.')}</p>
         <p><strong>{tr('Créé par')}</strong> : xcn (xcn02)</p>
+        <div className="setting-actions">
+          <a
+            className="chip"
+            href="https://github.com/xcn02/Plume"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <ExternalLink size={15} /> GitHub · xcn02/Plume
+          </a>
+        </div>
         <p className="subtle">
           <strong>{tr('Technologies & Crédits')}</strong> : React, Vite, Marked, DOMPurify, Turndown, fflate, idb, Lucide Icons, WebCrypto AES-256-GCM, Fraunces · Plus Jakarta Sans · JetBrains Mono.
         </p>

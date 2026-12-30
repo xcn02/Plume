@@ -75,8 +75,8 @@ interface EditorProps {
   onError: (message: string) => void
 }
 
-function IconButton({ label, children, onClick, active = false }: { label: string; children: React.ReactNode; onClick: () => void; active?: boolean }) {
-  return <button type="button" className={`icon-button ${active ? 'active' : ''}`} aria-label={label} title={label} onClick={onClick}>{children}</button>
+function IconButton({ label, children, onClick, active = false, disabled = false }: { label: string; children: React.ReactNode; onClick: () => void; active?: boolean; disabled?: boolean }) {
+  return <button type="button" className={`icon-button ${active ? 'active' : ''}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}>{children}</button>
 }
 
 function noteStyle(note: Note): CSSProperties {
