@@ -146,7 +146,8 @@ sealed class PlumeBlock {
 @SerialName("paragraph")
 data class ParagraphBlock(
     override val id: String = newBlockUuid(),
-    val runs: List<TextRun> = emptyList()
+    val runs: List<TextRun> = emptyList(),
+    val indent: Int = 0
 ) : PlumeBlock()
 
 @Serializable
@@ -176,7 +177,8 @@ data class TableBlock(
 @SerialName("quote")
 data class QuoteBlock(
     override val id: String = newBlockUuid(),
-    val runs: List<TextRun> = emptyList()
+    val runs: List<TextRun> = emptyList(),
+    val indent: Int = 0
 ) : PlumeBlock()
 
 @Serializable

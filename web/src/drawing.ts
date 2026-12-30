@@ -6,6 +6,8 @@ export const DEFAULT_BACKGROUND_ARGB = 0xffffffff
 export const DEFAULT_INK_ARGB = 0xff1e1d1b
 
 export type DrawingTool = 'PEN' | 'PENCIL' | 'HIGHLIGHTER' | 'ERASER'
+export type DrawingGridMode = 'NONE' | 'LINES' | 'GRID'
+export type DrawingEraserMode = 'STROKE' | 'PARTIAL'
 
 export interface DrawingPoint {
   x: number
@@ -26,6 +28,13 @@ export interface DrawingDocument {
   height: number
   backgroundArgb: number
   strokes: DrawingStroke[]
+}
+
+export interface StrokeBounds {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
 }
 
 export function createEmptyDrawingDocument(): DrawingDocument {
@@ -139,6 +148,117 @@ export function decodeDrawing(raw: string): DrawingDocument | null {
   }
 }
 
+function distToSegmentSq(p: DrawingPoint, a: DrawingPoint, b: DrawingPoint): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= 1e-10) {
+    return (p.x - a.x) ** 2 + (p.y - a.y) ** 2
+  }
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+  const projX = a.x + t * dx
+  const projY = a.y + t * dy
+  return (p.x - projX) ** 2 + (p.y - projY) ** 2
+}
+
+export function hitTestStroke(stroke: DrawingStroke, point: DrawingPoint, radius = 0.022): boolean {
+  if (!stroke.points.length) return false
+  const strokePad = stroke.tool === 'HIGHLIGHTER' ? stroke.strokeWidth * 1.4 : stroke.strokeWidth * 0.7
+  const threshold = Math.max(radius, strokePad + 0.01)
+  const thresholdSq = threshold * threshold
+  if (stroke.points.length === 1) {
+    const p = stroke.points[0]
+    return (point.x - p.x) ** 2 + (point.y - p.y) ** 2 <= thresholdSq
+  }
+  for (let i = 1; i < stroke.points.length; i++) {
+    if (distToSegmentSq(point, stroke.points[i - 1], stroke.points[i]) <= thresholdSq) {
+      return true
+    }
+  }
+  return false
+}
+
+export function getStrokeBounds(stroke: DrawingStroke): StrokeBounds | null {
+  if (!stroke.points.length) return null
+  let minX = stroke.points[0].x
+  let maxX = stroke.points[0].x
+  let minY = stroke.points[0].y
+  let maxY = stroke.points[0].y
+  for (let i = 1; i < stroke.points.length; i++) {
+    const p = stroke.points[i]
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  const pad = Math.max(0.006, stroke.tool === 'HIGHLIGHTER' ? stroke.strokeWidth * 1.3 : stroke.strokeWidth * 0.55)
+  return {
+    minX: Math.max(0, minX - pad),
+    minY: Math.max(0, minY - pad),
+    maxX: Math.min(1, maxX + pad),
+    maxY: Math.min(1, maxY + pad),
+  }
+}
+
+export function getSelectionBounds(strokes: DrawingStroke[], selectedIds: Set<string>): StrokeBounds | null {
+  let result: StrokeBounds | null = null
+  for (const stroke of strokes) {
+    if (!selectedIds.has(stroke.id)) continue
+    const b = getStrokeBounds(stroke)
+    if (!b) continue
+    if (!result) {
+      result = { ...b }
+    } else {
+      result.minX = Math.min(result.minX, b.minX)
+      result.minY = Math.min(result.minY, b.minY)
+      result.maxX = Math.max(result.maxX, b.maxX)
+      result.maxY = Math.max(result.maxY, b.maxY)
+    }
+  }
+  return result
+}
+
+export function strokeIntersectsRect(stroke: DrawingStroke, rect: StrokeBounds): boolean {
+  if (!stroke.points.length) return false
+  const left = Math.min(rect.minX, rect.maxX)
+  const right = Math.max(rect.minX, rect.maxX)
+  const top = Math.min(rect.minY, rect.maxY)
+  const bottom = Math.max(rect.minY, rect.maxY)
+  const b = getStrokeBounds(stroke)
+  if (!b) return false
+  if (b.maxX < left || b.minX > right || b.maxY < top || b.minY > bottom) return false
+  for (const p of stroke.points) {
+    if (p.x >= left && p.x <= right && p.y >= top && p.y <= bottom) return true
+  }
+  // Also catch segments passing completely across the selection rect
+  for (let i = 1; i < stroke.points.length; i++) {
+    const a = stroke.points[i - 1]
+    const c = stroke.points[i]
+    const mid = { x: (a.x + c.x) * 0.5, y: (a.y + c.y) * 0.5 }
+    if (mid.x >= left && mid.x <= right && mid.y >= top && mid.y <= bottom) return true
+  }
+  return false
+}
+
+export function translateStrokes(
+  strokes: DrawingStroke[],
+  selectedIds: Set<string>,
+  dx: number,
+  dy: number,
+): DrawingStroke[] {
+  if (!selectedIds.size || (!dx && !dy)) return strokes
+  return strokes.map(stroke => {
+    if (!selectedIds.has(stroke.id)) return stroke
+    return {
+      ...stroke,
+      points: stroke.points.map(p => ({
+        x: Math.max(0, Math.min(1, p.x + dx)),
+        y: Math.max(0, Math.min(1, p.y + dy)),
+      })),
+    }
+  })
+}
+
 export function drawStrokeOnCanvas(
   ctx: CanvasRenderingContext2D,
   stroke: DrawingStroke,
@@ -198,7 +318,7 @@ export function renderDrawingToCanvas(
   doc: DrawingDocument,
   width: number,
   height: number,
-  showGrid = false,
+  gridMode: DrawingGridMode | boolean = 'NONE',
 ): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
@@ -206,18 +326,24 @@ export function renderDrawingToCanvas(
   ctx.fillStyle = argbToCss(doc.backgroundArgb, 1)
   ctx.fillRect(0, 0, width, height)
 
-  if (showGrid) {
+  const resolvedGrid: DrawingGridMode =
+    gridMode === true ? 'GRID' : gridMode === false ? 'NONE' : gridMode
+
+  if (resolvedGrid !== 'NONE') {
     ctx.save()
-    ctx.strokeStyle = 'rgba(120, 114, 102, 0.16)'
+    ctx.strokeStyle = 'rgba(110, 104, 92, 0.2)'
     ctx.lineWidth = Math.max(1, width * 0.0012)
     const step = width / 20
-    for (let x = step; x < width; x += step) {
-      ctx.beginPath()
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, height)
-      ctx.stroke()
+    if (resolvedGrid === 'GRID') {
+      for (let x = step; x < width; x += step) {
+        ctx.beginPath()
+        ctx.moveTo(x, 0)
+        ctx.lineTo(x, height)
+        ctx.stroke()
+      }
     }
-    for (let y = step; y < height; y += step) {
+    const yStep = resolvedGrid === 'LINES' ? width / 16 : step
+    for (let y = yStep; y < height; y += yStep) {
       ctx.beginPath()
       ctx.moveTo(0, y)
       ctx.lineTo(width, y)
@@ -241,7 +367,7 @@ export async function renderDrawingToPngBlob(
   const canvas = document.createElement('canvas')
   canvas.width = safeW
   canvas.height = safeH
-  renderDrawingToCanvas(canvas, doc, safeW, safeH, false)
+  renderDrawingToCanvas(canvas, doc, safeW, safeH, 'NONE')
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!blob || !blob.size) throw new Error('Impossible de générer l’aperçu du dessin.')
   return { blob, width: safeW, height: safeH }

@@ -731,3 +731,69 @@ test('tasks helpers manage checklist tasks across notes and exclude archived/del
     assert.equal(afterDelete.blocks[0].items.length, 1)
   }
 })
+
+const {
+  hitTestStroke,
+  strokeIntersectsRect,
+  translateStrokes,
+} = await import('../src/drawing.ts')
+const {
+  splitRunsAtOffset,
+  splitRunsByLine,
+  extractSelectedLines,
+} = await import('../src/blockDocument.ts')
+
+test('drawing selection helpers hit-test, marquee-intersect, and translate strokes', () => {
+  const s1 = {
+    id: 'st-1',
+    tool: 'PEN' as const,
+    colorArgb: 0xff111111,
+    strokeWidth: 0.004,
+    points: [
+      { x: 0.2, y: 0.2 },
+      { x: 0.4, y: 0.2 },
+    ],
+  }
+  const s2 = {
+    id: 'st-2',
+    tool: 'PEN' as const,
+    colorArgb: 0xffff0000,
+    strokeWidth: 0.004,
+    points: [
+      { x: 0.8, y: 0.8 },
+      { x: 0.9, y: 0.85 },
+    ],
+  }
+  assert.equal(hitTestStroke(s1, { x: 0.3, y: 0.205 }, 0.02), true)
+  assert.equal(hitTestStroke(s1, { x: 0.7, y: 0.7 }, 0.02), false)
+  assert.equal(strokeIntersectsRect(s1, { minX: 0.15, minY: 0.15, maxX: 0.45, maxY: 0.25 }), true)
+  assert.equal(strokeIntersectsRect(s2, { minX: 0.15, minY: 0.15, maxX: 0.45, maxY: 0.25 }), false)
+
+  const moved = translateStrokes([s1, s2], new Set(['st-1']), 0.1, 0.05)
+  assert.ok(Math.abs(moved[0].points[0].x - 0.3) < 1e-6)
+  assert.ok(Math.abs(moved[0].points[0].y - 0.25) < 1e-6)
+  assert.equal(moved[1].points[0].x, 0.8)
+})
+
+test('blockDocument run-splitting helpers preserve marks across line and cursor splits', () => {
+  const runs = [
+    { text: 'Ligne 1\nLig', marks: { bold: true } },
+    { text: 'ne 2\nLigne 3' },
+  ]
+  const [before, after] = splitRunsAtOffset(runs, 11)
+  assert.equal(before.map(r => r.text).join(''), 'Ligne 1\nLig')
+  assert.equal(after.map(r => r.text).join(''), 'ne 2\nLigne 3')
+
+  const lines = splitRunsByLine(runs)
+  assert.equal(lines.length, 3)
+  assert.equal(lines[0][0].text, 'Ligne 1')
+  assert.equal(lines[0][0].marks?.bold, true)
+  assert.equal(lines[1].map(r => r.text).join(''), 'Ligne 2')
+  assert.equal(lines[2][0].text, 'Ligne 3')
+
+  const extracted = extractSelectedLines(runs, 9, 10)
+  assert.equal(extracted.before.map(r => r.text).join(''), 'Ligne 1')
+  assert.equal(extracted.selected.map(r => r.text).join(''), 'Ligne 2')
+  assert.equal(extracted.after.map(r => r.text).join(''), 'Ligne 3')
+})
+

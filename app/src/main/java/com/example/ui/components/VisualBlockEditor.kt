@@ -149,6 +149,12 @@ class BlockEditorController(
     private var activeApplySmartPaste: ((SmartPasteResult) -> Unit)? = null
     private var activeInsertSnippet: ((String) -> Unit)? = null
 
+    fun captureInsertionPoint(): Pair<String?, Int?> {
+        val target = focusTarget ?: return null to null
+        val offset = if (target is BlockFocusTarget.BlockText) currentSelectionRange.min else null
+        return target.blockId to offset
+    }
+
     fun syncExternalDocument(doc: PlumeDocument) {
         if (doc != document) {
             document = doc
@@ -378,26 +384,59 @@ class BlockEditorController(
             return
         }
         val current = document.blocks[idx]
-        val next = when (current) {
+        val mutable = document.blocks.toMutableList()
+        when (current) {
             is HeadingBlock -> {
-                if (current.level == level) {
+                val next = if (current.level == level) {
                     ParagraphBlock(id = current.id, runs = current.runs)
                 } else {
                     current.copy(level = level)
                 }
+                mutable[idx] = next
+                pendingFocusId = next.id
             }
-            is ParagraphBlock -> HeadingBlock(id = current.id, level = level, runs = current.runs)
-            is QuoteBlock -> HeadingBlock(id = current.id, level = level, runs = current.runs)
-            is CalloutBlock -> HeadingBlock(id = current.id, level = level, runs = current.runs)
+            is ParagraphBlock -> {
+                val plain = BlockDocumentCodec.runsPlainText(current.runs)
+                if (plain.contains('\n')) {
+                    val (beforeRuns, selectedRuns, afterRuns) = BlockDocumentCodec.extractSelectedLines(
+                        current.runs,
+                        currentSelectionRange.min,
+                        currentSelectionRange.max
+                    )
+                    val replacements = mutableListOf<PlumeBlock>()
+                    if (beforeRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(id = current.id, runs = beforeRuns, indent = current.indent))
+                    }
+                    val heading = HeadingBlock(level = level, runs = selectedRuns)
+                    replacements.add(heading)
+                    if (afterRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(runs = afterRuns, indent = current.indent))
+                    }
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacements)
+                    pendingFocusId = heading.id
+                } else {
+                    val h = HeadingBlock(id = current.id, level = level, runs = current.runs)
+                    mutable[idx] = h
+                    pendingFocusId = h.id
+                }
+            }
+            is QuoteBlock -> {
+                val h = HeadingBlock(id = current.id, level = level, runs = current.runs)
+                mutable[idx] = h
+                pendingFocusId = h.id
+            }
+            is CalloutBlock -> {
+                val h = HeadingBlock(id = current.id, level = level, runs = current.runs)
+                mutable[idx] = h
+                pendingFocusId = h.id
+            }
             else -> {
                 val h = HeadingBlock(level = level)
                 insertBlockAfterFocus(h, h.id)
                 return
             }
         }
-        val mutable = document.blocks.toMutableList()
-        mutable[idx] = next
-        pendingFocusId = next.id
         updateDocument(document.copy(blocks = mutable))
     }
 
@@ -448,14 +487,42 @@ class BlockEditorController(
                 }
             }
             is ParagraphBlock -> {
-                val item = ListItemData(runs = current.runs)
-                mutable[idx] = ListBlock(id = current.id, style = style, items = listOf(item))
-                pendingFocusId = item.id
+                val plain = BlockDocumentCodec.runsPlainText(current.runs)
+                if (plain.contains('\n') && hasTextSelection) {
+                    val (beforeRuns, selectedRuns, afterRuns) = BlockDocumentCodec.extractSelectedLines(
+                        current.runs,
+                        currentSelectionRange.min,
+                        currentSelectionRange.max
+                    )
+                    val items = BlockDocumentCodec.splitRunsByLine(selectedRuns).map { lineRuns ->
+                        ListItemData(indent = current.indent, runs = lineRuns)
+                    }.ifEmpty { listOf(ListItemData(indent = current.indent)) }
+                    val replacements = mutableListOf<PlumeBlock>()
+                    if (beforeRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(id = current.id, runs = beforeRuns, indent = current.indent))
+                    }
+                    replacements.add(ListBlock(style = style, items = items))
+                    if (afterRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(runs = afterRuns, indent = current.indent))
+                    }
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacements)
+                    pendingFocusId = items.first().id
+                } else {
+                    val lineRuns = BlockDocumentCodec.splitRunsByLine(current.runs)
+                    val items = lineRuns.map { runs ->
+                        ListItemData(indent = current.indent, runs = runs)
+                    }.ifEmpty { listOf(ListItemData(indent = current.indent)) }
+                    mutable[idx] = ListBlock(id = current.id, style = style, items = items)
+                    pendingFocusId = items.first().id
+                }
             }
             is HeadingBlock -> {
-                val item = ListItemData(runs = current.runs)
-                mutable[idx] = ListBlock(id = current.id, style = style, items = listOf(item))
-                pendingFocusId = item.id
+                val lineRuns = BlockDocumentCodec.splitRunsByLine(current.runs)
+                val items = lineRuns.map { runs -> ListItemData(runs = runs) }
+                    .ifEmpty { listOf(ListItemData()) }
+                mutable[idx] = ListBlock(id = current.id, style = style, items = items)
+                pendingFocusId = items.first().id
             }
             else -> {
                 val item = ListItemData()
@@ -468,19 +535,35 @@ class BlockEditorController(
     }
 
     fun adjustFocusedListIndent(delta: Int) {
-        val target = focusTarget as? BlockFocusTarget.ListItem ?: return
+        val target = focusTarget ?: return
         val idx = document.blocks.indexOfFirst { it.id == target.blockId }
-        val block = document.blocks.getOrNull(idx) as? ListBlock ?: return
-        val updatedItems = block.items.map { item ->
-            if (item.id == target.itemId) {
-                item.copy(indent = (item.indent + delta).coerceIn(0, 4))
-            } else {
-                item
+        val block = document.blocks.getOrNull(idx) ?: return
+        val mutable = document.blocks.toMutableList()
+        when {
+            target is BlockFocusTarget.ListItem && block is ListBlock -> {
+                val updatedItems = block.items.map { item ->
+                    if (item.id == target.itemId) {
+                        item.copy(indent = (item.indent + delta).coerceIn(0, 4))
+                    } else {
+                        item
+                    }
+                }
+                mutable[idx] = block.copy(items = updatedItems)
+                updateDocument(document.copy(blocks = mutable))
+            }
+            block is ParagraphBlock -> {
+                val nextIndent = (block.indent + delta).coerceIn(0, 4)
+                if (nextIndent == block.indent) return
+                mutable[idx] = block.copy(indent = nextIndent)
+                updateDocument(document.copy(blocks = mutable))
+            }
+            block is QuoteBlock -> {
+                val nextIndent = (block.indent + delta).coerceIn(0, 4)
+                if (nextIndent == block.indent) return
+                mutable[idx] = block.copy(indent = nextIndent)
+                updateDocument(document.copy(blocks = mutable))
             }
         }
-        val mutable = document.blocks.toMutableList()
-        mutable[idx] = block.copy(items = updatedItems)
-        updateDocument(document.copy(blocks = mutable))
     }
 
     fun toggleQuoteBlock() {
@@ -536,30 +619,54 @@ class BlockEditorController(
                     CalloutTone.WARNING -> CalloutTone.INFO
                 }
                 mutable[idx] = current.copy(tone = nextTone)
+                updateDocument(document.copy(blocks = mutable))
             }
             is ParagraphBlock -> {
-                val c = CalloutBlock(id = current.id, tone = tone, runs = current.runs)
-                mutable[idx] = c
-                pendingFocusId = c.id
+                val plain = BlockDocumentCodec.runsPlainText(current.runs)
+                if (plain.isBlank()) {
+                    val c = CalloutBlock(id = current.id, tone = tone)
+                    mutable[idx] = c
+                    pendingFocusId = c.id
+                    updateDocument(document.copy(blocks = mutable))
+                } else if (hasTextSelection) {
+                    val selMin = currentSelectionRange.min.coerceIn(0, plain.length)
+                    val selMax = currentSelectionRange.max.coerceIn(selMin, plain.length)
+                    val (beforeRuns, restRuns) = BlockDocumentCodec.splitRunsAtOffset(current.runs, selMin)
+                    val (selectedRuns, afterRuns) = BlockDocumentCodec.splitRunsAtOffset(restRuns, selMax - selMin)
+                    val replacements = mutableListOf<PlumeBlock>()
+                    if (beforeRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(id = current.id, runs = beforeRuns, indent = current.indent))
+                    }
+                    val c = CalloutBlock(tone = tone, runs = selectedRuns)
+                    replacements.add(c)
+                    if (afterRuns.isNotEmpty()) {
+                        replacements.add(ParagraphBlock(runs = afterRuns, indent = current.indent))
+                    }
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacements)
+                    pendingFocusId = c.id
+                    updateDocument(document.copy(blocks = mutable))
+                } else {
+                    val c = CalloutBlock(tone = tone)
+                    insertBlocksAtCursor(listOf(c), focusId = c.id, ensureTrailingParagraph = true)
+                }
             }
             else -> {
                 val c = CalloutBlock(tone = tone)
                 insertBlockAfterFocus(c, c.id)
-                return
             }
         }
-        updateDocument(document.copy(blocks = mutable))
     }
 
     fun insertCodeBlock() {
         val code = CodeBlock()
-        insertBlockAfterFocus(code, focusId = code.id)
+        insertBlocksAtCursor(listOf(code), focusId = code.id, ensureTrailingParagraph = true)
     }
 
     fun insertDividerBlock() {
         val divider = DividerBlock()
         val trailing = ParagraphBlock()
-        insertBlocksAfterFocus(listOf(divider, trailing), focusId = trailing.id)
+        insertBlocksAtCursor(listOf(divider, trailing), focusId = trailing.id, ensureTrailingParagraph = false)
     }
 
     fun insertDefaultTable() {
@@ -571,7 +678,7 @@ class BlockEditorController(
         }
         val table = TableBlock(rows = rows)
         val firstCellId = rows.firstOrNull()?.cells?.firstOrNull()?.id
-        insertBlockAfterFocus(table, focusId = firstCellId)
+        insertBlocksAtCursor(listOf(table), focusId = firstCellId, ensureTrailingParagraph = false)
     }
 
     fun addTableRow(blockId: String? = focusTarget?.blockId) {
@@ -655,6 +762,63 @@ class BlockEditorController(
 
     fun insertBlockAfterFocus(block: PlumeBlock, focusId: String? = null) {
         insertBlocksAfterFocus(listOf(block), focusId)
+    }
+
+    fun insertBlocksAtCursor(
+        blocks: List<PlumeBlock>,
+        focusId: String? = null,
+        ensureTrailingParagraph: Boolean = false
+    ) {
+        if (blocks.isEmpty()) return
+        val mutable = document.blocks.toMutableList()
+        val target = focusTarget
+        val idx = if (target != null) mutable.indexOfFirst { it.id == target.blockId } else -1
+        if (idx >= 0 && target is BlockFocusTarget.BlockText) {
+            val cur = mutable[idx]
+            if (cur is ParagraphBlock) {
+                val plain = BlockDocumentCodec.runsPlainText(cur.runs)
+                if (plain.isBlank()) {
+                    val replacements = if (ensureTrailingParagraph && blocks.none { it is ParagraphBlock }) {
+                        blocks + ParagraphBlock(indent = cur.indent)
+                    } else {
+                        blocks
+                    }
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacements)
+                    pendingFocusId = focusId
+                    updateDocument(document.copy(blocks = mutable))
+                    return
+                }
+                val offset = currentSelectionRange.min.coerceIn(0, plain.length)
+                val (beforeRaw, afterRaw) = BlockDocumentCodec.splitRunsAtOffset(cur.runs, offset)
+                val beforeTrim = if (offset > 0 && BlockDocumentCodec.runsPlainText(beforeRaw).endsWith('\n')) {
+                    BlockDocumentCodec.splitRunsAtOffset(beforeRaw, BlockDocumentCodec.runsPlainText(beforeRaw).length - 1).first
+                } else {
+                    beforeRaw
+                }
+                val afterTrim = if (BlockDocumentCodec.runsPlainText(afterRaw).startsWith('\n')) {
+                    BlockDocumentCodec.splitRunsAtOffset(afterRaw, 1).second
+                } else {
+                    afterRaw
+                }
+                val replacements = mutableListOf<PlumeBlock>()
+                if (BlockDocumentCodec.runsPlainText(beforeTrim).isNotEmpty()) {
+                    replacements.add(ParagraphBlock(id = cur.id, runs = beforeTrim, indent = cur.indent))
+                }
+                replacements.addAll(blocks)
+                if (BlockDocumentCodec.runsPlainText(afterTrim).isNotEmpty()) {
+                    replacements.add(ParagraphBlock(runs = afterTrim, indent = cur.indent))
+                } else if (ensureTrailingParagraph && blocks.none { it is ParagraphBlock }) {
+                    replacements.add(ParagraphBlock(indent = cur.indent))
+                }
+                mutable.removeAt(idx)
+                mutable.addAll(idx, replacements)
+                pendingFocusId = focusId
+                updateDocument(document.copy(blocks = mutable))
+                return
+            }
+        }
+        insertBlocksAfterFocus(blocks, focusId)
     }
 
     fun insertBlocksAfterFocus(blocks: List<PlumeBlock>, focusId: String? = null) {
@@ -780,7 +944,7 @@ fun VisualBlockEditor(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
+                                    .padding(start = (block.indent.coerceIn(0, 4) * 20).dp, top = 2.dp, bottom = 2.dp)
                             )
                         }
 
@@ -1074,6 +1238,7 @@ fun VisualBlockEditor(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(start = (block.indent.coerceIn(0, 4) * 20).dp)
                                     .height(IntrinsicSize.Min)
                                     .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f))

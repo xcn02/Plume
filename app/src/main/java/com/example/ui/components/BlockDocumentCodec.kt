@@ -97,6 +97,88 @@ object BlockDocumentCodec {
         return out
     }
 
+    fun splitRunsAtOffset(runs: List<TextRun>, offset: Int): Pair<List<TextRun>, List<TextRun>> {
+        val totalLen = runs.sumOf { it.text.length }
+        val clamped = offset.coerceIn(0, totalLen)
+        val before = mutableListOf<TextRun>()
+        val after = mutableListOf<TextRun>()
+        var cursor = 0
+        for (run in runs) {
+            if (run.text.isEmpty()) continue
+            val start = cursor
+            val end = cursor + run.text.length
+            when {
+                end <= clamped -> before.add(run)
+                start >= clamped -> after.add(run)
+                else -> {
+                    val splitIdx = clamped - start
+                    val left = run.text.substring(0, splitIdx)
+                    val right = run.text.substring(splitIdx)
+                    if (left.isNotEmpty()) before.add(run.copy(text = left))
+                    if (right.isNotEmpty()) after.add(run.copy(text = right))
+                }
+            }
+            cursor = end
+        }
+        return mergeAdjacentRuns(before) to mergeAdjacentRuns(after)
+    }
+
+    fun splitRunsByLine(runs: List<TextRun>): List<List<TextRun>> {
+        val lines = mutableListOf<MutableList<TextRun>>(mutableListOf())
+        for (run in runs) {
+            if (run.text.isEmpty()) continue
+            var start = 0
+            while (start <= run.text.length) {
+                val nl = run.text.indexOf('\n', start)
+                if (nl < 0) {
+                    val tail = run.text.substring(start)
+                    if (tail.isNotEmpty()) {
+                        lines.last().add(run.copy(text = tail))
+                    }
+                    break
+                } else {
+                    val seg = run.text.substring(start, nl)
+                    if (seg.isNotEmpty()) {
+                        lines.last().add(run.copy(text = seg))
+                    }
+                    lines.add(mutableListOf())
+                    start = nl + 1
+                }
+            }
+        }
+        return lines.map { mergeAdjacentRuns(it) }
+    }
+
+    fun extractSelectedLines(
+        runs: List<TextRun>,
+        selStart: Int,
+        selEnd: Int
+    ): Triple<List<TextRun>, List<TextRun>, List<TextRun>> {
+        val full = runsPlainText(runs)
+        val len = full.length
+        val sMin = minOf(selStart, selEnd).coerceIn(0, len)
+        val sMax = maxOf(selStart, selEnd).coerceIn(sMin, len)
+        val lineStart = if (sMin == 0) 0 else (full.lastIndexOf('\n', sMin - 1) + 1)
+        val effectiveEnd = if (sMax > sMin && full.getOrNull(sMax - 1) == '\n') sMax - 1 else sMax
+        val lineEndRaw = full.indexOf('\n', effectiveEnd)
+        val lineEnd = if (lineEndRaw < 0) len else lineEndRaw
+
+        val (beforeWithNl, rest) = splitRunsAtOffset(runs, lineStart)
+        val (selected, afterWithNl) = splitRunsAtOffset(rest, (lineEnd - lineStart).coerceAtLeast(0))
+
+        val trimmedBefore = if (lineStart > 0) {
+            splitRunsAtOffset(beforeWithNl, (lineStart - 1).coerceAtLeast(0)).first
+        } else {
+            emptyList()
+        }
+        val trimmedAfter = if (lineEnd < len) {
+            splitRunsAtOffset(afterWithNl, 1).second
+        } else {
+            emptyList()
+        }
+        return Triple(trimmedBefore, selected, trimmedAfter)
+    }
+
     fun runsToRichSpans(runs: List<TextRun>): Pair<String, List<RichSpan>> {
         val sb = StringBuilder()
         val spans = mutableListOf<RichSpan>()

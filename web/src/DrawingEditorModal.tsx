@@ -1,5 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, Eraser, Grid3X3, Highlighter, Pen, Pencil, Redo2, Trash2, Undo2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Check,
+  Eraser,
+  Grid3X3,
+  Highlighter,
+  Minus,
+  MousePointerClick,
+  Pen,
+  Pencil,
+  Plus,
+  Redo2,
+  Rows3,
+  SquareDashedMousePointer,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react'
 import {
   DRAWING_PALETTE,
   DRAWING_WIDTH_PRESETS,
@@ -7,15 +23,24 @@ import {
   createEmptyDrawingDocument,
   cssToArgb,
   encodeDrawing,
+  getSelectionBounds,
+  hitTestStroke,
   newStrokeId,
   renderDrawingToCanvas,
   renderDrawingToPngBlob,
+  strokeIntersectsRect,
+  translateStrokes,
   type DrawingDocument,
+  type DrawingEraserMode,
+  type DrawingGridMode,
   type DrawingPoint,
   type DrawingStroke,
   type DrawingTool,
+  type StrokeBounds,
 } from './drawing'
 import { tr } from './locale'
+
+type EditorDrawingTool = DrawingTool | 'SELECT'
 
 export interface DrawingEditorModalProps {
   initialDocument?: DrawingDocument | null
@@ -30,36 +55,89 @@ export function DrawingEditorModal({
   onSave,
   onClose,
 }: DrawingEditorModalProps) {
-  const [doc, setDoc] = useState<DrawingDocument>(() => initialDocument ? { ...initialDocument, strokes: [...initialDocument.strokes] } : createEmptyDrawingDocument())
-  const [redoStack, setRedoStack] = useState<DrawingStroke[]>([])
-  const [tool, setTool] = useState<DrawingTool>('PEN')
+  const [doc, setDoc] = useState<DrawingDocument>(() =>
+    initialDocument ? { ...initialDocument, strokes: [...initialDocument.strokes] } : createEmptyDrawingDocument(),
+  )
+  const [undoStack, setUndoStack] = useState<DrawingStroke[][]>([])
+  const [redoStack, setRedoStack] = useState<DrawingStroke[][]>([])
+  const [tool, setTool] = useState<EditorDrawingTool>('PEN')
+  const [eraserMode, setEraserMode] = useState<DrawingEraserMode>('STROKE')
   const [colorHex, setColorHex] = useState<string>(DRAWING_PALETTE[0])
   const [strokeWidth, setStrokeWidth] = useState<number>(DRAWING_WIDTH_PRESETS[1].value)
-  const [showGrid, setShowGrid] = useState<boolean>(false)
+  const [gridMode, setGridMode] = useState<DrawingGridMode>('NONE')
+  const [showGridMenu, setShowGridMenu] = useState(false)
+  const [zoom, setZoom] = useState<number>(1)
   const [title, setTitle] = useState<string>(initialTitle)
   const [confirmClear, setConfirmClear] = useState<boolean>(false)
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [marquee, setMarquee] = useState<StrokeBounds | null>(null)
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 })
 
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const activeStrokeRef = useRef<DrawingStroke | null>(null)
   const pointerIdRef = useRef<number | null>(null)
+  const docBeforeEraseRef = useRef<DrawingStroke[] | null>(null)
+  const eraseChangedRef = useRef<boolean>(false)
+  const dragModeRef = useRef<'none' | 'draw' | 'erase-stroke' | 'select-marquee' | 'move-selection'>('none')
+  const dragOriginRef = useRef<DrawingPoint | null>(null)
+  const moveSnapshotRef = useRef<DrawingStroke[] | null>(null)
+  const docRef = useRef(doc)
+  docRef.current = doc
 
-  const redraw = useCallback((currentDoc: DrawingDocument, active?: DrawingStroke | null) => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const width = canvas.width
-    const height = canvas.height
-    const renderDoc = active ? { ...currentDoc, strokes: [...currentDoc.strokes, active] } : currentDoc
-    renderDrawingToCanvas(canvas, renderDoc, width, height, showGrid)
-  }, [showGrid])
+  const selectionBounds = useMemo(
+    () => (selectedIds.size > 0 ? getSelectionBounds(doc.strokes, selectedIds) : null),
+    [doc.strokes, selectedIds],
+  )
+
+  const ratio = (doc.height || 1500) / Math.max(1, doc.width || 1200)
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const measure = () => {
+      setStageSize({ w: Math.max(240, el.clientWidth - 28), h: Math.max(200, el.clientHeight - 28) })
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const fitWidth = useMemo(() => {
+    const byHeight = stageSize.h / ratio
+    return Math.max(200, Math.min(stageSize.w, byHeight))
+  }, [stageSize, ratio])
+
+  const displayWidth = Math.round(fitWidth * zoom)
+  const displayHeight = Math.round(displayWidth * ratio)
+
+  const pushUndo = useCallback((snapshot: DrawingStroke[]) => {
+    setUndoStack(prev => [...prev.slice(-49), snapshot])
+    setRedoStack([])
+  }, [])
+
+  const redraw = useCallback(
+    (currentDoc: DrawingDocument, active?: DrawingStroke | null) => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const renderDoc = active ? { ...currentDoc, strokes: [...currentDoc.strokes, active] } : currentDoc
+      renderDrawingToCanvas(canvas, renderDoc, canvas.width, canvas.height, gridMode)
+    },
+    [gridMode],
+  )
 
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const dpr = Math.min(2, window.devicePixelRatio || 1)
-    const ratio = (doc.height || 1500) / Math.max(1, doc.width || 1200)
-    const baseW = Math.min(960, Math.max(540, Math.round(window.innerWidth * 0.92)))
+    const baseW = Math.min(1200, Math.max(680, Math.round(fitWidth)))
     const nextW = Math.round(baseW * dpr)
     const nextH = Math.round(nextW * ratio)
     if (canvas.width !== nextW || canvas.height !== nextH) {
@@ -67,39 +145,61 @@ export function DrawingEditorModal({
       canvas.height = nextH
     }
     redraw(doc, activeStrokeRef.current)
-  }, [doc, redraw])
+  }, [doc, fitWidth, ratio, redraw])
+
+  const handleUndo = useCallback(() => {
+    setUndoStack(prev => {
+      if (!prev.length) return prev
+      const previousStrokes = prev[prev.length - 1]
+      setRedoStack(r => [...r, docRef.current.strokes])
+      setDoc(current => ({ ...current, strokes: previousStrokes }))
+      setSelectedIds(new Set())
+      return prev.slice(0, -1)
+    })
+  }, [])
+
+  const handleRedo = useCallback(() => {
+    setRedoStack(prev => {
+      if (!prev.length) return prev
+      const nextStrokes = prev[prev.length - 1]
+      setUndoStack(u => [...u, docRef.current.strokes])
+      setDoc(current => ({ ...current, strokes: nextStrokes }))
+      setSelectedIds(new Set())
+      return prev.slice(0, -1)
+    })
+  }, [])
+
+  const handleDeleteSelection = useCallback(() => {
+    if (!selectedIds.size) return
+    pushUndo(docRef.current.strokes)
+    setDoc(current => ({
+      ...current,
+      strokes: current.strokes.filter(s => !selectedIds.has(s.id)),
+    }))
+    setSelectedIds(new Set())
+  }, [pushUndo, selectedIds])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
       if (event.key === 'Escape' && !saving) {
-        onClose()
-      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+        if (selectedIds.size > 0) setSelectedIds(new Set())
+        else onClose()
+      } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedIds.size > 0) {
         event.preventDefault()
-        if (event.shiftKey) {
-          setRedoStack(prev => {
-            if (!prev.length) return prev
-            const next = prev[prev.length - 1]
-            setDoc(current => ({ ...current, strokes: [...current.strokes, next] }))
-            return prev.slice(0, -1)
-          })
-        } else {
-          setDoc(current => {
-            if (!current.strokes.length) return current
-            const popped = current.strokes[current.strokes.length - 1]
-            setRedoStack(prev => [...prev, popped])
-            return { ...current, strokes: current.strokes.slice(0, -1) }
-          })
-        }
+        handleDeleteSelection()
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) handleRedo()
+        else handleUndo()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose, saving])
+  }, [handleDeleteSelection, handleRedo, handleUndo, onClose, saving, selectedIds.size])
 
   const pointFromEvent = (event: React.PointerEvent<HTMLCanvasElement>): DrawingPoint => {
-    const canvas = event.currentTarget
-    const rect = canvas.getBoundingClientRect()
+    const rect = event.currentTarget.getBoundingClientRect()
     const x = (event.clientX - rect.left) / Math.max(1, rect.width)
     const y = (event.clientY - rect.top) / Math.max(1, rect.height)
     return {
@@ -108,12 +208,55 @@ export function DrawingEditorModal({
     }
   }
 
+  const eraseStrokesAt = (point: DrawingPoint) => {
+    setDoc(current => {
+      const remaining = current.strokes.filter(s => !hitTestStroke(s, point, 0.025))
+      if (remaining.length === current.strokes.length) return current
+      eraseChangedRef.current = true
+      return { ...current, strokes: remaining }
+    })
+  }
+
   const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (saving || pointerIdRef.current !== null) return
     event.preventDefault()
+    setShowGridMenu(false)
+    setConfirmClear(false)
     event.currentTarget.setPointerCapture(event.pointerId)
     pointerIdRef.current = event.pointerId
     const p = pointFromEvent(event)
+
+    if (tool === 'SELECT') {
+      if (
+        selectionBounds &&
+        p.x >= selectionBounds.minX &&
+        p.x <= selectionBounds.maxX &&
+        p.y >= selectionBounds.minY &&
+        p.y <= selectionBounds.maxY
+      ) {
+        dragModeRef.current = 'move-selection'
+        dragOriginRef.current = p
+        moveSnapshotRef.current = docRef.current.strokes
+        return
+      }
+      // Single click on a stroke selects it directly
+      dragModeRef.current = 'select-marquee'
+      dragOriginRef.current = p
+      setMarquee({ minX: p.x, minY: p.y, maxX: p.x, maxY: p.y })
+      return
+    }
+
+    setSelectedIds(new Set())
+
+    if (tool === 'ERASER' && eraserMode === 'STROKE') {
+      dragModeRef.current = 'erase-stroke'
+      docBeforeEraseRef.current = docRef.current.strokes
+      eraseChangedRef.current = false
+      eraseStrokesAt(p)
+      return
+    }
+
+    dragModeRef.current = 'draw'
     const stroke: DrawingStroke = {
       id: newStrokeId(),
       tool,
@@ -122,54 +265,108 @@ export function DrawingEditorModal({
       points: [p],
     }
     activeStrokeRef.current = stroke
-    setConfirmClear(false)
     redraw(doc, stroke)
   }
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (pointerIdRef.current !== event.pointerId || !activeStrokeRef.current) return
+    if (pointerIdRef.current !== event.pointerId) return
     event.preventDefault()
     const p = pointFromEvent(event)
-    const prevPoints = activeStrokeRef.current.points
-    const last = prevPoints[prevPoints.length - 1]
-    if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.002) return
-    const updated: DrawingStroke = {
-      ...activeStrokeRef.current,
-      points: [...prevPoints, p],
+
+    if (dragModeRef.current === 'erase-stroke') {
+      eraseStrokesAt(p)
+      return
     }
-    activeStrokeRef.current = updated
-    redraw(doc, updated)
+
+    if (dragModeRef.current === 'select-marquee' && dragOriginRef.current) {
+      setMarquee({
+        minX: dragOriginRef.current.x,
+        minY: dragOriginRef.current.y,
+        maxX: p.x,
+        maxY: p.y,
+      })
+      return
+    }
+
+    if (dragModeRef.current === 'move-selection' && dragOriginRef.current && moveSnapshotRef.current) {
+      const dx = p.x - dragOriginRef.current.x
+      const dy = p.y - dragOriginRef.current.y
+      setDoc(current => ({
+        ...current,
+        strokes: translateStrokes(moveSnapshotRef.current!, selectedIds, dx, dy),
+      }))
+      return
+    }
+
+    if (dragModeRef.current === 'draw' && activeStrokeRef.current) {
+      const prevPoints = activeStrokeRef.current.points
+      const last = prevPoints[prevPoints.length - 1]
+      if (last && Math.hypot(p.x - last.x, p.y - last.y) < 0.002) return
+      const updated: DrawingStroke = {
+        ...activeStrokeRef.current,
+        points: [...prevPoints, p],
+      }
+      activeStrokeRef.current = updated
+      redraw(doc, updated)
+    }
   }
 
-  const finishStroke = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (pointerIdRef.current !== event.pointerId || !activeStrokeRef.current) return
+  const finishPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pointerIdRef.current !== event.pointerId) return
     event.preventDefault()
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    const committed = activeStrokeRef.current
-    activeStrokeRef.current = null
+    const mode = dragModeRef.current
+    dragModeRef.current = 'none'
     pointerIdRef.current = null
-    setDoc(current => ({ ...current, strokes: [...current.strokes, committed] }))
-    setRedoStack([])
-  }
 
-  const handleUndo = () => {
-    setDoc(current => {
-      if (!current.strokes.length) return current
-      const popped = current.strokes[current.strokes.length - 1]
-      setRedoStack(prev => [...prev, popped])
-      return { ...current, strokes: current.strokes.slice(0, -1) }
-    })
-  }
+    if (mode === 'erase-stroke') {
+      if (eraseChangedRef.current && docBeforeEraseRef.current) {
+        pushUndo(docBeforeEraseRef.current)
+      }
+      docBeforeEraseRef.current = null
+      eraseChangedRef.current = false
+      return
+    }
 
-  const handleRedo = () => {
-    setRedoStack(prev => {
-      if (!prev.length) return prev
-      const next = prev[prev.length - 1]
-      setDoc(current => ({ ...current, strokes: [...current.strokes, next] }))
-      return prev.slice(0, -1)
-    })
+    if (mode === 'select-marquee' && marquee) {
+      const w = Math.abs(marquee.maxX - marquee.minX)
+      const h = Math.abs(marquee.maxY - marquee.minY)
+      if (w < 0.012 && h < 0.012) {
+        const hit = [...docRef.current.strokes].reverse().find(s => s.tool !== 'ERASER' && hitTestStroke(s, { x: marquee.minX, y: marquee.minY }, 0.024))
+        setSelectedIds(hit ? new Set([hit.id]) : new Set())
+      } else {
+        const nextIds = new Set<string>()
+        for (const s of docRef.current.strokes) {
+          if (s.tool !== 'ERASER' && strokeIntersectsRect(s, marquee)) {
+            nextIds.add(s.id)
+          }
+        }
+        setSelectedIds(nextIds)
+      }
+      setMarquee(null)
+      dragOriginRef.current = null
+      return
+    }
+
+    if (mode === 'move-selection') {
+      const snapshot = moveSnapshotRef.current
+      const p = pointFromEvent(event)
+      if (snapshot && dragOriginRef.current && Math.hypot(p.x - dragOriginRef.current.x, p.y - dragOriginRef.current.y) > 0.002) {
+        pushUndo(snapshot)
+      }
+      moveSnapshotRef.current = null
+      dragOriginRef.current = null
+      return
+    }
+
+    if (mode === 'draw' && activeStrokeRef.current) {
+      const committed = activeStrokeRef.current
+      activeStrokeRef.current = null
+      pushUndo(docRef.current.strokes)
+      setDoc(current => ({ ...current, strokes: [...current.strokes, committed] }))
+    }
   }
 
   const handleClear = () => {
@@ -177,8 +374,9 @@ export function DrawingEditorModal({
       setConfirmClear(true)
       return
     }
+    if (doc.strokes.length) pushUndo(doc.strokes)
     setDoc(current => ({ ...current, strokes: [] }))
-    setRedoStack([])
+    setSelectedIds(new Set())
     setConfirmClear(false)
   }
 
@@ -196,12 +394,26 @@ export function DrawingEditorModal({
     }
   }
 
-  const tools: { id: DrawingTool; label: string; icon: typeof Pen }[] = [
+  const adjustZoom = (delta: number) => {
+    setZoom(prev => Math.max(0.5, Math.min(3, Number((prev + delta).toFixed(2)))))
+  }
+
+  const tools: { id: EditorDrawingTool; label: string; icon: typeof Pen }[] = [
     { id: 'PEN', label: tr('Stylo'), icon: Pen },
     { id: 'PENCIL', label: tr('Crayon'), icon: Pencil },
     { id: 'HIGHLIGHTER', label: tr('Surligneur'), icon: Highlighter },
     { id: 'ERASER', label: tr('Gomme'), icon: Eraser },
+    { id: 'SELECT', label: tr('Sélection'), icon: SquareDashedMousePointer },
   ]
+
+  const normMarquee = marquee
+    ? {
+        left: Math.min(marquee.minX, marquee.maxX) * 100,
+        top: Math.min(marquee.minY, marquee.maxY) * 100,
+        width: Math.abs(marquee.maxX - marquee.minX) * 100,
+        height: Math.abs(marquee.maxY - marquee.minY) * 100,
+      }
+    : null
 
   return (
     <div className="modal-backdrop drawing-modal-backdrop" role="dialog" aria-modal="true" aria-label={tr('Éditeur de dessin')}>
@@ -231,7 +443,7 @@ export function DrawingEditorModal({
               type="button"
               className="icon-button"
               onClick={handleUndo}
-              disabled={!doc.strokes.length || saving}
+              disabled={!undoStack.length || saving}
               title={tr('Annuler')}
               aria-label={tr('Annuler')}
               data-testid="drawing_undo_button"
@@ -249,17 +461,47 @@ export function DrawingEditorModal({
             >
               <Redo2 size={18} />
             </button>
-            <button
-              type="button"
-              className={`icon-button${showGrid ? ' active-toggle' : ''}`}
-              onClick={() => setShowGrid(v => !v)}
-              title={tr('Afficher la grille')}
-              aria-label={tr('Afficher la grille')}
-              aria-pressed={showGrid}
-              data-testid="drawing_grid_button"
-            >
-              <Grid3X3 size={18} />
-            </button>
+            <div className="menu-anchor">
+              <button
+                type="button"
+                className={`icon-button${gridMode !== 'NONE' ? ' active-toggle' : ''}`}
+                onClick={() => setShowGridMenu(v => !v)}
+                title={tr('Afficher la grille')}
+                aria-label={tr('Afficher la grille')}
+                aria-expanded={showGridMenu}
+                data-testid="drawing_grid_button"
+              >
+                {gridMode === 'LINES' ? <Rows3 size={18} /> : <Grid3X3 size={18} />}
+              </button>
+              {showGridMenu && (
+                <div className="dropdown drawing-grid-dropdown" role="menu">
+                  <button
+                    type="button"
+                    className={gridMode === 'NONE' ? 'active' : undefined}
+                    onClick={() => { setGridMode('NONE'); setShowGridMenu(false) }}
+                  >
+                    <MousePointerClick size={15} />
+                    <span>{tr('Sans grille')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={gridMode === 'LINES' ? 'active' : undefined}
+                    onClick={() => { setGridMode('LINES'); setShowGridMenu(false) }}
+                  >
+                    <Rows3 size={15} />
+                    <span>{tr('Lignes')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={gridMode === 'GRID' ? 'active' : undefined}
+                    onClick={() => { setGridMode('GRID'); setShowGridMenu(false) }}
+                  >
+                    <Grid3X3 size={15} />
+                    <span>{tr('Carreaux')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               className={`icon-button${confirmClear ? ' danger-armed' : ''}`}
@@ -284,19 +526,110 @@ export function DrawingEditorModal({
           </div>
         </header>
 
-        {error && <p className="inline-error drawing-error">{error}</p>}
+        <div className="drawing-stage-wrap">
+          {error && <p className="inline-error drawing-error">{error}</p>}
+          <div
+            ref={stageRef}
+            className="drawing-stage"
+            onWheel={event => {
+              if (event.ctrlKey || event.metaKey) {
+                event.preventDefault()
+                adjustZoom(event.deltaY < 0 ? 0.15 : -0.15)
+              }
+            }}
+          >
+            <div
+              className="drawing-canvas-frame"
+              style={{
+                width: `${displayWidth}px`,
+                height: `${displayHeight}px`,
+                backgroundColor: argbToCss(doc.backgroundArgb, 1),
+              }}
+            >
+              <canvas
+                ref={canvasRef}
+                className={`drawing-canvas tool-${tool.toLowerCase()}`}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={finishPointer}
+                onPointerCancel={finishPointer}
+                data-testid="drawing_canvas"
+              />
+              {normMarquee && (
+                <div
+                  className="drawing-selection-marquee"
+                  style={{
+                    left: `${normMarquee.left}%`,
+                    top: `${normMarquee.top}%`,
+                    width: `${normMarquee.width}%`,
+                    height: `${normMarquee.height}%`,
+                  }}
+                />
+              )}
+              {selectionBounds && (
+                <div
+                  className="drawing-selection-box"
+                  style={{
+                    left: `${selectionBounds.minX * 100}%`,
+                    top: `${selectionBounds.minY * 100}%`,
+                    width: `${(selectionBounds.maxX - selectionBounds.minX) * 100}%`,
+                    height: `${(selectionBounds.maxY - selectionBounds.minY) * 100}%`,
+                  }}
+                >
+                  <div
+                    className="drawing-selection-actions"
+                    onPointerDown={e => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelection}
+                      data-testid="drawing_selection_delete"
+                    >
+                      <Trash2 size={14} />
+                      <span>{tr('Supprimer')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={tr('Fermer')}
+                      onClick={() => setSelectedIds(new Set())}
+                      data-testid="drawing_selection_clear"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
 
-        <div className="drawing-stage">
-          <div className="drawing-canvas-frame" style={{ backgroundColor: argbToCss(doc.backgroundArgb, 1) }}>
-            <canvas
-              ref={canvasRef}
-              className={`drawing-canvas tool-${tool.toLowerCase()}`}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={finishStroke}
-              onPointerCancel={finishStroke}
-              data-testid="drawing_canvas"
-            />
+          <div className="drawing-zoom-pill" role="group" aria-label={tr('Zoom')}>
+            <button
+              type="button"
+              onClick={() => adjustZoom(-0.2)}
+              disabled={zoom <= 0.5}
+              aria-label={tr('Dézoomer')}
+              data-testid="drawing_zoom_out"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              className="drawing-zoom-value"
+              onClick={() => setZoom(1)}
+              title={tr('Réinitialiser le zoom')}
+              data-testid="drawing_zoom_reset"
+            >
+              {`${Math.round(zoom * 100)}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustZoom(0.2)}
+              disabled={zoom >= 3}
+              aria-label={tr('Zoomer')}
+              data-testid="drawing_zoom_in"
+            >
+              <Plus size={14} />
+            </button>
           </div>
         </div>
 
@@ -307,7 +640,10 @@ export function DrawingEditorModal({
                 key={id}
                 type="button"
                 className={`drawing-tool-btn${tool === id ? ' active' : ''}`}
-                onClick={() => setTool(id)}
+                onClick={() => {
+                  setTool(id)
+                  if (id !== 'SELECT') setSelectedIds(new Set())
+                }}
                 title={label}
                 aria-label={label}
                 aria-pressed={tool === id}
@@ -319,50 +655,77 @@ export function DrawingEditorModal({
             ))}
           </div>
 
-          <div className="drawing-divider" aria-hidden="true" />
+          {tool === 'ERASER' && (
+            <>
+              <div className="drawing-divider" aria-hidden="true" />
+              <div className="drawing-tool-group" role="group" aria-label={tr('Mode gomme')}>
+                <button
+                  type="button"
+                  className={`drawing-tool-btn${eraserMode === 'STROKE' ? ' active' : ''}`}
+                  onClick={() => setEraserMode('STROKE')}
+                  data-testid="drawing_eraser_stroke"
+                >
+                  <span>{tr('Trait entier')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`drawing-tool-btn${eraserMode === 'PARTIAL' ? ' active' : ''}`}
+                  onClick={() => setEraserMode('PARTIAL')}
+                  data-testid="drawing_eraser_partial"
+                >
+                  <span>{tr('Zone')}</span>
+                </button>
+              </div>
+            </>
+          )}
 
-          <div className="drawing-width-group" role="group" aria-label={tr('Épaisseur du trait')}>
-            {DRAWING_WIDTH_PRESETS.map(preset => (
-              <button
-                key={preset.value}
-                type="button"
-                className={`drawing-width-btn${strokeWidth === preset.value ? ' active' : ''}`}
-                onClick={() => setStrokeWidth(preset.value)}
-                title={tr(preset.label)}
-                aria-label={tr(preset.label)}
-                aria-pressed={strokeWidth === preset.value}
-                data-testid={`drawing_width_${preset.value}`}
-              >
-                <span
-                  className="drawing-width-dot"
-                  style={{
-                    width: Math.max(6, Math.round(preset.value * 950)),
-                    height: Math.max(6, Math.round(preset.value * 950)),
-                    backgroundColor: tool === 'ERASER' ? 'var(--muted)' : colorHex,
-                  }}
-                />
-              </button>
-            ))}
-          </div>
+          {tool !== 'SELECT' && !(tool === 'ERASER' && eraserMode === 'STROKE') && (
+            <>
+              <div className="drawing-divider" aria-hidden="true" />
+              <div className="drawing-width-group" role="group" aria-label={tr('Épaisseur du trait')}>
+                {DRAWING_WIDTH_PRESETS.map(preset => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    className={`drawing-width-btn${strokeWidth === preset.value ? ' active' : ''}`}
+                    onClick={() => setStrokeWidth(preset.value)}
+                    title={tr(preset.label)}
+                    aria-label={tr(preset.label)}
+                    aria-pressed={strokeWidth === preset.value}
+                    data-testid={`drawing_width_${preset.value}`}
+                  >
+                    <span
+                      className="drawing-width-dot"
+                      style={{
+                        width: Math.max(6, Math.round(preset.value * 950)),
+                        height: Math.max(6, Math.round(preset.value * 950)),
+                        backgroundColor: tool === 'ERASER' ? 'var(--muted)' : colorHex,
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
-          <div className="drawing-divider" aria-hidden="true" />
-
-          <div className="drawing-color-group" role="group" aria-label={tr('Couleurs')}>
-            {DRAWING_PALETTE.map(hex => (
-              <button
-                key={hex}
-                type="button"
-                className={`drawing-swatch${colorHex === hex && tool !== 'ERASER' ? ' active' : ''}`}
-                onClick={() => {
-                  setColorHex(hex)
-                  if (tool === 'ERASER') setTool('PEN')
-                }}
-                aria-label={hex}
-                aria-pressed={colorHex === hex && tool !== 'ERASER'}
-                style={{ backgroundColor: hex }}
-              />
-            ))}
-          </div>
+          {tool !== 'SELECT' && tool !== 'ERASER' && (
+            <>
+              <div className="drawing-divider" aria-hidden="true" />
+              <div className="drawing-color-group" role="group" aria-label={tr('Couleurs')}>
+                {DRAWING_PALETTE.map(hex => (
+                  <button
+                    key={hex}
+                    type="button"
+                    className={`drawing-swatch${colorHex === hex ? ' active' : ''}`}
+                    onClick={() => setColorHex(hex)}
+                    aria-label={hex}
+                    aria-pressed={colorHex === hex}
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </footer>
       </div>
     </div>

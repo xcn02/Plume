@@ -600,41 +600,45 @@ private fun PlumeRootNavigation(
                                 onClearStatus = editorVm::clearStatusMessage,
                                 imageAttachmentManager = app.imageAttachmentManager,
                                 vaultKey = activeVaultKey,
-                                onAddImagesFromUris = { uris, insertAfterBlockId ->
+                                onAddImagesFromUris = { uris, insertAfterBlockId, insertCursorOffset ->
                                     editorVm.addImagesFromUris(
                                         uris = uris,
                                         addedMsg = strings.imageAddedToast,
                                         errorMsg = strings.imageImportError,
-                                        insertAfterBlockId = insertAfterBlockId
+                                        insertAfterBlockId = insertAfterBlockId,
+                                        insertCursorOffset = insertCursorOffset
                                     )
                                 },
                                 onCreateCameraCaptureTarget = editorVm::createCameraCaptureTarget,
-                                onAddCapturedPhotoFile = { file, insertAfterBlockId ->
+                                onAddCapturedPhotoFile = { file, insertAfterBlockId, insertCursorOffset ->
                                     editorVm.addCapturedPhotoFile(
                                         file = file,
                                         addedMsg = strings.imageAddedToast,
                                         errorMsg = strings.imageImportError,
-                                        insertAfterBlockId = insertAfterBlockId
+                                        insertAfterBlockId = insertAfterBlockId,
+                                        insertCursorOffset = insertCursorOffset
                                     )
                                 },
-                                onAddAudioFromUri = { uri, insertAfterBlockId ->
+                                onAddAudioFromUri = { uri, insertAfterBlockId, insertCursorOffset ->
                                     editorVm.addAudioFromUri(
                                         uri = uri,
                                         addedMsg = strings.audioAddedToast,
                                         errorMsg = strings.audioImportError,
-                                        insertAfterBlockId = insertAfterBlockId
+                                        insertAfterBlockId = insertAfterBlockId,
+                                        insertCursorOffset = insertCursorOffset
                                     )
                                 },
-                                onAddRecordedAudioFile = { file, durationMs, insertAfterBlockId ->
+                                onAddRecordedAudioFile = { file, durationMs, insertAfterBlockId, insertCursorOffset ->
                                     editorVm.addRecordedAudioFile(
                                         file = file,
                                         durationMs = durationMs,
                                         addedMsg = strings.audioAddedToast,
                                         errorMsg = strings.features.voiceRecordingError,
-                                        insertAfterBlockId = insertAfterBlockId
+                                        insertAfterBlockId = insertAfterBlockId,
+                                        insertCursorOffset = insertCursorOffset
                                     )
                                 },
-                                onAddOrUpdateDrawing = { existingBlockId, existingAttId, doc, pngBytes, insertAfterBlockId ->
+                                onAddOrUpdateDrawing = { existingBlockId, existingAttId, doc, pngBytes, insertAfterBlockId, insertCursorOffset ->
                                     editorVm.addOrUpdateDrawing(
                                         existingBlockId = existingBlockId,
                                         existingAttachmentId = existingAttId,
@@ -643,7 +647,8 @@ private fun PlumeRootNavigation(
                                         addedMsg = strings.features.drawingAddedToast,
                                         savedMsg = strings.features.drawingSavedToast,
                                         errorMsg = strings.features.drawingErrorToast,
-                                        insertAfterBlockId = insertAfterBlockId
+                                        insertAfterBlockId = insertAfterBlockId,
+                                        insertCursorOffset = insertCursorOffset
                                     )
                                 },
                                 onLoadDrawingDocument = editorVm::loadDrawingDocument,

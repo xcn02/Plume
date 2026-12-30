@@ -447,6 +447,21 @@ const english: Record<string, string> = {
   "Valider": "Save",
   "Renommer": "Rename",
   "Navigation principale": "Main navigation",
+  "Surligneur": "Highlighter",
+  "Sélection": "Select",
+  "Sans grille": "No grid",
+  "Carreaux": "Grid",
+  "Zoom": "Zoom",
+  "Dézoomer": "Zoom out",
+  "Réinitialiser le zoom": "Reset zoom",
+  "Zoomer": "Zoom in",
+  "Mode gomme": "Eraser mode",
+  "Trait entier": "Whole stroke",
+  "Zone": "Area",
+  "Mise en forme rapide": "Quick formatting",
+  "Code": "Code",
+  "Lien": "Link",
+  "Note cible introuvable.": "Target note not found.",
 }
 
 const spanish: Record<string, string> = {
@@ -896,6 +911,21 @@ const spanish: Record<string, string> = {
   "Valider": "Guardar",
   "Renommer": "Renombrar",
   "Navigation principale": "Navegación principal",
+  "Surligneur": "Resaltador",
+  "Sélection": "Selección",
+  "Sans grille": "Sin cuadrícula",
+  "Carreaux": "Cuadrícula",
+  "Zoom": "Zoom",
+  "Dézoomer": "Alejar",
+  "Réinitialiser le zoom": "Restablecer zoom",
+  "Zoomer": "Acercar",
+  "Mode gomme": "Modo borrador",
+  "Trait entier": "Trazo completo",
+  "Zone": "Zona",
+  "Mise en forme rapide": "Formato rápido",
+  "Code": "Código",
+  "Lien": "Enlace",
+  "Note cible introuvable.": "Nota de destino no encontrada.",
 }
 
 function readStoredLanguage(): Language {

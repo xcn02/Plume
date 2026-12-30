@@ -125,6 +125,7 @@ export function EditorView({
   const [markdownSourceMode, setMarkdownSourceMode] = useState(false)
   const [checklistMode, setChecklistMode] = useState(startInChecklist && !initialSectionSlug)
   const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
+  const [menuInsertOpen, setMenuInsertOpen] = useState(false)
   const [showFind, setShowFind] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findIndex, setFindIndex] = useState(0)
@@ -797,7 +798,7 @@ export function EditorView({
       onPaste={event => {
         const target = event.target
         if (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable)) return
-        if (target instanceof HTMLInputElement && target.className !== 'note-title') return
+        if (target instanceof HTMLInputElement && !target.classList.contains('note-title')) return
         if (!external && pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
           event.preventDefault()
           event.stopPropagation()
@@ -818,7 +819,7 @@ export function EditorView({
           return
         }
         if (note.readOnly) return
-        const inTitle = event.target instanceof HTMLInputElement && event.target.className === 'note-title'
+        const inTitle = event.target instanceof HTMLInputElement && event.target.classList.contains('note-title')
         const inEditable =
           event.target instanceof HTMLTextAreaElement ||
           (event.target instanceof HTMLElement && event.target.isContentEditable)
@@ -839,24 +840,43 @@ export function EditorView({
     >
       <header className="topbar editor-bar">
         <IconButton label={tr('Retour aux notes')} onClick={onBack}><ArrowLeft /></IconButton>
+        <input
+          className="note-title note-title-bar"
+          aria-label={tr('Titre')}
+          placeholder={tr('Titre')}
+          value={note.title}
+          readOnly={note.readOnly || external === 'markdown'}
+          onChange={event => update({ title: event.target.value })}
+        />
         <div className="toolbar">
           {external && !note.readOnly && <button type="button" className="chip" disabled={!onFlushSave} onClick={onFlushSave}>
             {savesCopy ? local('Exporter la copie', 'Export copy', 'Exportar copia') : tr('Enregistrer')}
           </button>}
-          {external !== 'sticky' && (tasksEnabled || checklistMode) && <IconButton
-            label={checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}
-            active={checklistMode}
-            onClick={() => { setChecklistMode(!checklistMode); setPreview(false) }}
-          >
-            <ListChecks />
-          </IconButton>}
+          {!note.readOnly && !preview && (
+            <IconButton
+              label={tr('Annuler')}
+              disabled={!history.current.undo.length}
+              onClick={() => restore('undo')}
+            >
+              <Undo2 />
+            </IconButton>
+          )}
           {!note.readOnly && !checklistMode && (
             <IconButton label={preview ? tr('Modifier') : tr('Aperçu')} active={preview} onClick={() => setPreview(!preview)}>
               {preview ? <NotebookPen /> : <Eye />}
             </IconButton>
           )}
+          {!external && (
+            <IconButton
+              label={note.pinned ? tr('Désépingler') : tr('Épingler')}
+              active={note.pinned}
+              onClick={() => onChange({ pinned: !note.pinned })}
+            >
+              <Pin />
+            </IconButton>
+          )}
           {!external && <div className="menu-anchor">
-            <IconButton label={tr('Couleur de la note')} active={panel === 'colors'} onClick={() => setPanel(panel === 'colors' ? null : 'colors')}>
+            <IconButton label={tr('Couleur de la note')} active={panel === 'colors'} onClick={() => { setMenuInsertOpen(false); setPanel(panel === 'colors' ? null : 'colors') }}>
               <Palette />
             </IconButton>
             {panel === 'colors' && (
@@ -876,39 +896,62 @@ export function EditorView({
             )}
           </div>}
           <div className="menu-anchor">
-            <IconButton label={tr('Options de la note')} active={panel === 'menu'} onClick={() => setPanel(panel === 'menu' ? null : 'menu')}>
+            <IconButton label={tr('Options de la note')} active={panel === 'menu'} onClick={() => { setMenuInsertOpen(false); setPanel(panel === 'menu' ? null : 'menu') }}>
               <EllipsisVertical />
             </IconButton>
             {panel === 'menu' && (
               <div className="dropdown">
-                <button onClick={() => { setShowFind(true); setPanel(null) }}><Search size={17} />{tr('Rechercher dans la note')}</button>
-                {canEditMedia && <button onClick={() => { setPanel(null); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
-                {canEditMedia && drawingEnabled && <button onClick={() => { setPanel(null); setDrawingModalState({}) }}><PenTool size={17} />{tr('Dessin')}</button>}
-                {canEditMedia && voiceEnabled && <button onClick={() => { setPanel(null); setVoiceModalOpen(true) }}><Mic size={17} />{tr('Enregistrer une note vocale')}</button>}
-                {canEditMedia && voiceEnabled && <button onClick={() => { setPanel(null); audioPicker.current?.click() }}><Music size={17} />{tr('Importer un fichier audio')}</button>}
+                <button onClick={() => { setShowFind(true); setMenuInsertOpen(false); setPanel(null) }}><Search size={17} />{tr('Rechercher dans la note')}</button>
+                {canEditMedia && (
+                  <>
+                    <button
+                      aria-expanded={menuInsertOpen}
+                      onClick={() => setMenuInsertOpen(v => !v)}
+                    >
+                      <Plus size={17} />
+                      <span style={{ flex: 1 }}>{tr('Insérer')}…</span>
+                      {menuInsertOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    </button>
+                    {menuInsertOpen && (
+                      <>
+                        <button className="menu-submenu-item" onClick={() => { setMenuInsertOpen(false); setPanel(null); imagePicker.current?.click() }}><ImageIcon size={16} />{tr('Ajouter des images')}</button>
+                        {drawingEnabled && <button className="menu-submenu-item" onClick={() => { setMenuInsertOpen(false); setPanel(null); setDrawingModalState({}) }}><PenTool size={16} />{tr('Dessin')}</button>}
+                        {voiceEnabled && <button className="menu-submenu-item" onClick={() => { setMenuInsertOpen(false); setPanel(null); setVoiceModalOpen(true) }}><Mic size={16} />{tr('Enregistrer une note vocale')}</button>}
+                        {voiceEnabled && <button className="menu-submenu-item" onClick={() => { setMenuInsertOpen(false); setPanel(null); audioPicker.current?.click() }}><Music size={16} />{tr('Importer un fichier audio')}</button>}
+                      </>
+                    )}
+                  </>
+                )}
+                {external !== 'sticky' && (tasksEnabled || checklistMode) && (
+                  <button onClick={() => { setChecklistMode(!checklistMode); setPreview(false); setMenuInsertOpen(false); setPanel(null) }}>
+                    <ListChecks size={17} />
+                    {checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}
+                  </button>
+                )}
                 {!external && !note.readOnly && (
-                  <button onClick={() => { toggleMarkdownSourceMode(); setPanel(null) }}>
+                  <button onClick={() => { toggleMarkdownSourceMode(); setMenuInsertOpen(false); setPanel(null) }}>
                     {markdownSourceMode ? <NotebookPen size={17} /> : <Code size={17} />}
                     {markdownSourceMode ? tr('Revenir à l’éditeur visuel') : tr('Convertir en source Markdown')}
                   </button>
                 )}
-                {!external && <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>}
-                <button onClick={() => { setShowHistory(true); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
-                {!external && <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>}
-                {onToggleArchive && <button onClick={() => { setPanel(null); onToggleArchive() }}>
+                <hr className="menu-divider" />
+                {!external && <button onClick={() => { setShowProperties(true); setMenuInsertOpen(false); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>}
+                <button onClick={() => { setShowHistory(true); setMenuInsertOpen(false); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
+                {onSaveAsTemplate && <button onClick={() => { onSaveAsTemplate(note); setMenuInsertOpen(false); setPanel(null) }}><Sparkles size={17} />{tr('Enregistrer comme modèle')}</button>}
+                {onDuplicate && <button onClick={() => { onDuplicate(); setMenuInsertOpen(false); setPanel(null) }}><Copy size={17} />{tr('Dupliquer la note')}</button>}
+                <hr className="menu-divider" />
+                <button onClick={() => { void shareNote(); setMenuInsertOpen(false); setPanel(null) }}><Share2 size={17} />{tr('Partager')}</button>
+                <button onClick={() => { exportDialog.current?.showModal(); setMenuInsertOpen(false); setPanel(null) }}><Download size={18} />{tr('Exporter')}</button>
+                {onToggleArchive && <button onClick={() => { setMenuInsertOpen(false); setPanel(null); onToggleArchive() }}>
                   {note.archived ? <ArchiveRestore size={17} /> : <Archive size={17} />}
                   {note.archived ? tr('Désarchiver') : tr('Archiver')}
                 </button>}
-                {onToggleVault && <button onClick={() => { onToggleVault(note); setPanel(null) }}>
+                {onToggleVault && <button onClick={() => { onToggleVault(note); setMenuInsertOpen(false); setPanel(null) }}>
                   {note.vaulted ? <Unlock size={17} /> : <Lock size={17} />}
                   {note.vaulted ? tr('Sortir du coffre') : tr('Masquer dans le coffre')}
                 </button>}
-                {onSaveAsTemplate && <button onClick={() => { onSaveAsTemplate(note); setPanel(null) }}><Sparkles size={17} />{tr('Enregistrer comme modèle')}</button>}
-                {onDuplicate && <button onClick={() => { onDuplicate(); setPanel(null) }}><Copy size={17} />{tr('Dupliquer la note')}</button>}
-                <button onClick={() => { void shareNote(); setPanel(null) }}><Share2 size={17} />{tr('Partager')}</button>
-                <button onClick={() => { exportDialog.current?.showModal(); setPanel(null) }}><Download size={18} />{tr('Exporter')}</button>
-                {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setPanel(null) }}><FolderOpen size={18} />{tr('Copier vers le dossier synchronisé')}</button>}
-                {onTrash && <button className="danger" onClick={() => { setPanel(null); onTrash() }}><Trash2 size={18} />{tr('Supprimer la note')}</button>}
+                {onCopyToStorage && <button onClick={() => { onCopyToStorage(); setMenuInsertOpen(false); setPanel(null) }}><FolderOpen size={18} />{tr('Copier vers le dossier synchronisé')}</button>}
+                {onTrash && <button className="danger" onClick={() => { setMenuInsertOpen(false); setPanel(null); onTrash() }}><Trash2 size={18} />{tr('Supprimer la note')}</button>}
               </div>
             )}
           </div>
@@ -987,14 +1030,6 @@ export function EditorView({
         }}
       >
         {isDragOver && <div className="editor-drop-banner">{tr('Déposer pour insérer l’image')}</div>}
-        <input
-          className="note-title"
-          aria-label={tr('Titre')}
-          placeholder={tr('Titre')}
-          value={note.title}
-          readOnly={note.readOnly || external === 'markdown'}
-          onChange={event => update({ title: event.target.value })}
-        />
 
         <div className="chips editor-tags">
           {note.tags.map(t => (

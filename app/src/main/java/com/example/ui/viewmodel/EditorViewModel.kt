@@ -769,7 +769,8 @@ class EditorViewModel(
         uris: List<Uri>,
         addedMsg: String,
         errorMsg: String,
-        insertAfterBlockId: String? = null
+        insertAfterBlockId: String? = null,
+        insertCursorOffset: Int? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly || uris.isEmpty()) return
@@ -798,7 +799,7 @@ class EditorViewModel(
                         displayWidthPercent = att.displayWidthPercent
                     )
                 }
-                val updatedDoc = insertBlocksInDoc(doc, newBlocks, insertAfterBlockId)
+                val updatedDoc = insertBlocksInDoc(doc, newBlocks, insertAfterBlockId, insertCursorOffset)
                 val nextJson = BlockDocumentCodec.encode(updatedDoc)
                 val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
@@ -827,7 +828,8 @@ class EditorViewModel(
         file: File,
         addedMsg: String,
         errorMsg: String,
-        insertAfterBlockId: String? = null
+        insertAfterBlockId: String? = null,
+        insertCursorOffset: Int? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly) return
@@ -847,7 +849,7 @@ class EditorViewModel(
                     filename = att.filename,
                     displayWidthPercent = att.displayWidthPercent
                 )
-                val updatedDoc = insertBlocksInDoc(doc, listOf(imgBlock), insertAfterBlockId)
+                val updatedDoc = insertBlocksInDoc(doc, listOf(imgBlock), insertAfterBlockId, insertCursorOffset)
                 val nextJson = BlockDocumentCodec.encode(updatedDoc)
                 val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
@@ -878,7 +880,8 @@ class EditorViewModel(
         uri: Uri,
         addedMsg: String,
         errorMsg: String,
-        insertAfterBlockId: String? = null
+        insertAfterBlockId: String? = null,
+        insertCursorOffset: Int? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly) return
@@ -899,7 +902,7 @@ class EditorViewModel(
                     title = att.filename.substringBeforeLast('.').ifBlank { att.filename },
                     durationMs = att.durationMs
                 )
-                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId)
+                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId, insertCursorOffset)
                 val nextJson = BlockDocumentCodec.encode(updatedDoc)
                 val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
@@ -931,7 +934,8 @@ class EditorViewModel(
         durationMs: Long,
         addedMsg: String,
         errorMsg: String,
-        insertAfterBlockId: String? = null
+        insertAfterBlockId: String? = null,
+        insertCursorOffset: Int? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly) {
@@ -956,7 +960,7 @@ class EditorViewModel(
                     title = att.filename.substringBeforeLast('.').ifBlank { att.filename },
                     durationMs = att.durationMs
                 )
-                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId)
+                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId, insertCursorOffset)
                 val nextJson = BlockDocumentCodec.encode(updatedDoc)
                 val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
@@ -1003,7 +1007,8 @@ class EditorViewModel(
         addedMsg: String,
         savedMsg: String,
         errorMsg: String,
-        insertAfterBlockId: String? = null
+        insertAfterBlockId: String? = null,
+        insertCursorOffset: Int? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly) return
@@ -1052,7 +1057,7 @@ class EditorViewModel(
                         width = att.width,
                         height = att.height
                     )
-                    insertBlocksInDoc(doc, listOf(drawBlock), insertAfterBlockId)
+                    insertBlocksInDoc(doc, listOf(drawBlock), insertAfterBlockId, insertCursorOffset)
                 }
                 val updatedAttachments = if (existingAtt != null) {
                     latest.note.attachments.map { if (it.id == existingAtt.id) att else it }
@@ -1088,15 +1093,43 @@ class EditorViewModel(
     private fun insertBlocksInDoc(
         doc: PlumeDocument,
         newBlocks: List<PlumeBlock>,
-        insertAfterBlockId: String?
+        insertAfterBlockId: String?,
+        insertCursorOffset: Int? = null
     ): PlumeDocument {
         val mutable = doc.blocks.toMutableList()
         val idx = if (insertAfterBlockId != null) mutable.indexOfFirst { it.id == insertAfterBlockId } else -1
         if (idx >= 0) {
             val cur = mutable[idx]
-            val isEmptyPara = cur is ParagraphBlock && BlockDocumentCodec.runsPlainText(cur.runs).isBlank()
-            if (isEmptyPara && newBlocks.size == 1) {
-                mutable[idx] = newBlocks.first()
+            if (cur is ParagraphBlock) {
+                val plain = BlockDocumentCodec.runsPlainText(cur.runs)
+                if (plain.isBlank()) {
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, newBlocks)
+                } else if (insertCursorOffset != null && insertCursorOffset in 0..plain.length) {
+                    val (beforeRaw, afterRaw) = BlockDocumentCodec.splitRunsAtOffset(cur.runs, insertCursorOffset)
+                    val beforeTrim = if (insertCursorOffset > 0 && BlockDocumentCodec.runsPlainText(beforeRaw).endsWith('\n')) {
+                        BlockDocumentCodec.splitRunsAtOffset(beforeRaw, BlockDocumentCodec.runsPlainText(beforeRaw).length - 1).first
+                    } else {
+                        beforeRaw
+                    }
+                    val afterTrim = if (BlockDocumentCodec.runsPlainText(afterRaw).startsWith('\n')) {
+                        BlockDocumentCodec.splitRunsAtOffset(afterRaw, 1).second
+                    } else {
+                        afterRaw
+                    }
+                    val replacements = mutableListOf<PlumeBlock>()
+                    if (BlockDocumentCodec.runsPlainText(beforeTrim).isNotEmpty()) {
+                        replacements.add(ParagraphBlock(id = cur.id, runs = beforeTrim, indent = cur.indent))
+                    }
+                    replacements.addAll(newBlocks)
+                    if (BlockDocumentCodec.runsPlainText(afterTrim).isNotEmpty()) {
+                        replacements.add(ParagraphBlock(runs = afterTrim, indent = cur.indent))
+                    }
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacements)
+                } else {
+                    mutable.addAll(idx + 1, newBlocks)
+                }
             } else {
                 mutable.addAll(idx + 1, newBlocks)
             }

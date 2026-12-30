@@ -45,11 +45,11 @@ export interface TableRowData {
 }
 
 export type PlumeBlock =
-  | { id: string; type: 'paragraph'; runs: TextRun[] }
+  | { id: string; type: 'paragraph'; runs: TextRun[]; indent?: number }
   | { id: string; type: 'heading'; level: number; runs: TextRun[] }
   | { id: string; type: 'list'; style: BlockListStyle; items: ListItemData[] }
   | { id: string; type: 'table'; rows: TableRowData[] }
-  | { id: string; type: 'quote'; runs: TextRun[] }
+  | { id: string; type: 'quote'; runs: TextRun[]; indent?: number }
   | { id: string; type: 'code'; language?: string; code: string }
   | { id: string; type: 'callout'; tone?: CalloutTone; runs: TextRun[] }
   | { id: string; type: 'divider' }
@@ -126,6 +126,78 @@ export function mergeAdjacentRuns(runs: TextRun[]): TextRun[] {
     }
   }
   return out
+}
+
+export function splitRunsAtOffset(runs: TextRun[], offset: number): [TextRun[], TextRun[]] {
+  const totalLen = runs.reduce((sum, r) => sum + (r.text?.length ?? 0), 0)
+  const clamped = Math.max(0, Math.min(totalLen, offset))
+  const before: TextRun[] = []
+  const after: TextRun[] = []
+  let cursor = 0
+  for (const run of runs) {
+    if (!run.text) continue
+    const start = cursor
+    const end = cursor + run.text.length
+    if (end <= clamped) {
+      before.push(run.marks ? { text: run.text, marks: { ...run.marks } } : { text: run.text })
+    } else if (start >= clamped) {
+      after.push(run.marks ? { text: run.text, marks: { ...run.marks } } : { text: run.text })
+    } else {
+      const splitIdx = clamped - start
+      const left = run.text.slice(0, splitIdx)
+      const right = run.text.slice(splitIdx)
+      if (left) before.push(run.marks ? { text: left, marks: { ...run.marks } } : { text: left })
+      if (right) after.push(run.marks ? { text: right, marks: { ...run.marks } } : { text: right })
+    }
+    cursor = end
+  }
+  return [mergeAdjacentRuns(before), mergeAdjacentRuns(after)]
+}
+
+export function splitRunsByLine(runs: TextRun[]): TextRun[][] {
+  const lines: TextRun[][] = [[]]
+  for (const run of runs) {
+    if (!run.text) continue
+    let start = 0
+    while (start <= run.text.length) {
+      const nl = run.text.indexOf('\n', start)
+      if (nl < 0) {
+        const tail = run.text.slice(start)
+        if (tail) {
+          lines[lines.length - 1].push(run.marks ? { text: tail, marks: { ...run.marks } } : { text: tail })
+        }
+        break
+      }
+      const seg = run.text.slice(start, nl)
+      if (seg) {
+        lines[lines.length - 1].push(run.marks ? { text: seg, marks: { ...run.marks } } : { text: seg })
+      }
+      lines.push([])
+      start = nl + 1
+    }
+  }
+  return lines.map(l => mergeAdjacentRuns(l))
+}
+
+export function extractSelectedLines(
+  runs: TextRun[],
+  selStart: number,
+  selEnd: number,
+): { before: TextRun[]; selected: TextRun[]; after: TextRun[]; lineStart: number; lineEnd: number } {
+  const full = runsPlainText(runs)
+  const len = full.length
+  const sMin = Math.max(0, Math.min(len, Math.min(selStart, selEnd)))
+  const sMax = Math.max(sMin, Math.min(len, Math.max(selStart, selEnd)))
+  const lineStart = sMin === 0 ? 0 : full.lastIndexOf('\n', sMin - 1) + 1
+  const effectiveEnd = sMax > sMin && full[sMax - 1] === '\n' ? sMax - 1 : sMax
+  const lineEndRaw = full.indexOf('\n', effectiveEnd)
+  const lineEnd = lineEndRaw < 0 ? len : lineEndRaw
+
+  const [beforeWithNl, rest] = splitRunsAtOffset(runs, lineStart)
+  const [selected, afterWithNl] = splitRunsAtOffset(rest, Math.max(0, lineEnd - lineStart))
+  const before = lineStart > 0 ? splitRunsAtOffset(beforeWithNl, Math.max(0, lineStart - 1))[0] : []
+  const after = lineEnd < len ? splitRunsAtOffset(afterWithNl, 1)[1] : []
+  return { before, selected, after, lineStart, lineEnd }
 }
 
 export function slugifyText(text: string): string {
@@ -222,8 +294,12 @@ export function normalizeDocument(raw: unknown): PlumeDocument {
                     }))
                   : [],
               }
-            case 'quote':
-              return { id, type: 'quote', runs: Array.isArray(b.runs) ? b.runs : [] }
+            case 'quote': {
+              const qIndent = Math.max(0, Math.min(4, Number((b as { indent?: number }).indent) || 0))
+              return qIndent > 0
+                ? { id, type: 'quote', runs: Array.isArray(b.runs) ? b.runs : [], indent: qIndent }
+                : { id, type: 'quote', runs: Array.isArray(b.runs) ? b.runs : [] }
+            }
             case 'code':
               return { id, type: 'code', language: typeof b.language === 'string' ? b.language : '', code: typeof b.code === 'string' ? b.code : '' }
             case 'callout':
@@ -265,8 +341,11 @@ export function normalizeDocument(raw: unknown): PlumeDocument {
                 height: Math.max(0, Number(b.height) || 0),
               }
             case 'paragraph':
-            default:
-              return { id, type: 'paragraph', runs: Array.isArray((b as { runs?: TextRun[] }).runs) ? (b as { runs: TextRun[] }).runs : [] }
+            default: {
+              const pIndent = Math.max(0, Math.min(4, Number((b as { indent?: number }).indent) || 0))
+              const runs = Array.isArray((b as { runs?: TextRun[] }).runs) ? (b as { runs: TextRun[] }).runs : []
+              return pIndent > 0 ? { id, type: 'paragraph', runs, indent: pIndent } : { id, type: 'paragraph', runs }
+            }
           }
         })
     : []
@@ -758,9 +837,12 @@ export function documentToPreviewHtml(
   const parts: string[] = []
   for (const block of doc.blocks) {
     switch (block.type) {
-      case 'paragraph':
-        parts.push(`<p data-block-id="${escapeHtml(block.id)}">${runsToHtml(block.runs, knownNoteIds) || '<br>'}</p>`)
+      case 'paragraph': {
+        const pIndent = Math.max(0, Math.min(4, block.indent ?? 0))
+        const pStyle = pIndent > 0 ? ` style="padding-left:${pIndent * 22}px"` : ''
+        parts.push(`<p data-block-id="${escapeHtml(block.id)}"${pStyle}>${runsToHtml(block.runs, knownNoteIds) || '<br>'}</p>`)
         break
+      }
       case 'heading': {
         const lvl = Math.min(6, Math.max(1, block.level || 1))
         const plain = runsPlainText(block.runs)
@@ -806,9 +888,12 @@ export function documentToPreviewHtml(
         parts.push(`<table data-block-id="${escapeHtml(block.id)}"><tbody>${rowsHtml}</tbody></table>`)
         break
       }
-      case 'quote':
-        parts.push(`<blockquote data-block-id="${escapeHtml(block.id)}">${runsToHtml(block.runs, knownNoteIds)}</blockquote>`)
+      case 'quote': {
+        const qIndent = Math.max(0, Math.min(4, block.indent ?? 0))
+        const qStyle = qIndent > 0 ? ` style="margin-left:${qIndent * 22}px"` : ''
+        parts.push(`<blockquote data-block-id="${escapeHtml(block.id)}"${qStyle}>${runsToHtml(block.runs, knownNoteIds)}</blockquote>`)
         break
+      }
       case 'callout':
         parts.push(`<div class="plume-callout plume-callout-${escapeHtml(block.tone ?? 'info')}" data-block-id="${escapeHtml(block.id)}">${runsToHtml(block.runs, knownNoteIds)}</div>`)
         break

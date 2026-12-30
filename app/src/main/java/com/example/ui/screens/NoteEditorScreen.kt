@@ -50,6 +50,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Archive
@@ -61,7 +62,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatClear
+import androidx.compose.material.icons.filled.FormatItalic
+import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.filled.FormatUnderlined
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -117,6 +125,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
@@ -165,6 +174,7 @@ import com.example.ui.components.ChecklistHelper
 import com.example.ui.components.ColorPickerSheet
 import com.example.ui.components.DetectedLink
 import com.example.ui.components.DetectedLinkBar
+import com.example.ui.components.RichTextStyleState
 import com.example.ui.components.EditorLinkDraft
 import com.example.ui.components.FullscreenImageViewerDialog
 import com.example.ui.components.ImageSourcePickerSheet
@@ -244,12 +254,12 @@ fun NoteEditorScreen(
     onClearStatus: () -> Unit,
     imageAttachmentManager: ImageAttachmentManager = rememberImageAttachmentManager(),
     vaultKey: SecretKey? = null,
-    onAddImagesFromUris: (List<Uri>, String?) -> Unit = { _, _ -> },
+    onAddImagesFromUris: (List<Uri>, String?, Int?) -> Unit = { _, _, _ -> },
     onCreateCameraCaptureTarget: (() -> Pair<File, Uri>)? = null,
-    onAddCapturedPhotoFile: (File, String?) -> Unit = { _, _ -> },
-    onAddAudioFromUri: (Uri, String?) -> Unit = { _, _ -> },
-    onAddRecordedAudioFile: (File, Long, String?) -> Unit = { _, _, _ -> },
-    onAddOrUpdateDrawing: (String?, String?, DrawingDocument, ByteArray, String?) -> Unit = { _, _, _, _, _ -> },
+    onAddCapturedPhotoFile: (File, String?, Int?) -> Unit = { _, _, _ -> },
+    onAddAudioFromUri: (Uri, String?, Int?) -> Unit = { _, _, _ -> },
+    onAddRecordedAudioFile: (File, Long, String?, Int?) -> Unit = { _, _, _, _ -> },
+    onAddOrUpdateDrawing: (String?, String?, DrawingDocument, ByteArray, String?, Int?) -> Unit = { _, _, _, _, _, _ -> },
     onLoadDrawingDocument: suspend (String) -> DrawingDocument? = { null },
     onRemoveAttachment: (String) -> Unit = {},
     onResizeAttachment: (String, Int) -> Unit = { _, _ -> },
@@ -342,6 +352,7 @@ fun NoteEditorScreen(
     var viewerAttachmentId by remember { mutableStateOf<String?>(null) }
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingInsertAfterBlockId by remember { mutableStateOf<String?>(null) }
+    var pendingInsertCursorOffset by remember { mutableStateOf<Int?>(null) }
     var pendingDownloadAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
 
     val voiceRecorderManager = remember(context) { VoiceRecorderManager(context.applicationContext) }
@@ -368,9 +379,11 @@ fun NoteEditorScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         val afterId = pendingInsertAfterBlockId
+        val cursorOffset = pendingInsertCursorOffset
         pendingInsertAfterBlockId = null
+        pendingInsertCursorOffset = null
         if (uri != null) {
-            onAddAudioFromUri(uri, afterId)
+            onAddAudioFromUri(uri, afterId, cursorOffset)
         }
     }
 
@@ -378,9 +391,11 @@ fun NoteEditorScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(5)
     ) { uris ->
         val afterId = pendingInsertAfterBlockId
+        val cursorOffset = pendingInsertCursorOffset
         pendingInsertAfterBlockId = null
+        pendingInsertCursorOffset = null
         if (uris.isNotEmpty()) {
-            onAddImagesFromUris(uris, afterId)
+            onAddImagesFromUris(uris, afterId, cursorOffset)
         }
     }
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -388,10 +403,12 @@ fun NoteEditorScreen(
     ) { saved ->
         val captured = pendingCameraFile
         val afterId = pendingInsertAfterBlockId
+        val cursorOffset = pendingInsertCursorOffset
         pendingCameraFile = null
         pendingInsertAfterBlockId = null
+        pendingInsertCursorOffset = null
         if (saved && captured != null) {
-            onAddCapturedPhotoFile(captured, afterId)
+            onAddCapturedPhotoFile(captured, afterId, cursorOffset)
         }
     }
     fun launchCameraCapture() {
@@ -434,8 +451,9 @@ fun NoteEditorScreen(
             scope.launch { snackbarHostState.showSnackbar(strings.features.voiceMicPermissionDenied) }
         }
     }
-    fun requestVoiceRecordingWithPermission(afterBlockId: String?) {
+    fun requestVoiceRecordingWithPermission(afterBlockId: String?, cursorOffset: Int? = null) {
         pendingInsertAfterBlockId = afterBlockId
+        pendingInsertCursorOffset = cursorOffset
         val granted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -638,7 +656,7 @@ fun NoteEditorScreen(
                         onMarkdownSourceDraftChange(finalText)
                     }
                     is SmartPasteResult.ImagePaste -> {
-                        onAddImagesFromUris(result.uris, null)
+                        onAddImagesFromUris(result.uris, null, null)
                     }
                 }
                 if (uiPrefs.smartAutoColorEnabled) {
@@ -701,17 +719,83 @@ fun NoteEditorScreen(
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.save)
                             }
                         },
-                        title = {},
+                        title = {
+                            if (uiState.isExternalFile) {
+                                Text(
+                                    text = uiState.externalFileName ?: note.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FrauncesFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("editor_external_filename")
+                                )
+                            } else {
+                                BasicTextField(
+                                    value = note.title,
+                                    onValueChange = {
+                                        if (!note.isReadOnly) {
+                                            onTitleChange(it)
+                                            if (uiPrefs.smartAutoColorEnabled) onAutoColorCheck()
+                                        }
+                                    },
+                                    readOnly = note.isReadOnly,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FrauncesFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(note.color.accent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("editor_title_input"),
+                                    decorationBox = { inner ->
+                                        if (note.title.isEmpty()) {
+                                            Text(
+                                                text = strings.titlePlaceholder,
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontFamily = FrauncesFontFamily,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                ),
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                            }
+                        },
                         actions = {
-                            if (!note.isReadOnly && uiPrefs.tasksEnabled) {
+                            if (!note.isReadOnly && !uiState.isPreviewMode) {
                                 IconButton(
-                                    onClick = onToggleChecklistMode,
-                                    modifier = Modifier.testTag("editor_checklist_toggle")
+                                    onClick = onUndo,
+                                    enabled = uiState.canUndo,
+                                    modifier = Modifier.testTag("editor_topbar_undo")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Checklist,
-                                        contentDescription = strings.checklistModeLabel,
-                                        tint = if (uiState.isChecklistMode) note.color.accent else MaterialTheme.colorScheme.onSurface
+                                        imageVector = Icons.AutoMirrored.Filled.Undo,
+                                        contentDescription = strings.undo,
+                                        tint = if (uiState.canUndo) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                        }
+                                    )
+                                }
+                            }
+                            if (!uiState.isExternalFile) {
+                                IconButton(
+                                    onClick = onTogglePin,
+                                    modifier = Modifier.testTag("editor_topbar_pin")
+                                ) {
+                                    Icon(
+                                        imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                        contentDescription = if (note.isPinned) strings.unpinAction else strings.pinAction,
+                                        tint = if (note.isPinned) note.color.accent else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -750,6 +834,45 @@ fun NoteEditorScreen(
                                         },
                                         modifier = Modifier.testTag("editor_find_menu")
                                     )
+                                    if (!uiState.isExternalFile && !note.isReadOnly) {
+                                        DropdownMenuItem(
+                                            text = { Text("${strings.features.insertMenuAction}…") },
+                                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                val (bid, off) = blockController.captureInsertionPoint()
+                                                pendingInsertAfterBlockId = bid
+                                                pendingInsertCursorOffset = off
+                                                showInsertSheet = true
+                                            },
+                                            modifier = Modifier.testTag("editor_insert_menu")
+                                        )
+                                    }
+                                    if (!note.isReadOnly && uiPrefs.tasksEnabled) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (uiState.isChecklistMode) {
+                                                        if (isFrench) "Quitter le mode liste" else "Exit checklist mode"
+                                                    } else {
+                                                        strings.checklistModeLabel
+                                                    }
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Checklist,
+                                                    contentDescription = null,
+                                                    tint = if (uiState.isChecklistMode) note.color.accent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onToggleChecklistMode()
+                                            },
+                                            modifier = Modifier.testTag("editor_checklist_toggle")
+                                        )
+                                    }
                                     if (!note.isReadOnly) {
                                         DropdownMenuItem(
                                             text = {
@@ -779,6 +902,10 @@ fun NoteEditorScreen(
                                         )
                                     }
                                     if (uiState.isExternalFile) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                        )
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -829,51 +956,10 @@ fun NoteEditorScreen(
                                             }
                                         )
                                     } else {
-                                        if (!note.isReadOnly) {
-                                            DropdownMenuItem(
-                                                text = { Text(strings.addImageAction) },
-                                                leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, contentDescription = null) },
-                                                onClick = {
-                                                    showOverflowMenu = false
-                                                    pendingInsertAfterBlockId = blockController.focusTarget?.blockId
-                                                    showImageSourceSheet = true
-                                                },
-                                                modifier = Modifier.testTag("editor_add_image_menu")
-                                            )
-                                            if (uiPrefs.drawingEnabled) {
-                                                DropdownMenuItem(
-                                                    text = { Text(strings.features.addDrawingAction) },
-                                                    leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null) },
-                                                    onClick = {
-                                                        showOverflowMenu = false
-                                                        pendingInsertAfterBlockId = blockController.focusTarget?.blockId
-                                                        editingDrawingState = EditingDrawingState(null, null, null)
-                                                    },
-                                                    modifier = Modifier.testTag("editor_add_drawing_menu")
-                                                )
-                                            }
-                                            if (uiPrefs.voiceEnabled) {
-                                                DropdownMenuItem(
-                                                    text = { Text(strings.features.recordVoiceNoteAction) },
-                                                    leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null) },
-                                                    onClick = {
-                                                        showOverflowMenu = false
-                                                        requestVoiceRecordingWithPermission(blockController.focusTarget?.blockId)
-                                                    },
-                                                    modifier = Modifier.testTag("editor_record_voice_menu")
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(strings.addAudioAction) },
-                                                    leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
-                                                    onClick = {
-                                                        showOverflowMenu = false
-                                                        pendingInsertAfterBlockId = blockController.focusTarget?.blockId
-                                                        audioPickerLauncher.launch(arrayOf("audio/*"))
-                                                    },
-                                                    modifier = Modifier.testTag("editor_add_audio_menu")
-                                                )
-                                            }
-                                        }
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("${strings.colorLabel} : ${uiPrefs.colorLabel(note.color)}") },
                                             leadingIcon = {
@@ -909,16 +995,24 @@ fun NoteEditorScreen(
                                             modifier = Modifier.testTag("editor_properties_menu")
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(if (note.isPinned) strings.unpinAction else strings.pinAction) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                                    contentDescription = null
-                                                )
-                                            },
+                                            text = { Text(strings.saveAsTemplateAction) },
+                                            leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
                                             onClick = {
                                                 showOverflowMenu = false
-                                                onTogglePin()
+                                                showSaveTemplateDialog = true
+                                            },
+                                            modifier = Modifier.testTag("editor_save_as_template_menu")
+                                        )
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 4.dp),
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.exportShare) },
+                                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showExportDialog = true
                                             }
                                         )
                                         if (onToggleArchive != null && !uiState.isExternalFile) {
@@ -958,23 +1052,6 @@ fun NoteEditorScreen(
                                             onClick = {
                                                 showOverflowMenu = false
                                                 onMoveVault(!note.isVaulted)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(strings.saveAsTemplateAction) },
-                                            leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showSaveTemplateDialog = true
-                                            },
-                                            modifier = Modifier.testTag("editor_save_as_template_menu")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text(strings.exportShare) },
-                                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showExportDialog = true
                                             }
                                         )
                                         DropdownMenuItem(
@@ -1094,6 +1171,22 @@ fun NoteEditorScreen(
                                 }
                             )
                             if (!uiState.isMarkdownSourceMode) {
+                                AnimatedVisibility(visible = blockController.hasTextSelection) {
+                                    SelectionQuickFormatBar(
+                                        style = blockController.activeStyle,
+                                        accentColor = note.color.accent,
+                                        onBold = { blockController.toggleBold() },
+                                        onItalic = { blockController.toggleItalic() },
+                                        onUnderline = { blockController.toggleUnderline() },
+                                        onStrike = { blockController.toggleStrike() },
+                                        onHighlight = {
+                                            val cur = blockController.activeStyle.highlightHex
+                                            blockController.setHighlightColor(if (cur.isNullOrBlank()) "#FFF176" else null)
+                                        },
+                                        onLink = { openLinkDialogForSelectionOrLink(cursorDetectedLink) },
+                                        onClear = { blockController.clearFormatting() }
+                                    )
+                                }
                                 BlockToolbar(
                                     controller = blockController,
                                     canUndo = uiState.canUndo,
@@ -1104,7 +1197,8 @@ fun NoteEditorScreen(
                                         val result = SmartPasteHelper.readSmartClipboard(context, NoteType.SIMPLE)
                                         if (result is SmartPasteResult.ImagePaste) {
                                             if (!uiState.isExternalFile && !note.isReadOnly) {
-                                                onAddImagesFromUris(result.uris, blockController.focusTarget?.blockId)
+                                                val (bid, off) = blockController.captureInsertionPoint()
+                                                onAddImagesFromUris(result.uris, bid, off)
                                             }
                                         } else if (result != null) {
                                             blockController.applySmartPaste(result)
@@ -1113,30 +1207,39 @@ fun NoteEditorScreen(
                                     },
                                     onOpenInsertMenu = if (!uiState.isExternalFile && !note.isReadOnly) {
                                         {
-                                            pendingInsertAfterBlockId = blockController.focusTarget?.blockId
+                                            val (bid, off) = blockController.captureInsertionPoint()
+                                            pendingInsertAfterBlockId = bid
+                                            pendingInsertCursorOffset = off
                                             showInsertSheet = true
                                         }
                                     } else null,
                                     onAddImage = if (!uiState.isExternalFile && !note.isReadOnly) {
                                         {
-                                            pendingInsertAfterBlockId = blockController.focusTarget?.blockId
+                                            val (bid, off) = blockController.captureInsertionPoint()
+                                            pendingInsertAfterBlockId = bid
+                                            pendingInsertCursorOffset = off
                                             showImageSourceSheet = true
                                         }
                                     } else null,
                                     onAddDrawing = if (!uiState.isExternalFile && !note.isReadOnly && uiPrefs.drawingEnabled) {
                                         {
-                                            pendingInsertAfterBlockId = blockController.focusTarget?.blockId
+                                            val (bid, off) = blockController.captureInsertionPoint()
+                                            pendingInsertAfterBlockId = bid
+                                            pendingInsertCursorOffset = off
                                             editingDrawingState = EditingDrawingState(null, null, null)
                                         }
                                     } else null,
                                     onRecordVoice = if (!uiState.isExternalFile && !note.isReadOnly && uiPrefs.voiceEnabled) {
                                         {
-                                            requestVoiceRecordingWithPermission(blockController.focusTarget?.blockId)
+                                            val (bid, off) = blockController.captureInsertionPoint()
+                                            requestVoiceRecordingWithPermission(bid, off)
                                         }
                                     } else null,
                                     onAddAudio = if (!uiState.isExternalFile && !note.isReadOnly && uiPrefs.voiceEnabled) {
                                         {
-                                            pendingInsertAfterBlockId = blockController.focusTarget?.blockId
+                                            val (bid, off) = blockController.captureInsertionPoint()
+                                            pendingInsertAfterBlockId = bid
+                                            pendingInsertCursorOffset = off
                                             audioPickerLauncher.launch(arrayOf("audio/*"))
                                         }
                                     } else null,
@@ -1156,7 +1259,7 @@ fun NoteEditorScreen(
                                         val result = SmartPasteHelper.readSmartClipboard(context, NoteType.MARKDOWN)
                                         if (result is SmartPasteResult.ImagePaste) {
                                             if (!uiState.isExternalFile && !note.isReadOnly) {
-                                                onAddImagesFromUris(result.uris, null)
+                                                onAddImagesFromUris(result.uris, null, null)
                                             }
                                         } else if (result != null) {
                                             applySourceSmartPaste(
@@ -1170,6 +1273,7 @@ fun NoteEditorScreen(
                                     onAddImage = if (!uiState.isExternalFile && !note.isReadOnly) {
                                         {
                                             pendingInsertAfterBlockId = null
+                                            pendingInsertCursorOffset = null
                                             showImageSourceSheet = true
                                         }
                                     } else null,
@@ -1269,7 +1373,7 @@ fun NoteEditorScreen(
                         .widthIn(max = 780.dp)
                         .align(Alignment.CenterHorizontally)
                         .verticalScroll(editorScrollState)
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 12.dp)
                 ) {
                     if (uiState.isExternalFile) {
                         Surface(
@@ -1366,58 +1470,13 @@ fun NoteEditorScreen(
                         }
                     }
 
-                    // Title input (filename display when editing an external file)
-                    if (uiState.isExternalFile) {
-                        Text(
-                            text = uiState.externalFileName ?: note.title,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = FrauncesFontFamily,
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("editor_external_filename")
-                        )
-                    } else {
-                        BasicTextField(
-                            value = note.title,
-                            onValueChange = {
-                                if (!note.isReadOnly) {
-                                    onTitleChange(it)
-                                    if (uiPrefs.smartAutoColorEnabled) onAutoColorCheck()
-                                }
-                            },
-                            readOnly = note.isReadOnly,
-                            textStyle = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = FrauncesFontFamily,
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(note.color.accent),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("editor_title_input"),
-                            decorationBox = { inner ->
-                                if (note.title.isEmpty()) {
-                                    Text(
-                                        text = strings.titlePlaceholder,
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontFamily = FrauncesFontFamily,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                        )
-                                    )
-                                }
-                                inner()
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
+                    // Title is pinned in the sticky TopAppBar so it stays visible while scrolling.
 
                     // Tags strip (hidden for direct external files since plain .md/.txt has no Plume tag header)
                     if (!uiState.isExternalFile) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             note.tags.forEach { tag ->
@@ -1440,7 +1499,7 @@ fun NoteEditorScreen(
                                 InputChip(
                                     selected = false,
                                     onClick = { showAddTagDialog = true },
-                                    label = { Text("+ tag", style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text("tag", style = MaterialTheme.typography.labelSmall) },
                                     leadingIcon = {
                                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                                     },
@@ -1451,7 +1510,7 @@ fun NoteEditorScreen(
                     }
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
+                        modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                     )
 
@@ -1551,7 +1610,7 @@ fun NoteEditorScreen(
                             ReceiveContentListener { transferableContent ->
                                 val uris = SmartPasteHelper.extractImageUris(context, transferableContent.clipEntry.clipData)
                                 if (uris.isNotEmpty() && !uiState.isExternalFile && !note.isReadOnly) {
-                                    onAddImagesFromUris(uris, null)
+                                    onAddImagesFromUris(uris, null, null)
                                     transferableContent.consume { item -> item.uri != null && uris.contains(item.uri) }
                                 } else {
                                     transferableContent
@@ -1560,7 +1619,7 @@ fun NoteEditorScreen(
                         }
                         RichImageClipboardScope(
                             enabled = !uiState.isExternalFile && !note.isReadOnly,
-                            onPasteImages = { uris -> onAddImagesFromUris(uris, null) }
+                            onPasteImages = { uris -> onAddImagesFromUris(uris, null, null) }
                         ) {
                             BasicTextField(
                                 value = sourceFieldValue,
@@ -1583,7 +1642,7 @@ fun NoteEditorScreen(
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                             val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
                                             if (clipUris.isNotEmpty()) {
-                                                onAddImagesFromUris(clipUris, null)
+                                                onAddImagesFromUris(clipUris, null, null)
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -1658,7 +1717,8 @@ fun NoteEditorScreen(
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     val clipUris = SmartPasteHelper.extractImageUris(context, cm?.primaryClip)
                                     if (clipUris.isNotEmpty()) {
-                                        onAddImagesFromUris(clipUris, blockController.focusTarget?.blockId)
+                                        val (bid, off) = blockController.captureInsertionPoint()
+                                        onAddImagesFromUris(clipUris, bid, off)
                                     }
                                 }
                             },
@@ -1893,9 +1953,12 @@ fun NoteEditorScreen(
                     onTakePhoto = { requestCameraWithPermission() },
                     onPasteClipboard = if (clipImageUris.isNotEmpty()) {
                         {
-                            val afterId = pendingInsertAfterBlockId ?: blockController.focusTarget?.blockId
+                            val (curBid, curOff) = blockController.captureInsertionPoint()
+                            val afterId = pendingInsertAfterBlockId ?: curBid
+                            val cursorOff = pendingInsertCursorOffset ?: curOff
                             pendingInsertAfterBlockId = null
-                            onAddImagesFromUris(clipImageUris, afterId)
+                            pendingInsertCursorOffset = null
+                            onAddImagesFromUris(clipImageUris, afterId, cursorOff)
                         }
                     } else null,
                     onDismiss = { showImageSourceSheet = false }
@@ -2002,7 +2065,7 @@ fun NoteEditorScreen(
                                 tag = "insert_sheet_record_voice",
                                 onClick = {
                                     showInsertSheet = false
-                                    requestVoiceRecordingWithPermission(pendingInsertAfterBlockId)
+                                    requestVoiceRecordingWithPermission(pendingInsertAfterBlockId, pendingInsertCursorOffset)
                                 }
                             )
                             InsertSheetRow(
@@ -2040,14 +2103,18 @@ fun NoteEditorScreen(
                 DrawingEditorDialog(
                     initialDocument = activeDrawingState.initialDoc,
                     onSave = { doc, pngBytes ->
-                        val afterId = pendingInsertAfterBlockId ?: blockController.focusTarget?.blockId
+                        val (curBid, curOff) = blockController.captureInsertionPoint()
+                        val afterId = pendingInsertAfterBlockId ?: curBid
+                        val cursorOff = pendingInsertCursorOffset ?: curOff
                         pendingInsertAfterBlockId = null
+                        pendingInsertCursorOffset = null
                         onAddOrUpdateDrawing(
                             activeDrawingState.blockId,
                             activeDrawingState.attachmentId,
                             doc,
                             pngBytes,
-                            afterId
+                            afterId,
+                            cursorOff
                         )
                         editingDrawingState = null
                     },
@@ -2067,13 +2134,17 @@ fun NoteEditorScreen(
                     },
                     onDiscard = {
                         pendingInsertAfterBlockId = null
+                        pendingInsertCursorOffset = null
                         voiceRecorderManager.discard()
                     },
                     onStopAndSave = {
-                        val afterId = pendingInsertAfterBlockId ?: blockController.focusTarget?.blockId
+                        val (curBid, curOff) = blockController.captureInsertionPoint()
+                        val afterId = pendingInsertAfterBlockId ?: curBid
+                        val cursorOff = pendingInsertCursorOffset ?: curOff
                         pendingInsertAfterBlockId = null
+                        pendingInsertCursorOffset = null
                         voiceRecorderManager.stopAndSave().onSuccess { (file, durationMs) ->
-                            onAddRecordedAudioFile(file, durationMs, afterId)
+                            onAddRecordedAudioFile(file, durationMs, afterId, cursorOff)
                         }.onFailure {
                             scope.launch { snackbarHostState.showSnackbar(strings.features.voiceRecordingError) }
                         }
@@ -2170,6 +2241,76 @@ private fun InsertSheetRow(
                 text = label,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionQuickFormatBar(
+    style: RichTextStyleState,
+    accentColor: Color,
+    onBold: () -> Unit,
+    onItalic: () -> Unit,
+    onUnderline: () -> Unit,
+    onStrike: () -> Unit,
+    onHighlight: () -> Unit,
+    onLink: () -> Unit,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("selection_quick_format_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            QuickFormatIcon(Icons.Default.FormatBold, "Gras", style.bold, accentColor, "quick_bold", onBold)
+            QuickFormatIcon(Icons.Default.FormatItalic, "Italique", style.italic, accentColor, "quick_italic", onItalic)
+            QuickFormatIcon(Icons.Default.FormatUnderlined, "Souligné", style.underline, accentColor, "quick_underline", onUnderline)
+            QuickFormatIcon(Icons.Default.FormatStrikethrough, "Barré", style.strikethrough, accentColor, "quick_strike", onStrike)
+            QuickFormatIcon(Icons.Default.Highlight, "Surligner", !style.highlightHex.isNullOrBlank(), accentColor, "quick_highlight", onHighlight)
+            QuickFormatIcon(Icons.Default.Link, "Lien", !style.linkUrl.isNullOrBlank(), accentColor, "quick_link", onLink)
+            QuickFormatIcon(Icons.Default.FormatClear, "Effacer le style", false, accentColor, "quick_clear", onClear)
+        }
+    }
+}
+
+@Composable
+private fun QuickFormatIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    accentColor: Color,
+    tag: String,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.testTag(tag)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (active) accentColor.copy(alpha = 0.22f) else Color.Transparent),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) accentColor else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

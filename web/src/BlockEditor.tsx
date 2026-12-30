@@ -10,19 +10,29 @@ import {
 } from 'react'
 import {
   AlertTriangle,
+  Bold,
+  Code,
   Columns2,
+  Highlighter,
   Info,
+  Italic,
   Lightbulb,
+  Link as LinkIcon,
   Pen,
   Plus,
   Rows2,
+  Strikethrough,
   Trash2,
+  Underline,
 } from 'lucide-react'
 import {
+  extractSelectedLines,
+  mergeAdjacentRuns,
   newBlockId,
   parseInternalPlumeLink,
   runsPlainText,
-  mergeAdjacentRuns,
+  splitRunsAtOffset,
+  splitRunsByLine,
   type BlockListStyle,
   type CalloutTone,
   type PlumeBlock,
@@ -406,6 +416,17 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   const savedRangeRef = useRef<{ key: string; range: Range } | null>(null)
   const pendingFocusKeyRef = useRef<{ key: string; collapseToEnd: boolean } | null>(null)
   const [flashedBlockId, setFlashedBlockId] = useState<string | null>(null)
+  const [floatingSel, setFloatingSel] = useState<{
+    left: number
+    top: number
+    bold: boolean
+    italic: boolean
+    underline: boolean
+    strikethrough: boolean
+    code: boolean
+    highlight: boolean
+    hasLink: boolean
+  } | null>(null)
 
   const registerSurface = (id: string, el: HTMLDivElement | null) => {
     if (el) surfaceRefs.current.set(id, el)
@@ -506,6 +527,37 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       highlight: Boolean((anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('mark')),
     }
 
+    const hasSelection = Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.toString().trim().length > 0)
+    if (hasSelection && !readOnly && sel) {
+      const range = sel.getRangeAt(0)
+      const activeEl = target ? surfaceRefs.current.get(surfaceKey(target)) : undefined
+      if (activeEl && activeEl.contains(range.commonAncestorContainer)) {
+        const rect = range.getBoundingClientRect()
+        if (rect.width > 0 || rect.height > 0) {
+          const halfW = 148
+          const left = Math.max(halfW + 10, Math.min(window.innerWidth - halfW - 10, rect.left + rect.width / 2))
+          const top = rect.top > 58 ? rect.top - 48 : rect.bottom + 8
+          setFloatingSel({
+            left,
+            top,
+            bold: activeMarks.bold,
+            italic: activeMarks.italic,
+            underline: activeMarks.underline,
+            strikethrough: activeMarks.strikethrough,
+            code: activeMarks.code,
+            highlight: activeMarks.highlight,
+            hasLink: Boolean(activeLink),
+          })
+        } else {
+          setFloatingSel(null)
+        }
+      } else {
+        setFloatingSel(null)
+      }
+    } else {
+      setFloatingSel(null)
+    }
+
     onSelectionChange({
       activeBlockId: block?.id ?? null,
       activeBlockType: block?.type ?? null,
@@ -533,6 +585,129 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       sel?.removeAllRanges()
       sel?.addRange(saved.range)
     }
+  }
+
+  function offsetWithinSurface(el: HTMLDivElement, container: Node, nodeOffset: number): number {
+    let total = 0
+    const walk = (node: Node): boolean => {
+      if (node === container) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          total += Math.min(nodeOffset, (node.textContent ?? '').length)
+        } else {
+          for (let i = 0; i < Math.min(nodeOffset, node.childNodes.length); i++) {
+            const child = node.childNodes[i]
+            if (child instanceof HTMLBRElement) total += 1
+            else total += (child.textContent ?? '').length
+          }
+        }
+        return true
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        total += (node.textContent ?? '').length
+        return false
+      }
+      if (node instanceof HTMLBRElement) {
+        total += 1
+        return false
+      }
+      for (let i = 0; i < node.childNodes.length; i++) {
+        if (walk(node.childNodes[i])) return true
+      }
+      return false
+    }
+    walk(el)
+    return total
+  }
+
+  function getSavedOffsetsForBlock(blockId: string, fullLen: number): { start: number; end: number } | null {
+    const saved = savedRangeRef.current
+    const key = surfaceKey({ kind: 'block', blockId })
+    const el = surfaceRefs.current.get(key)
+    if (!saved || saved.key !== key || !el || !el.contains(saved.range.commonAncestorContainer)) {
+      return null
+    }
+    const s = offsetWithinSurface(el, saved.range.startContainer, saved.range.startOffset)
+    const e = offsetWithinSurface(el, saved.range.endContainer, saved.range.endOffset)
+    const start = Math.max(0, Math.min(fullLen, Math.min(s, e)))
+    const end = Math.max(start, Math.min(fullLen, Math.max(s, e)))
+    return { start, end }
+  }
+
+  function insertBlocksSplittingAtCursor(
+    blocksToInsert: PlumeBlock[],
+    focusTargetAfter?: SurfaceTarget,
+    ensureTrailingParagraph = false,
+  ) {
+    const targetId = activeSurface?.blockId ?? doc.blocks[doc.blocks.length - 1]?.id
+    const idx = doc.blocks.findIndex(b => b.id === targetId)
+    const insertAt = idx >= 0 ? idx : doc.blocks.length - 1
+    const current = doc.blocks[insertAt]
+
+    if (current && current.type === 'paragraph') {
+      const plain = runsPlainText(current.runs)
+      const indent = current.indent ?? 0
+      if (!plain.trim()) {
+        const trailing: PlumeBlock[] =
+          ensureTrailingParagraph && blocksToInsert.every(b => b.type !== 'paragraph')
+            ? [{ id: newBlockId(), type: 'paragraph', runs: [], ...(indent > 0 ? { indent } : {}) }]
+            : []
+        updateBlocks(
+          blocks => [...blocks.slice(0, insertAt), ...blocksToInsert, ...trailing, ...blocks.slice(insertAt + 1)],
+          true,
+        )
+        if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
+        return
+      }
+      const offsets = getSavedOffsetsForBlock(current.id, plain.length)
+      if (offsets) {
+        const [beforeRaw, afterRaw] = splitRunsAtOffset(current.runs, offsets.start)
+        const beforeText = runsPlainText(beforeRaw)
+        const beforeRuns = beforeText.endsWith('\n') ? splitRunsAtOffset(beforeRaw, beforeText.length - 1)[0] : beforeRaw
+        const afterText = runsPlainText(afterRaw)
+        const afterRuns = afterText.startsWith('\n') ? splitRunsAtOffset(afterRaw, 1)[1] : afterRaw
+        const replacements: PlumeBlock[] = []
+        if (runsPlainText(beforeRuns).length > 0) {
+          replacements.push({
+            id: current.id,
+            type: 'paragraph',
+            runs: beforeRuns,
+            ...(indent > 0 ? { indent } : {}),
+          })
+        }
+        replacements.push(...blocksToInsert)
+        if (runsPlainText(afterRuns).length > 0) {
+          replacements.push({
+            id: newBlockId(),
+            type: 'paragraph',
+            runs: afterRuns,
+            ...(indent > 0 ? { indent } : {}),
+          })
+        } else if (ensureTrailingParagraph && blocksToInsert.every(b => b.type !== 'paragraph')) {
+          replacements.push({
+            id: newBlockId(),
+            type: 'paragraph',
+            runs: [],
+            ...(indent > 0 ? { indent } : {}),
+          })
+        }
+        updateBlocks(
+          blocks => [...blocks.slice(0, insertAt), ...replacements, ...blocks.slice(insertAt + 1)],
+          true,
+        )
+        if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
+        return
+      }
+    }
+
+    const trailing: PlumeBlock[] =
+      ensureTrailingParagraph && blocksToInsert.every(b => b.type !== 'paragraph')
+        ? [{ id: newBlockId(), type: 'paragraph', runs: [] }]
+        : []
+    updateBlocks(
+      blocks => [...blocks.slice(0, insertAt + 1), ...blocksToInsert, ...trailing, ...blocks.slice(insertAt + 1)],
+      true,
+    )
+    if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
   }
 
   function mutateTableBlock(
@@ -720,77 +895,198 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       if (type === 'divider') {
         const divBlock: PlumeBlock = { id: newBlockId(), type: 'divider' }
         const paraBlock: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
-        updateBlocks(blocks => [...blocks.slice(0, insertAt + 1), divBlock, paraBlock, ...blocks.slice(insertAt + 1)], true)
-        focusSurfaceLater({ kind: 'block', blockId: paraBlock.id })
+        insertBlocksSplittingAtCursor([divBlock, paraBlock], { kind: 'block', blockId: paraBlock.id }, false)
         return
       }
 
       if (type === 'code') {
-        const codeText = runsPlainText(existingRuns)
-        const replaceId = current?.id ?? newBlockId()
-        const codeBlock: PlumeBlock = { id: replaceId, type: 'code', language: '', code: codeText }
-        updateBlocks(
-          blocks =>
-            current && (current.type === 'paragraph' || current.type === 'heading') && !codeText
-              ? blocks.map(b => (b.id === current.id ? codeBlock : b))
-              : [...blocks.slice(0, insertAt + 1), { ...codeBlock, id: newBlockId() }, ...blocks.slice(insertAt + 1)],
-          true,
-        )
+        const codeBlock: PlumeBlock = { id: newBlockId(), type: 'code', language: '', code: '' }
+        insertBlocksSplittingAtCursor([codeBlock], undefined, true)
         return
       }
 
-      const id = current?.id ?? newBlockId()
-      let replacement: PlumeBlock
+      if (type === 'callout') {
+        if (current?.type === 'callout') {
+          const nextTone: CalloutTone = current.tone === 'info' ? 'warning' : current.tone === 'warning' ? 'tip' : 'info'
+          updateBlocks(blocks => blocks.map(b => (b.id === current.id ? { ...current, tone: nextTone } : b)), false)
+          return
+        }
+        if (current?.type === 'paragraph') {
+          const plain = runsPlainText(current.runs)
+          const indent = current.indent ?? 0
+          if (!plain.trim()) {
+            const c: PlumeBlock = { id: current.id, type: 'callout', tone: 'info', runs: [] }
+            updateBlocks(blocks => blocks.map(b => (b.id === current.id ? c : b)), true)
+            focusSurfaceLater({ kind: 'block', blockId: c.id })
+            return
+          }
+          const offsets = getSavedOffsetsForBlock(current.id, plain.length)
+          if (offsets && offsets.end > offsets.start) {
+            const [beforeRuns, restRuns] = splitRunsAtOffset(current.runs, offsets.start)
+            const [selectedRuns, afterRuns] = splitRunsAtOffset(restRuns, offsets.end - offsets.start)
+            const calloutBlock: PlumeBlock = { id: newBlockId(), type: 'callout', tone: 'info', runs: selectedRuns }
+            const replacements: PlumeBlock[] = []
+            if (beforeRuns.length) {
+              replacements.push({ id: current.id, type: 'paragraph', runs: beforeRuns, ...(indent > 0 ? { indent } : {}) })
+            }
+            replacements.push(calloutBlock)
+            if (afterRuns.length) {
+              replacements.push({ id: newBlockId(), type: 'paragraph', runs: afterRuns, ...(indent > 0 ? { indent } : {}) })
+            }
+            updateBlocks(blocks => [...blocks.slice(0, insertAt), ...replacements, ...blocks.slice(insertAt + 1)], true)
+            focusSurfaceLater({ kind: 'block', blockId: calloutBlock.id })
+            return
+          }
+        }
+        const calloutBlock: PlumeBlock = { id: newBlockId(), type: 'callout', tone: 'info', runs: [] }
+        insertBlocksSplittingAtCursor([calloutBlock], { kind: 'block', blockId: calloutBlock.id }, true)
+        return
+      }
+
       if (type === 'heading') {
         const nextLevel = headingLevel !== undefined
           ? Math.min(6, Math.max(1, headingLevel))
           : current?.type === 'heading'
             ? (current.level % 6) + 1
             : 2
-        replacement = { id, type: 'heading', level: nextLevel, runs: existingRuns }
-      } else if (type === 'quote') {
-        replacement = { id, type: 'quote', runs: existingRuns }
-      } else if (type === 'callout') {
-        replacement = { id, type: 'callout', tone: 'info', runs: existingRuns }
-      } else if (type === 'bullet' || type === 'ordered' || type === 'checklist') {
+        if (current?.type === 'paragraph') {
+          const plain = runsPlainText(current.runs)
+          if (plain.includes('\n')) {
+            const offsets = getSavedOffsetsForBlock(current.id, plain.length) ?? { start: 0, end: 0 }
+            const { before, selected, after } = extractSelectedLines(current.runs, offsets.start, offsets.end)
+            const indent = current.indent ?? 0
+            const headingBlock: PlumeBlock = { id: newBlockId(), type: 'heading', level: nextLevel, runs: selected }
+            const replacements: PlumeBlock[] = []
+            if (before.length) {
+              replacements.push({ id: current.id, type: 'paragraph', runs: before, ...(indent > 0 ? { indent } : {}) })
+            }
+            replacements.push(headingBlock)
+            if (after.length) {
+              replacements.push({ id: newBlockId(), type: 'paragraph', runs: after, ...(indent > 0 ? { indent } : {}) })
+            }
+            updateBlocks(blocks => [...blocks.slice(0, insertAt), ...replacements, ...blocks.slice(insertAt + 1)], true)
+            focusSurfaceLater({ kind: 'block', blockId: headingBlock.id })
+            return
+          }
+        }
+        const id = current?.id ?? newBlockId()
+        const replacement: PlumeBlock = { id, type: 'heading', level: nextLevel, runs: existingRuns }
+        if (current) {
+          updateBlocks(blocks => blocks.map(b => (b.id === current.id ? replacement : b)), true)
+          focusSurfaceLater({ kind: 'block', blockId: replacement.id })
+        }
+        return
+      }
+
+      if (type === 'bullet' || type === 'ordered' || type === 'checklist') {
         if (current?.type === 'list') {
-          replacement = { ...current, style: type }
-        } else {
-          const itemId = newBlockId()
-          replacement = { id, type: 'list', style: type, items: [{ id: itemId, indent: 0, checked: false, runs: existingRuns }] }
-          updateBlocks(blocks => blocks.map(b => (b.id === id ? replacement : b)), true)
-          focusSurfaceLater({ kind: 'list-item', blockId: id, itemId })
+          const replacement: PlumeBlock = { ...current, style: type }
+          updateBlocks(blocks => blocks.map(b => (b.id === current.id ? replacement : b)), true)
+          if (replacement.items[0]) {
+            focusSurfaceLater({ kind: 'list-item', blockId: replacement.id, itemId: replacement.items[0].id })
+          }
           return
         }
-      } else {
-        replacement = { id, type: 'paragraph', runs: existingRuns }
+        if (current?.type === 'paragraph') {
+          const plain = runsPlainText(current.runs)
+          const indent = current.indent ?? 0
+          const offsets = getSavedOffsetsForBlock(current.id, plain.length)
+          if (plain.includes('\n') && offsets && offsets.end > offsets.start) {
+            const { before, selected, after } = extractSelectedLines(current.runs, offsets.start, offsets.end)
+            const items = splitRunsByLine(selected).map(lineRuns => ({
+              id: newBlockId(),
+              indent,
+              checked: false,
+              runs: lineRuns,
+            }))
+            const listBlock: PlumeBlock = {
+              id: newBlockId(),
+              type: 'list',
+              style: type,
+              items: items.length ? items : [{ id: newBlockId(), indent, checked: false, runs: [] }],
+            }
+            const replacements: PlumeBlock[] = []
+            if (before.length) {
+              replacements.push({ id: current.id, type: 'paragraph', runs: before, ...(indent > 0 ? { indent } : {}) })
+            }
+            replacements.push(listBlock)
+            if (after.length) {
+              replacements.push({ id: newBlockId(), type: 'paragraph', runs: after, ...(indent > 0 ? { indent } : {}) })
+            }
+            updateBlocks(blocks => [...blocks.slice(0, insertAt), ...replacements, ...blocks.slice(insertAt + 1)], true)
+            focusSurfaceLater({ kind: 'list-item', blockId: listBlock.id, itemId: listBlock.items[0].id })
+            return
+          }
+          const lines = splitRunsByLine(current.runs)
+          const items = lines.map(lineRuns => ({
+            id: newBlockId(),
+            indent,
+            checked: false,
+            runs: lineRuns,
+          }))
+          const listBlock: PlumeBlock = {
+            id: current.id,
+            type: 'list',
+            style: type,
+            items: items.length ? items : [{ id: newBlockId(), indent, checked: false, runs: [] }],
+          }
+          updateBlocks(blocks => blocks.map(b => (b.id === current.id ? listBlock : b)), true)
+          focusSurfaceLater({ kind: 'list-item', blockId: listBlock.id, itemId: listBlock.items[0].id })
+          return
+        }
+        const id = current?.id ?? newBlockId()
+        const lines = splitRunsByLine(existingRuns)
+        const items = lines.length
+          ? lines.map(lineRuns => ({ id: newBlockId(), indent: 0, checked: false, runs: lineRuns }))
+          : [{ id: newBlockId(), indent: 0, checked: false, runs: [] }]
+        const replacement: PlumeBlock = { id, type: 'list', style: type, items }
+        updateBlocks(blocks => blocks.map(b => (b.id === id ? replacement : b)), true)
+        focusSurfaceLater({ kind: 'list-item', blockId: id, itemId: items[0].id })
+        return
       }
+
+      const id = current?.id ?? newBlockId()
+      const replacement: PlumeBlock =
+        type === 'quote'
+          ? { id, type: 'quote', runs: existingRuns }
+          : { id, type: 'paragraph', runs: existingRuns }
 
       if (current) {
         updateBlocks(blocks => blocks.map(b => (b.id === current.id ? replacement : b)), true)
-        if (replacement.type === 'list' && replacement.items[0]) {
-          focusSurfaceLater({ kind: 'list-item', blockId: replacement.id, itemId: replacement.items[0].id })
-        } else {
-          focusSurfaceLater({ kind: 'block', blockId: replacement.id })
-        }
+        focusSurfaceLater({ kind: 'block', blockId: replacement.id })
       }
     },
 
     indentList(delta) {
-      if (readOnly || activeSurface?.kind !== 'list-item') return
+      if (readOnly || !activeSurface) return
       const target = activeSurface
+      if (target.kind === 'list-item') {
+        updateBlocks(
+          blocks =>
+            blocks.map(b => {
+              if (b.id !== target.blockId || b.type !== 'list') return b
+              return {
+                ...b,
+                items: b.items.map(it =>
+                  it.id === target.itemId
+                    ? { ...it, indent: Math.max(0, Math.min(4, (it.indent ?? 0) + delta)) }
+                    : it,
+                ),
+              }
+            }),
+          false,
+        )
+        return
+      }
       updateBlocks(
         blocks =>
           blocks.map(b => {
-            if (b.id !== target.blockId || b.type !== 'list') return b
-            return {
-              ...b,
-              items: b.items.map(it =>
-                it.id === target.itemId
-                  ? { ...it, indent: Math.max(0, Math.min(4, (it.indent ?? 0) + delta)) }
-                  : it,
-              ),
+            if (b.id !== target.blockId) return b
+            if (b.type === 'paragraph' || b.type === 'quote') {
+              const nextIndent = Math.max(0, Math.min(4, (b.indent ?? 0) + delta))
+              return nextIndent > 0 ? { ...b, indent: nextIndent } : { ...b, indent: undefined }
             }
+            return b
           }),
         false,
       )
@@ -819,15 +1115,11 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
           { id: newBlockId(), isHeader: false, cells: [makeCell(), makeCell(), makeCell()] },
         ],
       }
-      const idx = current ? doc.blocks.findIndex(b => b.id === current.id) : doc.blocks.length - 1
-      const insertAt = Math.max(0, idx)
-      const isAtEnd = insertAt >= doc.blocks.length - 1
-      const trailing: PlumeBlock[] = isAtEnd ? [{ id: newBlockId(), type: 'paragraph', runs: [] }] : []
-      updateBlocks(
-        blocks => [...blocks.slice(0, insertAt + 1), tableBlock, ...trailing, ...blocks.slice(insertAt + 1)],
+      insertBlocksSplittingAtCursor(
+        [tableBlock],
+        { kind: 'table-cell', blockId: tableBlock.id, rowId: firstRowId, cellId: firstCellId, rowIdx: 0, colIdx: 0 },
         true,
       )
-      focusSurfaceLater({ kind: 'table-cell', blockId: tableBlock.id, rowId: firstRowId, cellId: firstCellId, rowIdx: 0, colIdx: 0 })
       onActiveTableChange(true)
     },
 
@@ -840,8 +1132,6 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
 
     insertImageAttachments(added) {
       if (readOnly || !added.length) return
-      const idx = activeSurface ? doc.blocks.findIndex(b => b.id === activeSurface.blockId) : doc.blocks.length - 1
-      const insertAt = idx >= 0 ? idx : doc.blocks.length - 1
       const imageBlocks: PlumeBlock[] = added.map(img => ({
         id: newBlockId(),
         type: 'image',
@@ -852,17 +1142,11 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       }))
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
       onUpdateAttachments([...attachments, ...added])
-      updateBlocks(
-        blocks => [...blocks.slice(0, insertAt + 1), ...imageBlocks, tailPara, ...blocks.slice(insertAt + 1)],
-        true,
-      )
-      focusSurfaceLater({ kind: 'block', blockId: tailPara.id })
+      insertBlocksSplittingAtCursor([...imageBlocks, tailPara], { kind: 'block', blockId: tailPara.id }, false)
     },
 
     insertAudioAttachment(added) {
       if (readOnly) return
-      const idx = activeSurface ? doc.blocks.findIndex(b => b.id === activeSurface.blockId) : doc.blocks.length - 1
-      const insertAt = idx >= 0 ? idx : doc.blocks.length - 1
       const audioBlock: PlumeBlock = {
         id: newBlockId(),
         type: 'audio',
@@ -873,17 +1157,11 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       }
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
       onUpdateAttachments([...attachments, added])
-      updateBlocks(
-        blocks => [...blocks.slice(0, insertAt + 1), audioBlock, tailPara, ...blocks.slice(insertAt + 1)],
-        true,
-      )
-      focusSurfaceLater({ kind: 'block', blockId: tailPara.id })
+      insertBlocksSplittingAtCursor([audioBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false)
     },
 
     insertDrawingAttachment(added, title = '') {
       if (readOnly) return
-      const idx = activeSurface ? doc.blocks.findIndex(b => b.id === activeSurface.blockId) : doc.blocks.length - 1
-      const insertAt = idx >= 0 ? idx : doc.blocks.length - 1
       const drawingBlock: PlumeBlock = {
         id: newBlockId(),
         type: 'drawing',
@@ -896,11 +1174,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       }
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
       onUpdateAttachments([...attachments, added])
-      updateBlocks(
-        blocks => [...blocks.slice(0, insertAt + 1), drawingBlock, tailPara, ...blocks.slice(insertAt + 1)],
-        true,
-      )
-      focusSurfaceLater({ kind: 'block', blockId: tailPara.id })
+      insertBlocksSplittingAtCursor([drawingBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false)
     },
 
     updateDrawingAttachment(blockId, updated, title) {
@@ -1156,6 +1430,85 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
 
   return (
     <div className="block-editor">
+      {floatingSel && !readOnly && (
+        <div
+          className="floating-selection-bar"
+          style={{ left: `${floatingSel.left}px`, top: `${floatingSel.top}px` }}
+          role="toolbar"
+          aria-label={tr('Mise en forme rapide')}
+          onMouseDown={e => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className={floatingSel.bold ? 'active' : undefined}
+            title={tr('Gras')}
+            aria-label={tr('Gras')}
+            onClick={() => toggleMark('bold')}
+          ><Bold size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.italic ? 'active' : undefined}
+            title={tr('Italique')}
+            aria-label={tr('Italique')}
+            onClick={() => toggleMark('italic')}
+          ><Italic size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.underline ? 'active' : undefined}
+            title={tr('Souligné')}
+            aria-label={tr('Souligné')}
+            onClick={() => toggleMark('underline')}
+          ><Underline size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.strikethrough ? 'active' : undefined}
+            title={tr('Barré')}
+            aria-label={tr('Barré')}
+            onClick={() => toggleMark('strikethrough')}
+          ><Strikethrough size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.highlight ? 'active' : undefined}
+            title={tr('Surligner')}
+            aria-label={tr('Surligner')}
+            onClick={() => toggleMark('highlight')}
+          ><Highlighter size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.code ? 'active' : undefined}
+            title={tr('Code')}
+            aria-label={tr('Code')}
+            onClick={() => toggleMark('code')}
+          ><Code size={15} /></button>
+          <button
+            type="button"
+            className={floatingSel.hasLink ? 'active' : undefined}
+            title={tr('Lien')}
+            aria-label={tr('Lien')}
+            onClick={() => {
+              saveCurrentSelection()
+              const sel = window.getSelection()
+              const anchorNode = sel?.anchorNode
+              const anchorEl = (anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('a[href]')
+              if (anchorEl instanceof HTMLAnchorElement) {
+                onRequestLinkEdit({
+                  href: anchorEl.getAttribute('href') ?? '',
+                  label: anchorEl.textContent?.trim() || '',
+                  isExisting: true,
+                  canRemove: true,
+                })
+              } else {
+                onRequestLinkEdit({
+                  href: '',
+                  label: sel?.toString() ?? '',
+                  isExisting: false,
+                  canRemove: false,
+                })
+              }
+            }}
+          ><LinkIcon size={15} /></button>
+        </div>
+      )}
       {doc.blocks.map((block, blockIdx) => {
         const isFlashed = flashedBlockId === block.id
         if (block.type === 'heading') {
@@ -1195,8 +1548,14 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         }
 
         if (block.type === 'paragraph') {
+          const pIndent = Math.max(0, Math.min(4, block.indent ?? 0))
           return (
-            <div key={block.id} data-block-id={block.id} className={`block-row${isFlashed ? ' plume-section-flash' : ''}`}>
+            <div
+              key={block.id}
+              data-block-id={block.id}
+              className={`block-row${isFlashed ? ' plume-section-flash' : ''}`}
+              style={pIndent > 0 ? { paddingLeft: `${pIndent * 22}px` } : undefined}
+            >
               <RichTextSurface
                 surfaceId={surfaceKey({ kind: 'block', blockId: block.id })}
                 runs={block.runs}
@@ -1226,8 +1585,14 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         }
 
         if (block.type === 'quote') {
+          const qIndent = Math.max(0, Math.min(4, block.indent ?? 0))
           return (
-            <div key={block.id} data-block-id={block.id} className="block-row block-quote">
+            <div
+              key={block.id}
+              data-block-id={block.id}
+              className="block-row block-quote"
+              style={qIndent > 0 ? { marginLeft: `${qIndent * 22}px` } : undefined}
+            >
               <RichTextSurface
                 surfaceId={surfaceKey({ kind: 'block', blockId: block.id })}
                 runs={block.runs}
