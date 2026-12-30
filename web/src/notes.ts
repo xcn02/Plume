@@ -1,3 +1,12 @@
+import {
+  PLUME_DOCUMENT_SCHEMA_VERSION,
+  createEmptyDocument,
+  documentToMarkdown,
+  documentToPlainText,
+  markdownToDocument,
+  normalizeDocument,
+  type PlumeDocument,
+} from './blockDocument'
 import { local } from './locale'
 import { assetFolder, imageMetadata, maxImageBytes, type NoteImage } from './images'
 import DOMPurify from 'dompurify'
@@ -34,6 +43,8 @@ export interface NoteRevision {
   title: string
   content: string
   html: string | null
+  document?: PlumeDocument
+  schemaVersion?: number
   createdAt: number
 }
 
@@ -42,6 +53,8 @@ export interface Note {
   title: string
   content: string
   html: string | null
+  document?: PlumeDocument
+  schemaVersion?: number
   type: NoteType
   color: NoteColor
   tags: string[]
@@ -77,12 +90,22 @@ interface PlumeDb extends DBSchema {
   notes: { key: string; value: Note }
   settings: { key: string; value: { id: string; handle: FileSystemDirectoryHandle } }
 }
-const db = openDB<PlumeDb>('plume-web', 2, {
-  upgrade(database, version) {
-    if (version < 1) database.createObjectStore('notes', { keyPath: 'id' })
-    database.createObjectStore('settings')
+
+// Clean-slate v3 IndexedDB schema for structured block documents (no legacy migration)
+const db = openDB<PlumeDb>('plume-web', 3, {
+  upgrade(database, oldVersion) {
+    if (oldVersion < 3 && database.objectStoreNames.contains('notes')) {
+      database.deleteObjectStore('notes')
+    }
+    if (!database.objectStoreNames.contains('notes')) {
+      database.createObjectStore('notes', { keyPath: 'id' })
+    }
+    if (!database.objectStoreNames.contains('settings')) {
+      database.createObjectStore('settings')
+    }
   },
 })
+
 export const getDirectory = async () => (await db).get('settings', 'directory')
 export const rememberDirectory = async (id: string, handle: FileSystemDirectoryHandle) => (await db).put('settings', { id, handle }, 'directory')
 export const clearDirectory = async () => (await db).delete('settings', 'directory')
@@ -98,10 +121,29 @@ export async function removeNotes(ids: string[]) {
   await Promise.all([...ids.map(id => tx.store.delete(id)), tx.done])
 }
 
-export function newNote(type: NoteType): Note {
+export function newNote(type: NoteType = 'MARKDOWN'): Note {
   const now = Date.now()
-  return { id: crypto.randomUUID(), title: '', content: '', html: null, type, color: 'PAPER',
-    tags: [], pinned: false, deleted: false, createdAt: now, updatedAt: now }
+  return {
+    id: crypto.randomUUID(),
+    title: '',
+    content: '',
+    html: null,
+    document: createEmptyDocument(),
+    schemaVersion: PLUME_DOCUMENT_SCHEMA_VERSION,
+    type,
+    color: 'PAPER',
+    tags: [],
+    pinned: false,
+    deleted: false,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export function noteDocument(note: Pick<Note, 'document' | 'content' | 'images'>): PlumeDocument {
+  if (note.document) return normalizeDocument(note.document)
+  if (note.content.trim()) return markdownToDocument(note.content, null, note.images ?? [])
+  return createEmptyDocument()
 }
 
 DOMPurify.addHook('uponSanitizeAttribute', (_element, data) => {
@@ -178,6 +220,7 @@ turndown.addRule('gfm-table', {
     ].join('\n') + '\n\n'
   },
 })
+
 export function htmlToText(html: string): string {
   const rendered = document.createElement('template')
   rendered.innerHTML = html.replace(/<\/(p|li|h[1-6]|pre|blockquote)>/gi, '</$1>\n').replace(/<br\s*\/?>/gi, '\n')
@@ -185,55 +228,61 @@ export function htmlToText(html: string): string {
 }
 
 export const htmlToMarkdown = (html: string) => turndown.turndown(sanitize(html))
-export function noteMarkdown(note: Note): string { return note.html === null ? note.content : htmlToMarkdown(note.html) }
+
+export function noteMarkdown(note: Pick<Note, 'document' | 'content' | 'html' | 'images'>): string {
+  if (note.document) return documentToMarkdown(normalizeDocument(note.document))
+  return note.html === null ? note.content : htmlToMarkdown(note.html)
+}
 
 export type IndexedNote = {
-  id?: string; filename?: string; title?: string; type?: NoteType; color?: NoteColor | AndroidColor
-  tagsCsv?: string; isPinned?: boolean; isArchived?: boolean; isVaulted?: boolean; createdAt?: number; updatedAt?: number
-  isReadOnly?: boolean; attachmentsJson?: string
-  webTextSize?: number; fontSizeOverride?: string; fontStyleOverride?: string; webVisualHtml?: string
-  formattedMarkdownHash?: string; formattedMarkdownPlainText?: string; formattingJson?: string
+  id?: string
+  filename?: string
+  title?: string
+  type?: NoteType
+  color?: NoteColor | AndroidColor
+  tagsCsv?: string
+  isPinned?: boolean
+  isArchived?: boolean
+  isVaulted?: boolean
+  createdAt?: number
+  updatedAt?: number
+  isReadOnly?: boolean
+  attachmentsJson?: string
+  webTextSize?: number
+  fontSizeOverride?: string
+  fontStyleOverride?: string
+  documentJson?: string
+  schemaVersion?: number
 }
 
 export function cleanMarkdownExcerpt(raw: string): string {
   if (!raw) return ''
-  let text = raw
-    // Strip inline image markers (plume-assets and generic markdown images)
-    .replace(/^!\[[^\]]*\]\([^)]+\)\s*$/gm, '')
+  const text = raw
+    .replace(/^!\[[^\]]*\]\([^)]+\)(?:<!--plume-draw:[^>]*-->)?\s*$/gm, '')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    // Replace internal/external links with their visible label
+    .replace(/^\[🎵\s*([^\]]*)\]\(\.?plume-assets\/[^)]+\)\s*$/gm, '🎵 $1')
     .replace(/\[([^\]]+)\]\((?:plume:\/\/|https?:\/\/|mailto:)[^)]+\)/g, '$1')
-    // Strip fenced code markers
     .replace(/^```[^\n]*$/gm, '')
-    // Strip heading prefixes
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    // Strip blockquote prefixes
     .replace(/^\s{0,3}>\s?/gm, '')
-    // Convert task markers to clean unicode checkboxes
     .replace(/^\s*[-+*]\s+\[[xX]\]\s*/gm, '☑ ')
     .replace(/^\s*[-+*]\s+\[\s\]\s*/gm, '☐ ')
-    // Strip horizontal rules and table separator rows
     .replace(/^\s*(?:[-*_]\s*){3,}$/gm, '')
     .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/gm, '')
-    // Strip table pipes gently into spaces
     .replace(/\|/g, ' · ')
-    // Strip bold/italic/strike/highlight/code inline markers
     .replace(/(\*\*|__)(.*?)\1/g, '$2')
     .replace(/(~~)(.*?)\1/g, '$2')
     .replace(/(==)(.*?)\1/g, '$2')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$|[.,;:!?])/g, '$1$2')
     .replace(/(^|\s)_([^_\n]+)_(?=\s|$|[.,;:!?])/g, '$1$2')
-    // Strip simple HTML tags left over from rich/copied content
     .replace(/<\/?(?:u|s|b|i|em|strong|mark|span|font|br|p|div)\b[^>]*>/gi, ' ')
-    // Decode common HTML entities
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
-    // Normalize excessive spaces and empty lines
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s·\s(?:·\s)+/g, ' · ')
     .replace(/^\s*·\s*|\s*·\s*$/gm, '')
@@ -242,90 +291,9 @@ export function cleanMarkdownExcerpt(raw: string): string {
   return text
 }
 
-type Span = {
-  start: number; end: number; bold?: boolean; italic?: boolean; underline?: boolean; strikethrough?: boolean
-  textColorHex?: string; highlightHex?: string; fontScale?: number; linkUrl?: string
-}
-
-export function androidPlainText(note: Note): string {
-  if (note.type !== 'SIMPLE' || !note.html) return note.content
-  const template = document.createElement('template')
-  template.innerHTML = sanitize(note.html)
-  let cursor = 0
-  let text = ''
-  for (const link of template.content.querySelectorAll('a[href]')) {
-    const label = link.textContent ?? ''
-    const url = link.getAttribute('href') ?? ''
-    if (!label || !/^https?:\/\//i.test(url) || label === url) continue
-    const index = note.content.indexOf(label, cursor)
-    if (index < 0) continue
-    const end = index + label.length
-    text += `${note.content.slice(cursor, end)} (${url})`
-    cursor = end
-  }
-  return text + note.content.slice(cursor)
-}
-
-export function androidFormatting(note: Note): string {
-  if (!note.html || note.type !== 'SIMPLE') return ''
-  const template = document.createElement('template')
-  template.innerHTML = sanitize(note.html)
-  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
-  const spans: Span[] = []
-  let offset = 0
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const value = node.textContent ?? ''
-    if (!value) continue
-    const start = note.content.indexOf(value, offset)
-    if (start < 0) continue
-    offset = start + value.length
-    const span: Span = { start, end: offset }
-    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-      if (parent.matches('strong,b')) span.bold = true
-      if (parent.matches('em,i')) span.italic = true
-      if (parent.matches('u')) span.underline = true
-      if (parent.matches('del,s,strike')) span.strikethrough = true
-      if (parent.matches('h1,h2')) span.fontScale ??= 1.5
-      if (parent.matches('h3,h4,h5,h6')) span.fontScale ??= 1.25
-      if (parent.matches('a[href]')) {
-        const href = parent.getAttribute('href') ?? ''
-        if (/^(?:https?:|mailto:)/i.test(href)) span.linkUrl ??= href
-      }
-      const color = parent.getAttribute('color') ?? parent.style.color
-      if (/^#[0-9a-f]{6}$/i.test(color)) span.textColorHex ??= color
-      if (/^#[0-9a-f]{6}$/i.test(parent.style.backgroundColor)) span.highlightHex ??= parent.style.backgroundColor
-    }
-    if (Object.keys(span).length > 2) spans.push(span)
-  }
-  return spans.length ? JSON.stringify(spans) : ''
-}
-
-function indexedHtml(content: string, raw?: string): string | null {
-  if (!raw) return null
-  let spans: Span[]
-  try { spans = JSON.parse(raw) } catch { return null }
-  if (!Array.isArray(spans)) return null
-  spans = spans.filter(span => span && Number.isInteger(span.start) && Number.isInteger(span.end) &&
-    span.start >= 0 && span.end > span.start && span.end <= content.length)
-  if (!spans.length) return null
-  const cuts = [...new Set([0, content.length, ...spans.flatMap(span => [span.start, span.end])])].sort((a, b) => a - b)
-  return cuts.slice(1).map((end, index) => {
-    const start = cuts[index]
-    const active = spans.filter(span => span.start <= start && span.end >= end)
-    let text = escapeHtml(content.slice(start, end)).replaceAll('\n', '<br>')
-    if (active.some(span => span.bold)) text = `<strong>${text}</strong>`
-    if (active.some(span => span.italic)) text = `<em>${text}</em>`
-    if (active.some(span => span.underline)) text = `<u>${text}</u>`
-    if (active.some(span => span.strikethrough)) text = `<s>${text}</s>`
-    const style = [
-      active.find(span => /^#[0-9a-f]{6}$/i.test(span.textColorHex ?? ''))?.textColorHex,
-      active.find(span => /^#[0-9a-f]{6}$/i.test(span.highlightHex ?? ''))?.highlightHex,
-    ]
-    if (style.some(Boolean)) text = `<span style="${style[0] ? `color:${style[0]};` : ''}${style[1] ? `background-color:${style[1]};` : ''}">${text}</span>`
-    const linkUrl = active.find(span => /^(?:https?:|mailto:)/i.test(span.linkUrl ?? ''))?.linkUrl
-    if (linkUrl) text = `<a href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer">${text}</a>`
-    return text
-  }).join('')
+export function androidPlainText(note: Pick<Note, 'document' | 'content' | 'html' | 'type' | 'images'>): string {
+  if (note.document) return documentToPlainText(normalizeDocument(note.document))
+  return note.content
 }
 
 export async function hash(text: string) {
@@ -359,34 +327,49 @@ export async function readFiles(files: File[], existing: Note[], suppliedAssets?
     const uuid = stem.match(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i)?.[0]
     const source = metadata?.id || uuid || file.name
     const known = [...existing, ...created].filter(note => note.id === source || note.source === source)
-    const indexedImages = imageMetadata(metadata?.attachmentsJson)
-    if (known.some(note => note.importedHash === signature && indexedImages.every(image =>
+    const indexedAssets = imageMetadata(metadata?.attachmentsJson)
+    if (known.some(note => note.importedHash === signature && indexedAssets.every(image =>
       note.images?.some(saved => saved.filename === image.filename && (!assets.has(image.filename) || saved.blob))
     ))) continue
     const markdownFile = /\.(md|markdown)$/i.test(file.name)
-    const type = metadata?.type === 'SIMPLE' || !markdownFile ? 'SIMPLE' : 'MARKDOWN'
+    const type: NoteType = metadata?.type === 'SIMPLE' || !markdownFile ? 'SIMPLE' : 'MARKDOWN'
     const note = newNote(type)
     const title = metadata?.title ?? (uuid && markdownFile ? raw.match(/^# ([^\r\n]+)(?:\r?\n|$)/)?.[1] : undefined) ?? stem.replace(/__\w{8}$/, '').replaceAll('_', ' ')
     const prefix = markdownFile ? `# ${title}` : title
     const normalized = raw.replaceAll('\r\n', '\n')
-    let content = metadata && title && normalized.startsWith(prefix + '\n\n') ? normalized.slice(prefix.length + 2) : normalized
-    let html = null
-    if (type === 'SIMPLE' && (markdownFile || metadata?.formattedMarkdownHash === signature)) {
-      if (metadata?.formattedMarkdownHash === signature && typeof metadata.formattedMarkdownPlainText === 'string') {
-        content = metadata.formattedMarkdownPlainText
-        html = (typeof metadata.webVisualHtml === 'string' ? sanitize(metadata.webVisualHtml) : null) ?? indexedHtml(content, metadata.formattingJson) ?? markdownHtml(normalized.startsWith(prefix + '\n\n') ? normalized.slice(prefix.length + 2) : normalized)
-      } else {
-        html = markdownHtml(content)
-        content = htmlToText(html)
+    const bodyText = metadata && title && normalized.startsWith(prefix + '\n\n') ? normalized.slice(prefix.length + 2) : normalized
+
+    let doc: PlumeDocument
+    if (metadata?.documentJson) {
+      try {
+        doc = normalizeDocument(JSON.parse(metadata.documentJson))
+      } catch {
+        doc = markdownToDocument(bodyText, null, indexedAssets)
       }
+    } else {
+      doc = markdownToDocument(bodyText, null, indexedAssets)
     }
-    if (type === 'SIMPLE' && html === null) html = indexedHtml(content, metadata?.formattingJson)
+
+    const content = documentToPlainText(doc)
     const collision = known.length || [...existing, ...created].some(item => item.id === (metadata?.id ?? uuid))
     if (collision) conflicts++
-    created.push({ ...note, id: (!collision && (metadata?.id || uuid)) || note.id, source, importedHash: signature,
-      title: collision ? `${title} ${local('(version importée)', '(imported version)', '(versión importada)')}` : title, content, html,
-      color: webColor(metadata?.color), readOnly: metadata?.isReadOnly === true,
-      images: indexedImages.map(image => ({ ...image, blob: assets.get(image.filename) })),
+    created.push({
+      ...note,
+      id: (!collision && (metadata?.id || uuid)) || note.id,
+      source,
+      importedHash: signature,
+      title: collision ? `${title} ${local('(version importée)', '(imported version)', '(versión importada)')}` : title,
+      content,
+      html: null,
+      document: doc,
+      schemaVersion: metadata?.schemaVersion ?? doc.schemaVersion,
+      color: webColor(metadata?.color),
+      readOnly: metadata?.isReadOnly === true,
+      images: indexedAssets.map(image => ({
+        ...image,
+        blob: assets.get(image.filename),
+        ...(image.companionFilename ? { companionBlob: assets.get(image.companionFilename) } : {}),
+      })),
       tags: typeof metadata?.tagsCsv === 'string' ? metadata.tagsCsv.split(',').filter(Boolean) : [],
       pinned: metadata?.isPinned === true,
       archived: metadata?.isArchived === true,
@@ -394,13 +377,14 @@ export async function readFiles(files: File[], existing: Note[], suppliedAssets?
       paperSize: [14, 16, 18, 20, 24].includes(metadata?.webTextSize ?? 0)
         ? metadata?.webTextSize : ({ SMALL: 14, MEDIUM: 16, LARGE: 18 } as Record<string, number>)[metadata?.fontSizeOverride ?? ''],
       createdAt: metadata?.createdAt || note.createdAt,
-      updatedAt: metadata?.updatedAt || file.lastModified || note.updatedAt })
+      updatedAt: metadata?.updatedAt || file.lastModified || note.updatedAt,
+    })
   }
   return { created, conflicts }
 }
 
 export function downloadNote(note: Note) {
-  const markdown = note.type === 'MARKDOWN' || note.html !== null
+  const markdown = note.type === 'MARKDOWN' || Boolean(note.document)
   const prefix = note.title.trim() ? `${markdown ? '# ' : ''}${note.title.trim()}\n\n` : ''
   const uri = URL.createObjectURL(new Blob([prefix, noteMarkdown(note)], { type: markdown ? 'text/markdown' : 'text/plain' }))
   const link = document.createElement('a')

@@ -1,4 +1,4 @@
-import { assetFolder, imageType, maxImageBytes } from './images'
+import { assetFolder, assetType, maxImageBytes } from './images'
 
 export type RemoteFile = { id: string; name: string; version?: string; etag?: string }
 export interface StorageProvider {
@@ -65,7 +65,7 @@ export async function verifyDirectoryWritable(directory: Directory): Promise<voi
 }
 
 async function checkedAsset(name: string, blob: Blob) {
-  const mime = imageType(name)
+  const mime = assetType(name)
   if (!mime || !blob.size || blob.size > maxImageBytes) throw new Error('Image distante invalide ou trop volumineuse.')
   return blob.slice(0, blob.size, mime)
 }
@@ -82,7 +82,7 @@ export function directoryProvider(directory: Directory, key: string): StoragePro
   return {
     key, label: directory.name,
     async readAsset(name) {
-      if (!imageType(name)) return
+      if (!assetType(name)) return
       try {
         const assets = await directory.getDirectoryHandle(assetFolder)
         return checkedAsset(name, await (await assets.getFileHandle(name)).getFile())
@@ -203,7 +203,7 @@ export function webDavProvider(address: string, username: string, password: stri
   return {
     key: `dav:${base.href}:${username}`, label: `WebDAV · ${base.hostname}`,
     async readAsset(name) {
-      if (!imageType(name)) return
+      if (!assetType(name)) return
       const response = await request(assetUrl(name), {}, [404])
       if (response.status !== 404) return checkedAsset(name, await response.blob())
     },
@@ -401,7 +401,7 @@ export async function driveProvider(token: string, folderId: string): Promise<St
     return files.filter(file => !file.mimeType.startsWith('application/vnd.google-apps.'))
   }
   async function readAsset(name: string) {
-    if (!imageType(name)) return undefined
+    if (!assetType(name)) return undefined
     const assetsId = await findAssetsFolder(false)
     if (!assetsId) return undefined
     const safeName = name.replace(/['\\]/g, '\\$&')

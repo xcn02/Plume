@@ -1,9 +1,9 @@
 import { strToU8, unzip, zip, type Zippable } from 'fflate'
-import { androidColor, androidFormatting, androidPlainText, escapeHtml, hash, newNote, noteMarkdown, readFiles, sanitize, type IndexedNote, type Note } from './notes'
-import { assetFolder, imageType, maxImageBytes, stripImageLines, withoutBlob, type NoteImage } from './images'
+import { documentToMarkdown, documentToPlainText, documentToPreviewHtml } from './blockDocument'
+import { assetFolder, assetType, imageType, isSupportedAsset, maxImageBytes, stripImageLines, withoutBlob, type NoteImage } from './images'
+import { tr } from './locale'
+import { androidColor, escapeHtml, newNote, noteDocument, noteMarkdown, readFiles, type IndexedNote, type Note } from './notes'
 import { indexName } from './providers'
-import { previewMarkdown } from './checklist'
-import { hydrateRichImages } from './inlineImages'
 import { noteToRtf, type RtfImageInput } from './rtfExport'
 
 const archiveLimit = 200 * 1024 * 1024
@@ -27,33 +27,54 @@ export async function exportBackup(notes: Note[], name = 'plume-backup.zip') {
   const metadata: IndexedNote[] = []
   let bytes = 0
   for (const note of notes.filter(item => !item.deleted)) {
-    const markdown = note.type === 'MARKDOWN'
     const id = /^[\w-]+$/.test(note.id) ? note.id : newNote(note.type).id
-    const name = `${id}.${markdown ? 'md' : 'txt'}`
+    const doc = noteDocument(note)
+    const markdown = note.type === 'MARKDOWN' || Boolean(note.document)
+    const fileName = `${id}.${markdown ? 'md' : 'txt'}`
     const title = note.title.trim()
-    const content = markdown && title ? `# ${title}\n\n${note.content}` : androidPlainText(note)
+    const body = markdown ? documentToMarkdown(doc) : documentToPlainText(doc)
+    const content = markdown && title ? `# ${title}\n\n${body}` : (title ? `${title}\n\n${body}` : body)
     const entry = strToU8(content)
     bytes += entry.length
     if (entry.length > noteLimit || bytes > archiveLimit) throw new Error('La sauvegarde ZIP est trop volumineuse.')
-    files[name] = entry
-    const formatted = !markdown && !!note.html
-    metadata.push({ id, filename: name, title: note.title, type: note.type, color: androidColor(note.color),
-      tagsCsv: note.tags.join(','), isPinned: note.pinned, isArchived: note.archived === true, isReadOnly: note.readOnly,
-      createdAt: note.createdAt, updatedAt: note.updatedAt, webTextSize: note.paperSize,
+    files[fileName] = entry
+    metadata.push({
+      id,
+      filename: fileName,
+      title: note.title,
+      type: note.type,
+      color: androidColor(note.color),
+      tagsCsv: note.tags.join(','),
+      isPinned: note.pinned,
+      isArchived: note.archived === true,
+      isReadOnly: note.readOnly,
+      createdAt: note.createdAt,
+      updatedAt: note.updatedAt,
+      webTextSize: note.paperSize,
+      fontStyleOverride: note.fontStyle,
       fontSizeOverride: note.paperSize === undefined ? undefined : note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
-      formattingJson: androidFormatting({ ...note, content: androidPlainText(note) }), formattedMarkdownHash: formatted ? await hash(content) : undefined,
-      formattedMarkdownPlainText: formatted ? note.content : undefined, webVisualHtml: formatted ? note.html! : undefined,
-      attachmentsJson: JSON.stringify((note.images ?? []).map(withoutBlob)) })
-    for (const image of note.images ?? []) {
-      const key = `${assetFolder}/${image.filename}`
-      if (image.blob && imageType(image.filename) && !files[key]) {
-        bytes += image.blob.size
-        if (image.blob.size > maxImageBytes || bytes > archiveLimit) throw new Error('La sauvegarde ZIP est trop volumineuse.')
-        files[key] = [new Uint8Array(await image.blob.arrayBuffer()), { level: 0 }]
+      attachmentsJson: JSON.stringify((note.images ?? []).map(withoutBlob)),
+      documentJson: JSON.stringify(doc),
+      schemaVersion: doc.schemaVersion,
+    })
+    for (const attachment of note.images ?? []) {
+      const key = `${assetFolder}/${attachment.filename}`
+      if (attachment.blob && isSupportedAsset(attachment.filename) && !files[key]) {
+        bytes += attachment.blob.size
+        if (attachment.blob.size > maxImageBytes || bytes > archiveLimit) throw new Error('La sauvegarde ZIP est trop volumineuse.')
+        files[key] = [new Uint8Array(await attachment.blob.arrayBuffer()), { level: 0 }]
+      }
+      if (attachment.companionFilename && attachment.companionBlob && isSupportedAsset(attachment.companionFilename)) {
+        const compKey = `${assetFolder}/${attachment.companionFilename}`
+        if (!files[compKey]) {
+          bytes += attachment.companionBlob.size
+          if (attachment.companionBlob.size > maxImageBytes || bytes > archiveLimit) throw new Error('La sauvegarde ZIP est trop volumineuse.')
+          files[compKey] = [new Uint8Array(await attachment.companionBlob.arrayBuffer()), { level: 0 }]
+        }
       }
     }
   }
-  files[indexName] = strToU8(JSON.stringify({ version: 3, notes: metadata }))
+  files[indexName] = strToU8(JSON.stringify({ version: 4, notes: metadata }))
   const archive = await new Promise<Uint8Array>((resolve, reject) =>
     zip(files, (error, data) => error ? reject(error) : resolve(data)))
   saveFile(new Blob([new Uint8Array(archive)], { type: 'application/zip' }), name)
@@ -68,7 +89,7 @@ export async function importBackup(file: File, existing: Note[]) {
   const files = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
     unzip(source, { filter: item => {
       const parts = item.name.split('/')
-      const isAsset = parts.length === 2 && [assetFolder, 'note_images'].includes(parts[0]) && imageType(parts[1])
+      const isAsset = parts.length === 2 && [assetFolder, 'note_images'].includes(parts[0]) && isSupportedAsset(parts[1])
       const isNote = parts.length === 1 && (item.name === indexName || /\.(md|markdown|txt)$/i.test(item.name))
       if (!isAsset && !isNote) return false
       bytes += item.originalSize
@@ -83,7 +104,7 @@ export async function importBackup(file: File, existing: Note[]) {
     const parts = path.split('/')
     const content = new Uint8Array(data)
     if (parts.length === 1) notes.push(new File([content], path))
-    else assets.set(parts[1], new Blob([content], { type: imageType(parts[1]) }))
+    else assets.set(parts[1], new Blob([content], { type: assetType(parts[1]) }))
   }
   return readFiles(notes, existing, assets)
 }
@@ -91,7 +112,7 @@ export async function importBackup(file: File, existing: Note[]) {
 export type ExportFormat = 'md' | 'rtf' | 'txt' | 'html' | 'pdf' | 'zip'
 
 async function toRtfImage(image: NoteImage): Promise<RtfImageInput | null> {
-  if (!image.blob) return null
+  if (!image.blob || !imageType(image.filename)) return null
   const mime = image.mimeType || imageType(image.filename) || image.blob.type
   if (mime === 'image/png' || mime === 'image/jpeg') {
     return {
@@ -145,32 +166,47 @@ export async function exportNote(note: Note, format: ExportFormat, language: str
   }
   if (format === 'md' || format === 'txt') {
     const text = prefix ? `${format === 'md' ? '# ' : ''}${prefix}\n\n` : ''
-    const content = format === 'md' ? noteMarkdown(note) : stripImageLines(androidPlainText(note))
+    const content = format === 'md' ? noteMarkdown(note) : stripImageLines(documentToPlainText(noteDocument(note)))
     saveFile(new Blob([text, content], { type: format === 'md' ? 'text/markdown' : 'text/plain' }), `${stem}.${format}`)
     return
   }
-  const images: Record<string, string> = Object.create(null)
-  for (const image of note.images ?? []) {
-    if (!image.blob || !imageType(image.filename)) continue
+  const assetDataUrls: Record<string, string> = Object.create(null)
+  for (const attachment of note.images ?? []) {
+    const mime = assetType(attachment.filename)
+    if (!attachment.blob || !mime || mime === 'application/json') continue
     const reader = new FileReader()
-    images[image.filename] = await new Promise<string>((resolve, reject) => {
+    assetDataUrls[attachment.filename] = await new Promise<string>((resolve, reject) => {
       reader.onload = () => resolve(String(reader.result))
       reader.onerror = reject
-      reader.readAsDataURL(image.blob!.slice(0, image.blob!.size, imageType(image.filename)))
+      reader.readAsDataURL(attachment.blob!.slice(0, attachment.blob!.size, mime))
     })
   }
-  const widths = Object.fromEntries((note.images ?? []).map(image => [image.filename, Math.max(30, Math.min(100, Number(image.displayWidthPercent) || 92))]))
-  const render = document.createElement('div')
-  render.innerHTML = note.type === 'MARKDOWN' ? previewMarkdown(note.content, images, true, widths)
-    : sanitize(note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>'))
-  if (note.type === 'SIMPLE') hydrateRichImages(render, images, widths)
-  const attached = (note.images ?? []).filter(image => Object.hasOwn(images, image.filename) &&
-    !note.content.includes(`plume-assets/${image.filename})`))
-    .map(image => `<p><img src="${escapeHtml(images[image.filename])}" alt=""></p>`).join('')
+  const doc = noteDocument(note)
+  const bodyHtml = documentToPreviewHtml(doc, assetDataUrls, undefined, tr('Copier le lien'))
+  const placedFilenames = new Set(
+    doc.blocks.flatMap(b =>
+      b.type === 'image' || b.type === 'audio'
+        ? [b.filename]
+        : b.type === 'drawing'
+          ? [b.previewFilename]
+          : [],
+    ),
+  )
+  const attached = (note.images ?? [])
+    .filter(att => Object.hasOwn(assetDataUrls, att.filename) && !placedFilenames.has(att.filename))
+    .map(att => imageType(att.filename)
+      ? `<p><img src="${escapeHtml(assetDataUrls[att.filename])}" alt=""></p>`
+      : `<div class="audio-block-preview"><strong>🎵 ${escapeHtml(att.filename)}</strong><audio controls src="${escapeHtml(assetDataUrls[att.filename])}"></audio></div>`)
+    .join('')
   const html = `<!doctype html><html lang="${language}"><meta charset="utf-8"><title>${escapeHtml(prefix || stem)}</title>
     <style>body{font:16px/1.5 system-ui;margin:2rem;color:#222}img{max-width:100%;height:auto;break-inside:avoid}
-    .plume-inline-media{display:block}.plume-inline-media>span{display:none}pre{white-space:pre-wrap}table{border-collapse:collapse}
-    td,th{border:1px solid #bbb;padding:.4em}</style><main><h1>${escapeHtml(prefix)}</h1>${render.innerHTML}${attached}</main></html>`
+    pre{white-space:pre-wrap;background:#f4f0e8;padding:.8rem;border-radius:8px}table{border-collapse:collapse;margin:.8rem 0}
+    td,th{border:1px solid #bbb;padding:.45em .7em}th{background:#f1ece3}blockquote{border-left:3px solid #c14e22;padding-left:.8rem;color:#555}
+    .plume-callout{padding:.75rem 1rem;border-radius:8px;border-left:4px solid #3f6e8e;background:#eef5fa;margin:.6rem 0}
+    .plume-callout-warning{border-left-color:#9e6b1e;background:#faf1d8}
+    .plume-callout-tip{border-left-color:#3e6b4f;background:#eaf4ec}
+    .audio-block-preview{display:grid;gap:.4rem;padding:.75rem;border:1px solid #ddd;border-radius:8px;margin:.6rem 0}
+    .section-copy-btn,.code-block-head button{display:none}</style><main><h1>${escapeHtml(prefix)}</h1>${bodyHtml}${attached}</main></html>`
   if (format === 'html') {
     saveFile(new Blob([html], { type: 'text/html' }), `${stem}.html`)
     return

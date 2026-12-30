@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -53,12 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -74,6 +74,7 @@ import com.example.data.local.AppUiPreferences
 import com.example.data.model.EditorFontStyle
 import com.example.data.model.Note
 import com.example.data.model.NoteType
+import com.example.data.model.PlumeDocument
 import com.example.data.sync.ExternalWorkspaceFile
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -108,9 +109,9 @@ fun CompactNoteRow(
             .testTag("compact_note_${note.id}")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -160,28 +161,12 @@ fun CompactNoteRow(
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(accent.copy(alpha = 0.14f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = if (note.type == NoteType.MARKDOWN) "MD" else "TXT",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
-                )
-            }
             Text(
                 text = dateStr,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
-            IconButton(
-                onClick = onTogglePin,
-                modifier = Modifier.size(30.dp)
-            ) {
+            IconButton(onClick = onTogglePin) {
                 Icon(
                     imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                     contentDescription = if (note.isPinned) strings.unpinAction else strings.pinAction,
@@ -212,7 +197,7 @@ fun ExternalFileRowCard(
             .testTag("external_file_item_${file.uriString.hashCode()}")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (isCompact) 8.dp else 11.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = if (isCompact) 6.dp else 9.dp, bottom = if (isCompact) 6.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -254,14 +239,11 @@ fun ExternalFileRowCard(
                 )
             }
             if (onUnpin != null) {
-                IconButton(
-                    onClick = onUnpin,
-                    modifier = Modifier.size(28.dp)
-                ) {
+                IconButton(onClick = onUnpin) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = strings.unkeepFileOpenAction,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -293,12 +275,7 @@ sealed interface TabEntry {
     }
 }
 
-private data class TabEditSnapshot(
-    val content: String,
-    val formattingJson: String
-)
-
-internal data class EditorLinkDraft(
+data class EditorLinkDraft(
     val initialLabel: String,
     val initialUrl: String,
     val selectionStart: Int,
@@ -319,11 +296,8 @@ fun VerticalTabsWorkspace(
     onToggleChecklistMode: () -> Unit = {},
     onSelectTabKey: (String?) -> Unit,
     onActiveEntryChanged: (TabEntry?) -> Unit,
-    onInlineNoteContentChange: (String, String) -> Unit,
-    onInlineNoteContentAndFormattingChange: (String, String, String) -> Unit = { _, _, _ -> },
-    onInlineNoteFormattingChange: (String, String) -> Unit = { _, _ -> },
-    onFlushInlineNoteContent: (String, String) -> Unit,
-    onFlushInlineNoteContentAndFormatting: (String, String, String) -> Unit = { _, _, _ -> },
+    onInlineNoteDocumentChange: (String, PlumeDocument) -> Unit = { _, _ -> },
+    onFlushInlineNoteDocument: (String, PlumeDocument) -> Unit = { _, _ -> },
     onInlineExternalContentChange: (String, String) -> Unit,
     onFlushInlineExternalContent: (String, String) -> Unit,
     onLongPressDbTab: (Note) -> Unit,
@@ -335,9 +309,9 @@ fun VerticalTabsWorkspace(
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    // Keep tab order stable while typing (pinned first, then external files, then notes by createdAt)
     val entries = remember(pinnedNotes, otherNotes, externalOpenFiles) {
         pinnedNotes.sortedBy { it.createdAt }.map { TabEntry.DbNote(it) } +
             externalOpenFiles.map { TabEntry.ExtFile(it) } +
@@ -363,7 +337,6 @@ fun VerticalTabsWorkspace(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Horizontal scrollable note-title tabs matching the reference UI
         if (entries.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -417,7 +390,6 @@ fun VerticalTabsWorkspace(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
         }
 
-        // Full-screen directly editable note canvas + docked formatting toolbar below the tabs
         if (activeEntry == null) {
             Box(
                 modifier = Modifier
@@ -439,14 +411,6 @@ fun VerticalTabsWorkspace(
             val accentColor = when (activeEntry) {
                 is TabEntry.DbNote -> activeEntry.note.color.accent
                 is TabEntry.ExtFile -> MaterialTheme.colorScheme.primary
-            }
-            val sourceContent = when (activeEntry) {
-                is TabEntry.DbNote -> activeEntry.note.content
-                is TabEntry.ExtFile -> activeEntry.file.content
-            }
-            val sourceFormattingJson = when (activeEntry) {
-                is TabEntry.DbNote -> activeEntry.note.formattingJson
-                is TabEntry.ExtFile -> ""
             }
             val isReadOnly = when (activeEntry) {
                 is TabEntry.DbNote -> activeEntry.note.isReadOnly
@@ -473,614 +437,515 @@ fun VerticalTabsWorkspace(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            var fieldValue by remember(activeEntry.tabKey) {
-                mutableStateOf(TextFieldValue(sourceContent))
-            }
-            var richSpans by remember(activeEntry.tabKey) {
-                mutableStateOf(RichTextCodec.decodeSpans(sourceFormattingJson))
-            }
-            var activeSimpleStyle by remember(activeEntry.tabKey) {
-                mutableStateOf(RichTextStyleState())
-            }
-            val undoStack = remember(activeEntry.tabKey) { mutableStateListOf<TabEditSnapshot>() }
-            val redoStack = remember(activeEntry.tabKey) { mutableStateListOf<TabEditSnapshot>() }
-
-            val latestText by rememberUpdatedState(fieldValue.text)
-            val latestSpans by rememberUpdatedState(richSpans)
-            val latestEntry by rememberUpdatedState(activeEntry)
-
-            // Sync if underlying note changes externally (e.g., from Sync, Properties or EditorRoute)
-            LaunchedEffect(activeEntry.tabKey, sourceContent, sourceFormattingJson) {
-                if (fieldValue.text != sourceContent) {
-                    val maxLen = sourceContent.length
-                    fieldValue = fieldValue.copy(
-                        text = sourceContent,
-                        selection = TextRange(
-                            fieldValue.selection.start.coerceIn(0, maxLen),
-                            fieldValue.selection.end.coerceIn(0, maxLen)
-                        )
-                    )
+            fun openUrlSafe(rawUrl: String) {
+                val parsed = InternalLinkHelper.parseLink(rawUrl)
+                if (parsed != null) {
+                    onOpenDbNote(parsed.noteId)
+                    return
                 }
-                val decoded = RichTextCodec.decodeSpans(sourceFormattingJson)
-                if (decoded != richSpans) {
-                    richSpans = decoded
-                }
-            }
-
-            // Update active style indicator whenever cursor/selection moves in Simple note
-            LaunchedEffect(fieldValue.selection, richSpans, activeEntry.noteType) {
-                if (activeEntry.noteType == NoteType.SIMPLE) {
-                    activeSimpleStyle = RichSpanEngine.styleAt(
-                        richSpans,
-                        fieldValue.selection.min,
-                        fieldValue.selection.max
-                    )
-                }
-            }
-
-            // Flush unsaved edits immediately when switching away from this tab or leaving screen
-            DisposableEffect(activeEntry.tabKey) {
-                onDispose {
-                    val entry = latestEntry
-                    val currentText = latestText
-                    val currentFmt = RichTextCodec.encodeSpans(latestSpans)
-                    when (entry) {
-                        is TabEntry.DbNote -> {
-                            if (currentText != entry.note.content || currentFmt != entry.note.formattingJson) {
-                                if (currentFmt != entry.note.formattingJson) {
-                                    onFlushInlineNoteContentAndFormatting(entry.note.id, currentText, currentFmt)
-                                } else {
-                                    onFlushInlineNoteContent(entry.note.id, currentText)
-                                }
-                            }
-                        }
-                        is TabEntry.ExtFile -> if (currentText != entry.file.content) {
-                            onFlushInlineExternalContent(entry.file.uriString, currentText)
-                        }
-                    }
-                }
-            }
-
-            fun pushUndoSnapshot() {
-                val snap = TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans))
-                if (undoStack.lastOrNull() != snap) {
-                    undoStack.add(snap)
-                    if (undoStack.size > 35) undoStack.removeAt(0)
-                }
-                redoStack.clear()
-            }
-
-            fun persistChange(newText: String, newSpans: List<RichSpan>) {
-                val encoded = RichTextCodec.encodeSpans(newSpans)
-                when (activeEntry) {
-                    is TabEntry.DbNote -> {
-                        if (encoded != activeEntry.note.formattingJson) {
-                            onInlineNoteContentAndFormattingChange(activeEntry.note.id, newText, encoded)
-                        } else {
-                            onInlineNoteContentChange(activeEntry.note.id, newText)
-                        }
-                    }
-                    is TabEntry.ExtFile -> {
-                        onInlineExternalContentChange(activeEntry.file.uriString, newText)
-                    }
-                }
-            }
-
-            fun applySimpleSpanMutation(
-                mutate: (List<RichSpan>, Int, Int) -> List<RichSpan>,
-                fallbackTypingToggle: (RichTextStyleState) -> RichTextStyleState
-            ) {
-                val selStart = fieldValue.selection.min
-                val selEnd = fieldValue.selection.max
-                if (selEnd > selStart) {
-                    pushUndoSnapshot()
-                    val updated = mutate(richSpans, selStart, selEnd)
-                    richSpans = updated
-                    if (activeEntry is TabEntry.DbNote) {
-                        onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
-                    }
-                    activeSimpleStyle = RichSpanEngine.styleAt(updated, selStart, selEnd)
-                } else {
-                    activeSimpleStyle = fallbackTypingToggle(activeSimpleStyle)
-                }
-            }
-
-            fun applySmartPasteResult(
-                replaceStart: Int,
-                replaceEnd: Int,
-                result: SmartPasteResult
-            ) {
-                pushUndoSnapshot()
-                val oldText = fieldValue.text
-                val s = replaceStart.coerceIn(0, oldText.length)
-                val e = replaceEnd.coerceIn(s, oldText.length)
-                when (result) {
-                    is SmartPasteResult.MarkdownPaste -> {
-                        val pasted = result.markdownText
-                        val finalText = oldText.substring(0, s) + pasted + oldText.substring(e)
-                        fieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
-                        persistChange(finalText, richSpans)
-                    }
-                    is SmartPasteResult.SimpleRichPaste -> {
-                        val pasted = result.plainText
-                        val finalText = oldText.substring(0, s) + pasted + oldText.substring(e)
-                        val updatedSpans = RichSpanEngine.replaceRangeWithFormatted(
-                            existingSpans = richSpans,
-                            oldLength = oldText.length,
-                            replaceStart = s,
-                            replaceEnd = e,
-                            insertedLength = pasted.length,
-                            insertedSpans = result.spans
-                        )
-                        richSpans = updatedSpans
-                        fieldValue = TextFieldValue(finalText, TextRange(s + pasted.length))
-                        persistChange(finalText, if (activeEntry.noteType == NoteType.SIMPLE) updatedSpans else richSpans)
-                    }
-                    is SmartPasteResult.ImagePaste -> {
-                        // Image attachments are inserted in the full note editor
-                    }
-                }
-            }
-
-            fun handleBodyValueChange(updated: TextFieldValue, checkNativePaste: Boolean) {
-                val oldText = fieldValue.text
-                val newText = updated.text
-                if (checkNativePaste && oldText != newText) {
-                    val autoContinued = ChecklistHelper.applyListAutoContinuation(fieldValue, updated)
-                    if (autoContinued != null) {
-                        handleBodyValueChange(autoContinued, checkNativePaste = false)
-                        return
-                    }
-                }
-                if (checkNativePaste && uiPrefs.smartPasteEnabled && oldText != newText) {
-                    val minLen = minOf(oldText.length, newText.length)
-                    var prefix = 0
-                    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
-                        prefix++
-                    }
-                    var suffix = 0
-                    while (
-                        suffix < (minLen - prefix) &&
-                        oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
-                    ) {
-                        suffix++
-                    }
-                    val editStart = prefix
-                    val oldEditEnd = oldText.length - suffix
-                    val insertedPlain = newText.substring(editStart, newText.length - suffix)
-                    if (insertedPlain.length >= 2) {
-                        val smartResult = SmartPasteHelper.tryMatchNativePaste(context, insertedPlain, activeEntry.noteType)
-                        if (smartResult != null) {
-                            applySmartPasteResult(editStart, oldEditEnd, smartResult)
-                            onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
-                            return
-                        }
-                    }
-                }
-                if (oldText != newText) {
-                    pushUndoSnapshot()
-                }
-                fieldValue = updated
-                if (activeEntry.noteType == NoteType.SIMPLE && oldText != newText) {
-                    val adjusted = RichSpanEngine.adjustSpansForTextChange(
-                        spans = richSpans,
-                        oldText = oldText,
-                        newText = newText,
-                        activeStyle = activeSimpleStyle
-                    )
-                    richSpans = adjusted
-                    persistChange(newText, adjusted)
-                } else if (oldText != newText) {
-                    persistChange(newText, richSpans)
-                }
-            }
-
-            val visualTransformation = remember(
-                activeEntry.noteType,
-                richSpans,
-                effectiveFontSize,
-                isDark,
-                accentColor,
-                chosenFont
-            ) {
-                if (activeEntry.noteType == NoteType.MARKDOWN) {
-                    MarkdownLiveVisualTransformation(
-                        baseFontSize = fontSp,
-                        isDark = isDark,
-                        accentColor = accentColor,
-                        linkColor = accentColor,
-                        codeBg = if (isDark) Color(0xFF33302B) else Color(0xFFECE6DC),
-                        highlightBg = if (isDark) Color(0xFF5E4A16) else Color(0xFFFFF176).copy(alpha = 0.55f),
-                        mutedSyntaxColor = if (isDark) Color(0xFF8C8479) else Color(0xFF938B80),
-                        bodyFontFamily = chosenFont
-                    )
-                } else {
-                    SimpleRichTextVisualTransformation(
-                        spans = richSpans,
-                        baseFontSize = fontSp,
-                        isDark = isDark,
-                        accentColor = accentColor,
-                        linkColor = accentColor,
-                        mutedColor = if (isDark) Color(0xFF8C8479) else Color(0xFF8C857B)
-                    )
+                val target = LinkDetectorHelper.normalizeUrl(rawUrl) ?: rawUrl
+                runCatching { uriHandler.openUri(target) }.onFailure {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
                 }
             }
 
             val showPreview = isPreviewMode || isReadOnly
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(contentBg)
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .testTag("tab_fullscreen_pane")
-            ) {
-                if (showPreview) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomContentPadding + 24.dp)
-                    ) {
-                        if (fieldValue.text.isBlank()) {
-                            Text(
-                                text = strings.simpleBodyPlaceholder,
-                                style = bodyTextStyle.copy(
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                )
-                            )
-                        } else {
-                            MarkdownRenderer(
-                                markdown = fieldValue.text,
-                                onToggleCheckbox = { lineIndex ->
-                                    if (!isReadOnly) {
-                                        val lines = fieldValue.text.lines().toMutableList()
-                                        if (lineIndex in lines.indices) {
-                                            val line = lines[lineIndex]
-                                            lines[lineIndex] = when {
-                                                line.trimStart().startsWith("- [ ] ") -> line.replaceFirst("- [ ] ", "- [x] ")
-                                                line.trimStart().startsWith("- [x] ", ignoreCase = true) ->
-                                                    line.replaceFirst("- [x] ", "- [ ] ", ignoreCase = true)
-                                                line.trimStart().startsWith("☐ ") -> line.replaceFirst("☐ ", "☑ ")
-                                                line.trimStart().startsWith("☑ ") -> line.replaceFirst("☑ ", "☐ ")
-                                                else -> line
-                                            }
-                                            val nextText = lines.joinToString("\n")
-                                            pushUndoSnapshot()
-                                            fieldValue = fieldValue.copy(text = nextText)
-                                            persistChange(nextText, richSpans)
-                                        }
-                                    } else {
-                                        when (activeEntry) {
-                                            is TabEntry.DbNote -> onOpenDbNote(activeEntry.note.id)
-                                            is TabEntry.ExtFile -> onOpenExternalFile(activeEntry.file.uriString)
-                                        }
-                                    }
-                                },
-                                richSpans = if (activeEntry.noteType == NoteType.SIMPLE) richSpans else emptyList(),
-                                baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
-                                isDark = isDark,
-                                attachments = (activeEntry as? TabEntry.DbNote)?.note?.attachments.orEmpty(),
-                                imageAttachmentManager = rememberImageAttachmentManager(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+            when (activeEntry) {
+                is TabEntry.DbNote -> {
+                    val note = activeEntry.note
+                    val initialDoc = remember(activeEntry.tabKey) {
+                        BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
                     }
-                } else if (isChecklistMode) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 24.dp)
-                    ) {
-                        InteractiveChecklistEditor(
-                            content = fieldValue.text,
-                            noteType = activeEntry.noteType,
-                            accentColor = accentColor,
-                            bodyTextStyle = bodyTextStyle,
-                            readOnly = isReadOnly,
-                            onContentChange = { updatedText ->
-                                pushUndoSnapshot()
-                                fieldValue = TextFieldValue(updatedText, TextRange(updatedText.length))
-                                persistChange(updatedText, richSpans)
-                            },
-                            onSwitchToTextMode = onToggleChecklistMode
-                        )
-                    }
-                } else {
-                    BasicTextField(
-                        value = fieldValue,
-                        onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = true) },
-                        textStyle = bodyTextStyle,
-                        visualTransformation = visualTransformation,
-                        cursorBrush = SolidColor(accentColor),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 18.dp)
-                            .defaultMinSize(minHeight = 200.dp)
-                            .testTag("tab_fullscreen_editor_input"),
-                        decorationBox = { inner ->
-                            if (fieldValue.text.isEmpty()) {
-                                Text(
-                                    text = if (activeEntry.noteType == NoteType.MARKDOWN) {
-                                        strings.markdownBodyPlaceholder
-                                    } else {
-                                        strings.simpleBodyPlaceholder
-                                    },
-                                    style = bodyTextStyle.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                    )
-                                )
-                            }
-                            inner()
-                        }
-                    )
+                    val docUndoStack = remember(activeEntry.tabKey) { mutableStateListOf<PlumeDocument>() }
+                    val docRedoStack = remember(activeEntry.tabKey) { mutableStateListOf<PlumeDocument>() }
+                    val latestNoteId by rememberUpdatedState(note.id)
+                    val latestOnChange by rememberUpdatedState(onInlineNoteDocumentChange)
+                    val latestOnFlush by rememberUpdatedState(onFlushInlineNoteDocument)
 
-                    val uriHandler = LocalUriHandler.current
-                    val cursorDetectedLink = remember(
-                        fieldValue.text,
-                        fieldValue.selection,
-                        activeEntry.noteType,
-                        richSpans
-                    ) {
-                        LinkDetectorHelper.findLinkAtOffset(
-                            text = fieldValue.text,
-                            offset = fieldValue.selection.start,
-                            isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
-                            richSpans = if (activeEntry.noteType == NoteType.SIMPLE) richSpans else emptyList()
+                    lateinit var blockController: BlockEditorController
+                    blockController = remember(activeEntry.tabKey) {
+                        BlockEditorController(
+                            initialDocument = initialDoc,
+                            onDocumentChanged = { nextDoc ->
+                                docUndoStack.add(blockController.document)
+                                if (docUndoStack.size > 35) docUndoStack.removeAt(0)
+                                docRedoStack.clear()
+                                latestOnChange(latestNoteId, nextDoc)
+                            }
                         )
                     }
+
+                    LaunchedEffect(activeEntry.tabKey, note.documentJson, note.content) {
+                        val decoded = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+                        blockController.syncExternalDocument(decoded)
+                    }
+
+                    DisposableEffect(activeEntry.tabKey) {
+                        onDispose {
+                            latestOnFlush(latestNoteId, blockController.document)
+                        }
+                    }
+
                     var tabLinkEditorState by remember(activeEntry.tabKey) { mutableStateOf<EditorLinkDraft?>(null) }
-                    fun openTabLinkDialog(explicitExisting: DetectedLink? = cursorDetectedLink) {
-                        if (explicitExisting != null) {
-                            tabLinkEditorState = EditorLinkDraft(
-                                initialLabel = explicitExisting.label,
-                                initialUrl = explicitExisting.url,
-                                selectionStart = explicitExisting.start,
-                                selectionEnd = explicitExisting.end,
-                                existingLink = explicitExisting
-                            )
-                            return
-                        }
-                        val selMin = fieldValue.selection.min
-                        val selMax = fieldValue.selection.max
-                        if (selMax > selMin) {
-                            val selectedText = fieldValue.text.substring(selMin, selMax)
-                            tabLinkEditorState = EditorLinkDraft(
-                                initialLabel = selectedText,
-                                initialUrl = LinkDetectorHelper.normalizeUserLinkInput(selectedText) ?: "",
-                                selectionStart = selMin,
-                                selectionEnd = selMax,
-                                existingLink = null
-                            )
-                        } else {
-                            val bareToken = LinkDetectorHelper.findBareDomainTokenAt(fieldValue.text, selMin)
-                            tabLinkEditorState = if (bareToken != null) {
-                                EditorLinkDraft(
-                                    initialLabel = bareToken.label,
-                                    initialUrl = bareToken.url,
-                                    selectionStart = bareToken.start,
-                                    selectionEnd = bareToken.end,
-                                    existingLink = null
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(contentBg)
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .testTag("tab_fullscreen_pane")
+                    ) {
+                        if (showPreview) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomContentPadding + 24.dp)
+                            ) {
+                                PlumeDocumentRenderer(
+                                    document = blockController.document,
+                                    onToggleChecklistItem = { blockId, itemId ->
+                                        if (!isReadOnly) {
+                                            val curDoc = blockController.document
+                                            val nextBlocks = curDoc.blocks.map { blk ->
+                                                if (blk is com.example.data.model.ListBlock && blk.id == blockId) {
+                                                    blk.copy(items = blk.items.map { item ->
+                                                        if (item.id == itemId) item.copy(checked = !item.checked) else item
+                                                    })
+                                                } else blk
+                                            }
+                                            val nextDoc = curDoc.copy(blocks = nextBlocks)
+                                            blockController.syncExternalDocument(nextDoc)
+                                            onFlushInlineNoteDocument(note.id, nextDoc)
+                                        } else {
+                                            onOpenDbNote(note.id)
+                                        }
+                                    },
+                                    baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
+                                    isDark = isDark,
+                                    attachments = note.attachments,
+                                    imageAttachmentManager = rememberImageAttachmentManager(),
+                                    onOpenInternalLink = { parsed -> onOpenDbNote(parsed.noteId) },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                            } else {
-                                EditorLinkDraft(
-                                    initialLabel = "",
-                                    initialUrl = "",
-                                    selectionStart = selMin,
-                                    selectionEnd = selMax,
-                                    existingLink = null
+                            }
+                        } else if (isChecklistMode) {
+                            val checklistMd = remember(blockController.document) {
+                                BlockDocumentCodec.toMarkdown(blockController.document)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 24.dp)
+                            ) {
+                                InteractiveChecklistEditor(
+                                    content = checklistMd,
+                                    noteType = NoteType.MARKDOWN,
+                                    accentColor = accentColor,
+                                    bodyTextStyle = bodyTextStyle,
+                                    readOnly = isReadOnly,
+                                    onContentChange = { updatedText ->
+                                        val nextDoc = BlockDocumentCodec.fromMarkdown(
+                                            markdown = updatedText,
+                                            existingDoc = blockController.document,
+                                            attachments = note.attachments
+                                        )
+                                        docUndoStack.add(blockController.document)
+                                        if (docUndoStack.size > 35) docUndoStack.removeAt(0)
+                                        docRedoStack.clear()
+                                        blockController.syncExternalDocument(nextDoc)
+                                        onInlineNoteDocumentChange(note.id, nextDoc)
+                                    },
+                                    onSwitchToTextMode = onToggleChecklistMode
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 18.dp)
+                            ) {
+                                VisualBlockEditor(
+                                    controller = blockController,
+                                    attachments = note.attachments,
+                                    imageAttachmentManager = rememberImageAttachmentManager(),
+                                    vaultKey = null,
+                                    readOnly = isReadOnly,
+                                    bodyTextStyle = bodyTextStyle,
+                                    accentColor = accentColor,
+                                    isDark = isDark,
+                                    onOpenUrl = { url -> openUrlSafe(url) },
+                                    onSmartPasteDetected = {
+                                        onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 200.dp)
+                                        .testTag("tab_fullscreen_editor_input")
+                                )
+                            }
+
+                            val detectedLink = blockController.activeLink
+                            DetectedLinkBar(
+                                link = detectedLink,
+                                onOpenUrl = { url -> openUrlSafe(url) },
+                                onCopyUrl = { url ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                                    Toast.makeText(context, strings.linkCopiedToast, Toast.LENGTH_SHORT).show()
+                                },
+                                onEditLink = { existing ->
+                                    tabLinkEditorState = EditorLinkDraft(
+                                        initialLabel = existing.label,
+                                        initialUrl = existing.url,
+                                        selectionStart = existing.start,
+                                        selectionEnd = existing.end,
+                                        existingLink = existing
+                                    )
+                                }
+                            )
+
+                            BlockToolbar(
+                                controller = blockController,
+                                canUndo = docUndoStack.isNotEmpty(),
+                                canRedo = docRedoStack.isNotEmpty(),
+                                onUndo = {
+                                    val prev = docUndoStack.removeLastOrNull()
+                                    if (prev != null) {
+                                        docRedoStack.add(blockController.document)
+                                        blockController.syncExternalDocument(prev)
+                                        onInlineNoteDocumentChange(note.id, prev)
+                                    }
+                                },
+                                onRedo = {
+                                    val next = docRedoStack.removeLastOrNull()
+                                    if (next != null) {
+                                        docUndoStack.add(blockController.document)
+                                        blockController.syncExternalDocument(next)
+                                        onInlineNoteDocumentChange(note.id, next)
+                                    }
+                                },
+                                onSmartPaste = {
+                                    val result = SmartPasteHelper.readSmartClipboard(context, NoteType.SIMPLE)
+                                    if (result != null && result !is SmartPasteResult.ImagePaste) {
+                                        blockController.applySmartPaste(result)
+                                        onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
+                                    }
+                                },
+                                onOpenLinkEditor = {
+                                    tabLinkEditorState = blockController.buildLinkDraft()
+                                }
+                            )
+
+                            val draft = tabLinkEditorState
+                            if (draft != null) {
+                                InsertEditLinkDialog(
+                                    initialLabel = draft.initialLabel,
+                                    initialUrl = draft.initialUrl,
+                                    isEditingExisting = draft.existingLink != null,
+                                    onDismiss = { tabLinkEditorState = null },
+                                    onConfirm = { labelInput, urlInput ->
+                                        blockController.applyLinkEdit(labelInput, urlInput)
+                                        tabLinkEditorState = null
+                                    },
+                                    onRemove = if (draft.existingLink != null) {
+                                        {
+                                            blockController.removeActiveLink()
+                                            tabLinkEditorState = null
+                                        }
+                                    } else null
                                 )
                             }
                         }
                     }
+                }
 
-                    DetectedLinkBar(
-                        link = cursorDetectedLink,
-                        onOpenUrl = { url ->
-                            val target = LinkDetectorHelper.normalizeUrl(url) ?: url
-                            runCatching { uriHandler.openUri(target) }.onFailure {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
-                            }
-                        },
-                        onCopyUrl = { url ->
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
-                            Toast.makeText(context, strings.linkCopiedToast, Toast.LENGTH_SHORT).show()
-                        },
-                        onEditLink = { existing -> openTabLinkDialog(existing) }
-                    )
+                is TabEntry.ExtFile -> {
+                    val sourceContent = activeEntry.file.content
+                    var fieldValue by remember(activeEntry.tabKey) {
+                        mutableStateOf(TextFieldValue(sourceContent))
+                    }
+                    val undoStack = remember(activeEntry.tabKey) { mutableStateListOf<String>() }
+                    val redoStack = remember(activeEntry.tabKey) { mutableStateListOf<String>() }
+                    val latestText by rememberUpdatedState(fieldValue.text)
+                    val latestUri by rememberUpdatedState(activeEntry.file.uriString)
+                    val latestOriginal by rememberUpdatedState(activeEntry.file.content)
 
-                    MarkdownToolbar(
-                        noteType = activeEntry.noteType,
-                        value = fieldValue,
-                        onValueChange = { updated -> handleBodyValueChange(updated, checkNativePaste = false) },
-                        canUndo = undoStack.isNotEmpty(),
-                        canRedo = redoStack.isNotEmpty(),
-                        onUndo = {
-                            val prev = undoStack.removeLastOrNull()
-                            if (prev != null) {
-                                redoStack.add(TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans)))
-                                val decoded = RichTextCodec.decodeSpans(prev.formattingJson)
-                                richSpans = decoded
-                                fieldValue = TextFieldValue(prev.content, TextRange(prev.content.length))
-                                persistChange(prev.content, decoded)
-                            }
-                        },
-                        onRedo = {
-                            val next = redoStack.removeLastOrNull()
-                            if (next != null) {
-                                undoStack.add(TabEditSnapshot(fieldValue.text, RichTextCodec.encodeSpans(richSpans)))
-                                val decoded = RichTextCodec.decodeSpans(next.formattingJson)
-                                richSpans = decoded
-                                fieldValue = TextFieldValue(next.content, TextRange(next.content.length))
-                                persistChange(next.content, decoded)
-                            }
-                        },
-                        activeSimpleStyle = activeSimpleStyle,
-                        onToggleSimpleBold = {
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.bold }) { sp, v -> sp.copy(bold = v) }
-                                },
-                                fallbackTypingToggle = { it.copy(bold = !it.bold) }
-                            )
-                        },
-                        onToggleSimpleItalic = {
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.italic }) { sp, v -> sp.copy(italic = v) }
-                                },
-                                fallbackTypingToggle = { it.copy(italic = !it.italic) }
-                            )
-                        },
-                        onToggleSimpleUnderline = {
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.underline }) { sp, v -> sp.copy(underline = v) }
-                                },
-                                fallbackTypingToggle = { it.copy(underline = !it.underline) }
-                            )
-                        },
-                        onToggleSimpleStrike = {
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.toggleBooleanAttribute(list, s, e, { it.strikethrough }) { sp, v -> sp.copy(strikethrough = v) }
-                                },
-                                fallbackTypingToggle = { it.copy(strikethrough = !it.strikethrough) }
-                            )
-                        },
-                        onSetSimpleTextColor = { hex ->
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.applyStyleValue(list, s, e) { sp -> sp.copy(textColorHex = hex) }
-                                },
-                                fallbackTypingToggle = { it.copy(textColorHex = hex) }
-                            )
-                        },
-                        onSetSimpleHighlight = { hex ->
-                            applySimpleSpanMutation(
-                                mutate = { list, s, e ->
-                                    RichSpanEngine.applyStyleValue(list, s, e) { sp -> sp.copy(highlightHex = hex) }
-                                },
-                                fallbackTypingToggle = { it.copy(highlightHex = hex) }
-                            )
-                        },
-                        onSetSimpleFontScale = { scale ->
-                            val selStart = fieldValue.selection.min
-                            val selEnd = fieldValue.selection.max
-                            if (selEnd > selStart) {
-                                pushUndoSnapshot()
-                                val updated = RichSpanEngine.applyStyleValue(richSpans, selStart, selEnd) { sp ->
-                                    sp.copy(fontScale = scale)
-                                }
-                                richSpans = updated
-                                if (activeEntry is TabEntry.DbNote) {
-                                    onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
-                                }
-                                activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
-                            } else {
-                                val text = fieldValue.text
-                                val cursor = selStart.coerceIn(0, text.length)
-                                val lineStart = text.lastIndexOf('\n', cursor - 1).let { if (it < 0) 0 else it + 1 }
-                                val lineEnd = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
-                                if (lineEnd > lineStart) {
-                                    pushUndoSnapshot()
-                                    val updated = RichSpanEngine.applyStyleValue(richSpans, lineStart, lineEnd) { sp ->
-                                        sp.copy(fontScale = scale)
-                                    }
-                                    richSpans = updated
-                                    if (activeEntry is TabEntry.DbNote) {
-                                        onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
-                                    }
-                                }
-                                activeSimpleStyle = activeSimpleStyle.copy(fontScale = scale)
-                            }
-                        },
-                        onClearSimpleFormatting = {
-                            val selStart = fieldValue.selection.min
-                            val selEnd = fieldValue.selection.max
-                            if (selEnd > selStart) {
-                                pushUndoSnapshot()
-                                val updated = RichSpanEngine.clearAllFormatting(richSpans, selStart, selEnd)
-                                richSpans = updated
-                                if (activeEntry is TabEntry.DbNote) {
-                                    onInlineNoteFormattingChange(activeEntry.note.id, RichTextCodec.encodeSpans(updated))
-                                }
-                            }
-                            activeSimpleStyle = RichTextStyleState()
-                        },
-                        onSmartPaste = {
-                            val result = SmartPasteHelper.readSmartClipboard(context, activeEntry.noteType)
-                            if (result != null) {
-                                applySmartPasteResult(
-                                    replaceStart = fieldValue.selection.min,
-                                    replaceEnd = fieldValue.selection.max,
-                                    result = result
+                    LaunchedEffect(activeEntry.tabKey, sourceContent) {
+                        if (fieldValue.text != sourceContent) {
+                            val maxLen = sourceContent.length
+                            fieldValue = fieldValue.copy(
+                                text = sourceContent,
+                                selection = TextRange(
+                                    fieldValue.selection.start.coerceIn(0, maxLen),
+                                    fieldValue.selection.end.coerceIn(0, maxLen)
                                 )
-                                onSmartPasteMessage(strings.smartPasteAppliedSnackbar)
-                            }
-                        },
-                        hasActiveLink = cursorDetectedLink != null,
-                        onOpenLinkEditor = { openTabLinkDialog(cursorDetectedLink) }
-                    )
+                            )
+                        }
+                    }
 
-                    val draft = tabLinkEditorState
-                    if (draft != null) {
-                        InsertEditLinkDialog(
-                            initialLabel = draft.initialLabel,
-                            initialUrl = draft.initialUrl,
-                            isEditingExisting = draft.existingLink != null,
-                            onDismiss = { tabLinkEditorState = null },
-                            onConfirm = { labelInput, urlInput ->
-                                val result = LinkDetectorHelper.applyLinkEdit(
-                                    text = fieldValue.text,
-                                    spans = richSpans,
-                                    isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
-                                    selectionStart = draft.selectionStart,
-                                    selectionEnd = draft.selectionEnd,
-                                    existingLink = draft.existingLink,
-                                    labelInput = labelInput,
-                                    urlInput = urlInput
-                                )
-                                if (result != null) {
-                                    pushUndoSnapshot()
-                                    val (newText, newSpans) = result
-                                    val oldLen = fieldValue.text.length
-                                    val replaceEnd = (draft.existingLink?.end ?: draft.selectionEnd).coerceIn(0, oldLen)
-                                    val newCursor = (newText.length - (oldLen - replaceEnd)).coerceIn(0, newText.length)
-                                    richSpans = newSpans
-                                    fieldValue = TextFieldValue(newText, TextRange(newCursor))
-                                    persistChange(newText, newSpans)
-                                }
-                                tabLinkEditorState = null
-                            },
-                            onRemove = if (draft.existingLink != null) {
-                                {
-                                    pushUndoSnapshot()
-                                    val (newText, newSpans) = LinkDetectorHelper.removeLink(
-                                        text = fieldValue.text,
-                                        spans = richSpans,
-                                        isMarkdown = activeEntry.noteType == NoteType.MARKDOWN,
-                                        existingLink = draft.existingLink
-                                    )
-                                    richSpans = newSpans
-                                    val safeSel = fieldValue.selection.start.coerceIn(0, newText.length)
-                                    fieldValue = TextFieldValue(newText, TextRange(safeSel))
-                                    persistChange(newText, newSpans)
-                                    tabLinkEditorState = null
-                                }
-                            } else null
+                    DisposableEffect(activeEntry.tabKey) {
+                        onDispose {
+                            if (latestText != latestOriginal) {
+                                onFlushInlineExternalContent(latestUri, latestText)
+                            }
+                        }
+                    }
+
+                    fun pushUndo() {
+                        if (undoStack.lastOrNull() != fieldValue.text) {
+                            undoStack.add(fieldValue.text)
+                            if (undoStack.size > 35) undoStack.removeAt(0)
+                        }
+                        redoStack.clear()
+                    }
+
+                    fun handleExtChange(updated: TextFieldValue, checkNativePaste: Boolean) {
+                        val oldText = fieldValue.text
+                        val newText = updated.text
+                        if (checkNativePaste && oldText != newText) {
+                            val autoContinued = ChecklistHelper.applyListAutoContinuation(fieldValue, updated)
+                            if (autoContinued != null) {
+                                handleExtChange(autoContinued, checkNativePaste = false)
+                                return
+                            }
+                        }
+                        if (oldText != newText) pushUndo()
+                        fieldValue = updated
+                        if (oldText != newText) {
+                            onInlineExternalContentChange(activeEntry.file.uriString, newText)
+                        }
+                    }
+
+                    val visualTransformation = remember(effectiveFontSize, isDark, accentColor, chosenFont) {
+                        MarkdownLiveVisualTransformation(
+                            baseFontSize = fontSp,
+                            isDark = isDark,
+                            accentColor = accentColor,
+                            linkColor = accentColor,
+                            codeBg = if (isDark) Color(0xFF33302B) else Color(0xFFECE6DC),
+                            highlightBg = if (isDark) Color(0xFF5E4A16) else Color(0xFFFFF176).copy(alpha = 0.55f),
+                            mutedSyntaxColor = if (isDark) Color(0xFF8C8479) else Color(0xFF938B80),
+                            bodyFontFamily = chosenFont
                         )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(contentBg)
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .testTag("tab_fullscreen_pane")
+                    ) {
+                        if (showPreview) {
+                            val extDoc = remember(fieldValue.text) {
+                                BlockDocumentCodec.fromMarkdown(fieldValue.text)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomContentPadding + 24.dp)
+                            ) {
+                                PlumeDocumentRenderer(
+                                    document = extDoc,
+                                    onToggleChecklistItem = { blockId, itemId ->
+                                        val nextBlocks = extDoc.blocks.map { blk ->
+                                            if (blk is com.example.data.model.ListBlock && blk.id == blockId) {
+                                                blk.copy(items = blk.items.map { item ->
+                                                    if (item.id == itemId) item.copy(checked = !item.checked) else item
+                                                })
+                                            } else blk
+                                        }
+                                        val nextText = BlockDocumentCodec.toMarkdown(extDoc.copy(blocks = nextBlocks))
+                                        pushUndo()
+                                        fieldValue = fieldValue.copy(text = nextText)
+                                        onInlineExternalContentChange(activeEntry.file.uriString, nextText)
+                                    },
+                                    baseFontSizeSp = effectiveFontSize.bodySp.toFloat(),
+                                    isDark = isDark,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else if (isChecklistMode) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 24.dp)
+                            ) {
+                                InteractiveChecklistEditor(
+                                    content = fieldValue.text,
+                                    noteType = activeEntry.noteType,
+                                    accentColor = accentColor,
+                                    bodyTextStyle = bodyTextStyle,
+                                    readOnly = false,
+                                    onContentChange = { updatedText ->
+                                        pushUndo()
+                                        fieldValue = TextFieldValue(updatedText, TextRange(updatedText.length))
+                                        onInlineExternalContentChange(activeEntry.file.uriString, updatedText)
+                                    },
+                                    onSwitchToTextMode = onToggleChecklistMode
+                                )
+                            }
+                        } else {
+                            BasicTextField(
+                                value = fieldValue,
+                                onValueChange = { updated -> handleExtChange(updated, checkNativePaste = true) },
+                                textStyle = bodyTextStyle,
+                                visualTransformation = visualTransformation,
+                                cursorBrush = SolidColor(accentColor),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 18.dp)
+                                    .defaultMinSize(minHeight = 200.dp)
+                                    .testTag("tab_fullscreen_editor_input"),
+                                decorationBox = { inner ->
+                                    if (fieldValue.text.isEmpty()) {
+                                        Text(
+                                            text = strings.markdownBodyPlaceholder,
+                                            style = bodyTextStyle.copy(
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                            )
+                                        )
+                                    }
+                                    inner()
+                                }
+                            )
+
+                            val cursorDetectedLink = remember(fieldValue.text, fieldValue.selection) {
+                                LinkDetectorHelper.findLinkAtOffset(
+                                    text = fieldValue.text,
+                                    offset = fieldValue.selection.start,
+                                    isMarkdown = true,
+                                    richSpans = emptyList()
+                                )
+                            }
+                            var tabLinkEditorState by remember(activeEntry.tabKey) { mutableStateOf<EditorLinkDraft?>(null) }
+                            fun openExtLinkDialog(explicitExisting: DetectedLink? = cursorDetectedLink) {
+                                if (explicitExisting != null) {
+                                    tabLinkEditorState = EditorLinkDraft(
+                                        initialLabel = explicitExisting.label,
+                                        initialUrl = explicitExisting.url,
+                                        selectionStart = explicitExisting.start,
+                                        selectionEnd = explicitExisting.end,
+                                        existingLink = explicitExisting
+                                    )
+                                    return
+                                }
+                                val selMin = fieldValue.selection.min
+                                val selMax = fieldValue.selection.max
+                                tabLinkEditorState = if (selMax > selMin) {
+                                    val selectedText = fieldValue.text.substring(selMin, selMax)
+                                    EditorLinkDraft(
+                                        initialLabel = selectedText,
+                                        initialUrl = LinkDetectorHelper.normalizeUserLinkInput(selectedText) ?: "",
+                                        selectionStart = selMin,
+                                        selectionEnd = selMax,
+                                        existingLink = null
+                                    )
+                                } else {
+                                    EditorLinkDraft("", "", selMin, selMax, null)
+                                }
+                            }
+
+                            DetectedLinkBar(
+                                link = cursorDetectedLink,
+                                onOpenUrl = { url -> openUrlSafe(url) },
+                                onCopyUrl = { url ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                                    Toast.makeText(context, strings.linkCopiedToast, Toast.LENGTH_SHORT).show()
+                                },
+                                onEditLink = { existing -> openExtLinkDialog(existing) }
+                            )
+
+                            MarkdownToolbar(
+                                noteType = NoteType.MARKDOWN,
+                                value = fieldValue,
+                                onValueChange = { updated -> handleExtChange(updated, checkNativePaste = false) },
+                                canUndo = undoStack.isNotEmpty(),
+                                canRedo = redoStack.isNotEmpty(),
+                                onUndo = {
+                                    val prev = undoStack.removeLastOrNull()
+                                    if (prev != null) {
+                                        redoStack.add(fieldValue.text)
+                                        fieldValue = TextFieldValue(prev, TextRange(prev.length))
+                                        onInlineExternalContentChange(activeEntry.file.uriString, prev)
+                                    }
+                                },
+                                onRedo = {
+                                    val next = redoStack.removeLastOrNull()
+                                    if (next != null) {
+                                        undoStack.add(fieldValue.text)
+                                        fieldValue = TextFieldValue(next, TextRange(next.length))
+                                        onInlineExternalContentChange(activeEntry.file.uriString, next)
+                                    }
+                                },
+                                hasActiveLink = cursorDetectedLink != null,
+                                onOpenLinkEditor = { openExtLinkDialog(cursorDetectedLink) }
+                            )
+
+                            val draft = tabLinkEditorState
+                            if (draft != null) {
+                                InsertEditLinkDialog(
+                                    initialLabel = draft.initialLabel,
+                                    initialUrl = draft.initialUrl,
+                                    isEditingExisting = draft.existingLink != null,
+                                    onDismiss = { tabLinkEditorState = null },
+                                    onConfirm = { labelInput, urlInput ->
+                                        val result = LinkDetectorHelper.applyLinkEdit(
+                                            text = fieldValue.text,
+                                            spans = emptyList(),
+                                            isMarkdown = true,
+                                            selectionStart = draft.selectionStart,
+                                            selectionEnd = draft.selectionEnd,
+                                            existingLink = draft.existingLink,
+                                            labelInput = labelInput,
+                                            urlInput = urlInput
+                                        )
+                                        if (result != null) {
+                                            pushUndo()
+                                            val (newText, _) = result
+                                            fieldValue = TextFieldValue(newText, TextRange(newText.length))
+                                            onInlineExternalContentChange(activeEntry.file.uriString, newText)
+                                        }
+                                        tabLinkEditorState = null
+                                    },
+                                    onRemove = if (draft.existingLink != null) {
+                                        {
+                                            pushUndo()
+                                            val (newText, _) = LinkDetectorHelper.removeLink(
+                                                text = fieldValue.text,
+                                                spans = emptyList(),
+                                                isMarkdown = true,
+                                                existingLink = draft.existingLink
+                                            )
+                                            fieldValue = TextFieldValue(newText, TextRange(fieldValue.selection.start.coerceIn(0, newText.length)))
+                                            onInlineExternalContentChange(activeEntry.file.uriString, newText)
+                                            tabLinkEditorState = null
+                                        }
+                                    } else null
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
 

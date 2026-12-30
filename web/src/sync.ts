@@ -1,5 +1,6 @@
-import { imageMetadata, imageType, mergedImageMetadata, withoutBlob } from './images'
-import { androidColor, androidFormatting, androidPlainText, hash, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
+import { documentToPlainText } from './blockDocument'
+import { imageMetadata, isSupportedAsset, mergedImageMetadata, withoutBlob } from './images'
+import { androidColor, hash, noteDocument, noteMarkdown, readFiles, type IndexedNote, type Note, type NoteConnection } from './notes'
 import { indexName, isNoteFile, type RemoteFile, type StorageProvider } from './providers'
 
 interface Snapshot {
@@ -12,7 +13,17 @@ interface Snapshot {
 }
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const fingerprint = (note: Note) => {
-  const fields: unknown[] = [note.title, note.content, note.html, note.type, note.color, note.tags, note.pinned, note.archived === true, note.paperSize, note.fontStyle]
+  const fields: unknown[] = [
+    note.title,
+    note.document ?? note.content,
+    note.type,
+    note.color,
+    note.tags,
+    note.pinned,
+    note.archived === true,
+    note.paperSize,
+    note.fontStyle,
+  ]
   if (note.images?.length || note.readOnly) fields.push(note.images?.map(withoutBlob) ?? [], note.readOnly === true)
   return hash(JSON.stringify(fields))
 }
@@ -24,7 +35,7 @@ async function snapshots(provider: StorageProvider) {
   if (names.size !== files.length) throw new Error('Noms de fichiers identiques dans le stockage. Aucun fichier n’a été modifié.')
   const index = files.find(file => file.name === indexName)
   const indexText = index ? await provider.read(index) : undefined
-  const root = !indexText || !indexText.trim() ? { version: 3, notes: [] } : JSON.parse(indexText)
+  const root = !indexText || !indexText.trim() ? { version: 4, notes: [] } : JSON.parse(indexText)
   if (!Array.isArray(root?.notes)) throw new Error('L’index Plume est illisible.')
   const entries = new Map<string, IndexedNote>()
   const unkeyed: unknown[] = []
@@ -50,13 +61,11 @@ async function snapshots(provider: StorageProvider) {
 
 function serialize(note: Note, name: string) {
   const markdown = /\.(md|markdown)$/i.test(name)
-  if (!markdown && note.type === 'MARKDOWN') {
-    throw new Error('Ce TXT contient une note passée en mode Markdown. Exporte une copie .md ou repasse en mode Simple pour modifier ce fichier.')
-  }
   const title = note.title.trim()
-  const body = markdown ? noteMarkdown(note) : androidPlainText(note)
+  const doc = noteDocument(note)
+  const body = markdown ? noteMarkdown(note) : documentToPlainText(doc)
   if (!title) return body
-  if (markdown && note.type === 'MARKDOWN' && body.trimStart().startsWith('# ')) return body
+  if (markdown && body.trimStart().startsWith('# ')) return body
   return `${markdown ? '# ' : ''}${title}\n\n${body}`
 }
 
@@ -64,7 +73,14 @@ async function loadAssets(provider: StorageProvider, note: Note, previous?: Note
   if (!note.images?.length) return note
   const images = await Promise.all(note.images.map(async image => {
     const cached = previous?.images?.find(old => old.filename === image.filename)
-    return { ...image, blob: image.blob ?? cached?.blob ?? await provider.readAsset?.(image.filename) }
+    const companionBlob = image.companionFilename
+      ? (image.companionBlob ?? cached?.companionBlob ?? await provider.readAsset?.(image.companionFilename))
+      : undefined
+    return {
+      ...image,
+      blob: image.blob ?? cached?.blob ?? await provider.readAsset?.(image.filename),
+      ...(companionBlob ? { companionBlob } : {}),
+    }
   }))
   return { ...note, images }
 }
@@ -169,7 +185,7 @@ export async function syncStorage(
     let published: IndexedNote | undefined
     try {
       if (!issue && localChanged) {
-        const name = item?.file.name ?? `${note.id}.${note.type === 'MARKDOWN' || note.html !== null ? 'md' : 'txt'}`
+        const name = item?.file.name ?? `${note.id}.md`
         const text = serialize(note, name)
         const digest = await hash(text)
         const hasConflict = Boolean(remoteChanged && item && (digest !== item.digest ||
@@ -180,24 +196,41 @@ export async function syncStorage(
           issue = 'Versions Web et distante différentes.'
         } else {
           const previous = item?.entry
-          const visual = note.type === 'SIMPLE' && note.html !== null
-          published = { ...previous, id: item?.uuid ?? binding.uuid ?? note.id, filename: name, title: note.title,
-            type: note.type, color: androidColor(note.color), tagsCsv: note.tags.join(','), isPinned: note.pinned, isArchived: note.archived === true, isVaulted: false,
-            createdAt: note.createdAt, updatedAt: note.updatedAt, isReadOnly: note.readOnly === true,
+          const doc = noteDocument(note)
+          published = {
+            ...previous,
+            id: item?.uuid ?? binding.uuid ?? note.id,
+            filename: name,
+            title: note.title,
+            type: note.type,
+            color: androidColor(note.color),
+            tagsCsv: note.tags.join(','),
+            isPinned: note.pinned,
+            isArchived: note.archived === true,
+            isVaulted: false,
+            createdAt: note.createdAt,
+            updatedAt: note.updatedAt,
+            isReadOnly: note.readOnly === true,
             attachmentsJson: note.images === undefined ? previous?.attachmentsJson :
               mergedImageMetadata(note.images, previous?.attachmentsJson),
             webTextSize: note.paperSize,
             fontStyleOverride: note.fontStyle ?? previous?.fontStyleOverride,
             fontSizeOverride: note.paperSize === undefined ? previous?.fontSizeOverride :
               note.paperSize < 16 ? 'SMALL' : note.paperSize === 16 ? 'MEDIUM' : 'LARGE',
-            webVisualHtml: visual ? note.html ?? undefined : undefined,
-            formattingJson: androidFormatting(/\.txt$/i.test(name) ? { ...note, content: androidPlainText(note) } : note), formattedMarkdownHash: visual ? digest : undefined,
-            formattedMarkdownPlainText: visual ? note.content : undefined }
-          const existingNames = new Set(imageMetadata(previous?.attachmentsJson).map(image => image.filename))
-          for (const image of note.images ?? []) {
-            if (existingNames.has(image.filename)) continue
-            if (!provider.writeAsset || !image.blob) throw new Error('Image indisponible pour ce stockage.')
-            await provider.writeAsset(image.filename, image.blob)
+            documentJson: JSON.stringify(doc),
+            schemaVersion: doc.schemaVersion,
+          }
+          const prevImages = imageMetadata(previous?.attachmentsJson)
+          const existingNames = new Set(prevImages.flatMap(image => image.companionFilename ? [image.filename, image.companionFilename] : [image.filename]))
+          for (const asset of note.images ?? []) {
+            if (!existingNames.has(asset.filename)) {
+              if (!provider.writeAsset || !asset.blob) throw new Error('Image indisponible pour ce stockage.')
+              await provider.writeAsset(asset.filename, asset.blob)
+            }
+            if (asset.companionFilename && !existingNames.has(asset.companionFilename) && asset.companionBlob) {
+              if (!provider.writeAsset) throw new Error('Image indisponible pour ce stockage.')
+              await provider.writeAsset(asset.companionFilename, asset.companionBlob)
+            }
           }
           const target = item?.text === text ? item.file : await provider.write(name, text,
             item ? { file: item.file, text: item.text } : undefined)
@@ -207,7 +240,7 @@ export async function syncStorage(
         }
       }
     } catch (error) {
-      if (error instanceof Error && (error.message.startsWith('Ce TXT contient') || error.message === 'Image indisponible pour ce stockage.')) issue = error.message
+      if (error instanceof Error && error.message === 'Image indisponible pour ce stockage.') issue = error.message
       else throw error
     }
     if (issue) {
@@ -252,7 +285,7 @@ export async function syncStorage(
         entries.set(entry.filename!, entry)
       }
     }
-    const next = JSON.stringify({ ...root, version: Math.max(Number(root?.version) || 0, 3), notes: [...unkeyed, ...entries.values()] }, null, 2)
+    const next = JSON.stringify({ ...root, version: Math.max(Number(root?.version) || 0, 4), notes: [...unkeyed, ...entries.values()] }, null, 2)
     if (next !== indexText && (index || entries.size > 0 || unkeyed.length > 0)) {
       await provider.write(indexName, next, index && indexText !== undefined ? { file: index, text: indexText } : undefined)
     }
@@ -261,7 +294,10 @@ export async function syncStorage(
     const activeAssets = new Set<string>()
     for (const note of updated) {
       if (note.deleted) continue
-      for (const img of note.images ?? []) activeAssets.add(img.filename)
+      for (const img of note.images ?? []) {
+        activeAssets.add(img.filename)
+        if (img.companionFilename) activeAssets.add(img.companionFilename)
+      }
     }
     for (const entry of entries.values()) {
       if (!entry.isVaulted || !entry.attachmentsJson) continue
@@ -269,8 +305,9 @@ export async function syncStorage(
         const parsed: unknown = JSON.parse(entry.attachmentsJson)
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
-            if (item && typeof item === 'object' && 'filename' in item && typeof item.filename === 'string') {
-              activeAssets.add(item.filename)
+            if (item && typeof item === 'object') {
+              if ('filename' in item && typeof item.filename === 'string') activeAssets.add(item.filename)
+              if ('companionFilename' in item && typeof item.companionFilename === 'string') activeAssets.add(item.companionFilename)
             }
           }
         }
@@ -278,7 +315,7 @@ export async function syncStorage(
     }
     const remoteAssetNames = await provider.listAssets().catch(() => [])
     for (const name of remoteAssetNames) {
-      if (imageType(name) && !activeAssets.has(name)) {
+      if (isSupportedAsset(name) && !activeAssets.has(name)) {
         await provider.deleteAsset(name).catch(() => undefined)
       }
     }

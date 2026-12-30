@@ -362,6 +362,18 @@ class SyncSettingsViewModel(
         viewModelScope.launch { prefsRepository.setSmartAutoColorEnabled(enabled) }
     }
 
+    fun setDrawingEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.setDrawingEnabled(enabled) }
+    }
+
+    fun setVoiceEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.setVoiceEnabled(enabled) }
+    }
+
+    fun setTasksEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.setTasksEnabled(enabled) }
+    }
+
     fun setVaultSecretTrigger(trigger: String) {
         viewModelScope.launch {
             prefsRepository.setVaultSecretTrigger(trigger)

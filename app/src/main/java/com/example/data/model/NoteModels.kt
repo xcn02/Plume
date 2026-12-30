@@ -43,7 +43,8 @@ data class NoteTemplate(
     val description: String = "",
     val titlePattern: String,
     val content: String,
-    val formattingJson: String = "",
+    val documentJson: String = "",
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val type: NoteType = NoteType.MARKDOWN,
     val color: NoteColor = NoteColor.PAPER,
     val tags: List<String> = emptyList(),
@@ -100,7 +101,8 @@ data class NoteRevision(
     val noteId: String,
     val title: String,
     val content: String,
-    val formattingJson: String,
+    val documentJson: String,
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val createdAt: Long
 )
 
@@ -172,18 +174,39 @@ enum class NoteColor(
 }
 
 @Serializable
+enum class MediaKind {
+    IMAGE,
+    AUDIO,
+    DRAWING
+}
+
+@Serializable
 data class NoteAttachment(
     val id: String,
     val filename: String,
+    val companionFilename: String = "",
     val mimeType: String = "image/jpeg",
+    val mediaType: MediaKind = MediaKind.IMAGE,
     val width: Int = 0,
     val height: Int = 0,
+    val durationMs: Long = 0L,
     val byteSize: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val isEncrypted: Boolean = false,
     val displayWidthPercent: Int = 92
 ) {
     fun storageFilename(): String = if (isEncrypted) "$filename.enc" else filename
+
+    fun companionStorageFilename(): String =
+        if (companionFilename.isBlank()) ""
+        else if (isEncrypted) "$companionFilename.enc"
+        else companionFilename
+
+    fun storageFilenames(): List<String> = buildList {
+        add(storageFilename())
+        val comp = companionStorageFilename()
+        if (comp.isNotBlank()) add(comp)
+    }
 }
 
 object NoteAttachmentCodec {
@@ -220,7 +243,8 @@ data class Note(
     val remoteFilename: String,
     val remoteEtag: String?,
     val syncStatus: SyncStatus,
-    val formattingJson: String = "",
+    val documentJson: String = "",
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val fontStyleOverride: EditorFontStyle? = null,
     val fontSizeOverride: EditorFontSize? = null,
     val isReadOnly: Boolean = false,

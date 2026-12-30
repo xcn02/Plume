@@ -222,7 +222,21 @@ class ToggleChecklistItemCallback : ActionCallback {
                     } else {
                         val updated = ChecklistHelper.toggleItemAtLine(note.content, lineIndex)
                         if (updated != note.content) {
-                            app.notesRepository.saveNote(note.copy(content = updated))
+                            val existingDoc = com.example.ui.components.BlockDocumentCodec.decodeOrFromMarkdown(
+                                note.documentJson,
+                                note.content
+                            )
+                            val nextDoc = com.example.ui.components.BlockDocumentCodec.fromMarkdown(
+                                updated,
+                                existingDoc = existingDoc
+                            )
+                            app.notesRepository.saveNote(
+                                note.copy(
+                                    content = updated,
+                                    documentJson = com.example.ui.components.BlockDocumentCodec.encode(nextDoc),
+                                    schemaVersion = nextDoc.schemaVersion
+                                )
+                            )
                         }
                     }
                 }

@@ -1,33 +1,44 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   Archive, ArchiveRestore, ArrowLeft, Bold, Braces, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
-  EllipsisVertical, Eraser, ExternalLink, Eye, FolderOpen, Heading, Highlighter, History,
-  Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, ListChecks,
-  ListOrdered, Lock, Minus, MoreHorizontal, NotebookPen, Palette, Pencil, Pin, Plus, Quote, Redo2, Search,
-  Share2, Sparkles, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Unlock, X,
+  EllipsisVertical, Eraser, ExternalLink, Eye, FileText, FolderOpen, Hash, Heading, Highlighter, History,
+  Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, List, ListChecks,
+  ListOrdered, Lock, MessageSquareQuote, Mic, Minus, MoreHorizontal, Music, NotebookPen, Palette, PenTool, Pencil, Pin, Plus,
+  Quote, Redo2, Search, Share2, Sparkles, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Unlock, X,
 } from 'lucide-react'
+import { BlockEditor, type BlockEditorHandle, type BlockLinkDraft, type BlockSelectionState } from './BlockEditor'
 import { ChecklistEditor } from './ChecklistEditor'
+import { DrawingEditorModal } from './DrawingEditorModal'
 import { NoteImages } from './NoteImages'
+import { VoiceRecordingModal } from './VoiceRecordingModal'
 import { WordImageBlock } from './WordImageBlock'
+import { decodeDrawing, makeDrawingAttachment, type DrawingDocument } from './drawing'
 import { exportNote, type ExportFormat } from './backup'
+import {
+  PLUME_DOCUMENT_SCHEMA_VERSION,
+  documentToMarkdown,
+  documentToPlainText,
+  documentToPreviewHtml,
+  markdownToDocument,
+  normalizeDocument,
+  resolveBlockIdInDocument,
+  type PlumeDocument,
+} from './blockDocument'
 import { changeMarkdownTask, previewMarkdown } from './checklist'
 import {
-  applyMarkdownListEnter, buildInternalPlumeLink, extractHeadings,
+  applyMarkdownListEnter, buildInternalPlumeLink, extractNoteHeadings,
   parseGfmTableAt, parseInternalPlumeLink, serializeGfmTable,
 } from './editorExtras'
-import { clipboardImageFiles, imageMarker, imageSegments, insertImageLines, makeImage, type NoteImage } from './images'
 import {
-  hydrateRichImages, markdownToSimpleState, plainRichHtml, rebuildSimpleState,
-  simpleSegments, simpleToMarkdown, type SimpleSegment,
-} from './inlineImages'
+  clipboardImageFiles, imageMarker, imageSegments, insertImageLines, makeAudio, makeImage,
+  type NoteAttachment, type NoteImage,
+} from './images'
 import {
-  findBareDomainTokenAt, findMarkdownOrRawLinkAt, hasRawUrl, linkifyHtmlTextNodes,
-  linkifyPlainTextToHtml, normalizeUserLinkInput, normalizeWebUrl,
+  findBareDomainTokenAt, findMarkdownOrRawLinkAt, normalizeUserLinkInput, normalizeWebUrl,
 } from './linkUtils'
 import { language, local, tr } from './locale'
 import {
-  colors, escapeHtml, markdownHtml, noteMarkdown, sanitize,
-  type FontStyle, type Note, type NoteColor, type NoteRevision, type NoteType,
+  colors, noteDocument, noteMarkdown, type FontStyle, type Note, type NoteColor, type NoteRevision,
 } from './notes'
 import {
   colorDisplayName, fontStackFor, lineHeightFor, noteStats, suggestAutoColor,
@@ -41,7 +52,11 @@ interface EditorProps {
   lineSpacing: LineSpacingChoice
   smartPaste: boolean
   smartAutoColor: boolean
+  drawingEnabled?: boolean
+  voiceEnabled?: boolean
+  tasksEnabled?: boolean
   startInChecklist?: boolean
+  initialSectionSlug?: string
   external?: 'sticky' | 'markdown'
   sourceStatus?: string
   savesCopy?: boolean
@@ -51,7 +66,7 @@ interface EditorProps {
   onTrash?: () => void
   onToggleArchive?: () => void
   linkableNotes?: Note[]
-  onOpenNoteById?: (id: string) => boolean
+  onOpenNoteById?: (id: string, slug?: string) => boolean
   onDuplicate?: () => void
   onSaveAsTemplate?: (note: Note) => void
   onToggleVault?: (note: Note) => void
@@ -76,7 +91,11 @@ export function EditorView({
   lineSpacing,
   smartPaste,
   smartAutoColor,
+  drawingEnabled = true,
+  voiceEnabled = true,
+  tasksEnabled = true,
   startInChecklist = false,
+  initialSectionSlug,
   external,
   sourceStatus,
   savesCopy,
@@ -96,15 +115,15 @@ export function EditorView({
 }: EditorProps) {
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({})
   useEffect(() => {
-    const urls = Object.fromEntries((note.images ?? []).flatMap(image =>
-      image.blob ? [[image.filename, URL.createObjectURL(image.blob)]] : []))
+    const urls = Object.fromEntries((note.images ?? []).flatMap(attachment =>
+      attachment.blob ? [[attachment.filename, URL.createObjectURL(attachment.blob)]] : []))
     setImageUrls(urls)
     return () => Object.values(urls).forEach(url => URL.revokeObjectURL(url))
   }, [note.images])
 
   const [preview, setPreview] = useState(Boolean(sourcePreviewHtml))
-  const initialSourceContent = useRef(note.content)
-  const [checklistMode, setChecklistMode] = useState(startInChecklist)
+  const [markdownSourceMode, setMarkdownSourceMode] = useState(false)
+  const [checklistMode, setChecklistMode] = useState(startInChecklist && !initialSectionSlug)
   const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
   const [showFind, setShowFind] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -112,79 +131,95 @@ export function EditorView({
   const [showProperties, setShowProperties] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [dismissedAutoColor, setDismissedAutoColor] = useState(false)
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false)
+  const [drawingModalState, setDrawingModalState] = useState<{
+    blockId?: string
+    attachment?: NoteAttachment
+    initialDoc?: DrawingDocument | null
+    initialTitle?: string
+  } | null>(null)
 
   const exportDialog = useRef<HTMLDialogElement>(null)
   const imagePicker = useRef<HTMLInputElement>(null)
+  const audioPicker = useRef<HTMLInputElement>(null)
+  const blockEditorRef = useRef<BlockEditorHandle>(null)
   const [tagDraft, setTagDraft] = useState<string | null>(null)
-  const richParts = useRef(new Map<number, HTMLDivElement>())
-  const activeRichIndex = useRef<number>(0)
-  const [richStructureVersion, setRichStructureVersion] = useState(0)
-  const pendingRichFocus = useRef<number | null>(null)
   const markdown = useRef<HTMLTextAreaElement>(null)
   const markdownParts = useRef(new Map<number, HTMLTextAreaElement>())
   const pendingCaret = useRef<number | null>(null)
-  const imagePosition = useRef<{ rich: Range | null; richIndex: number; offset: number; afterSimpleSegmentIndex?: number } | undefined>(undefined)
   const copiedImageRef = useRef<Blob | null>(null)
   const [openImage, setOpenImage] = useState<{ id: string }>()
+
+  const [blockSelection, setBlockSelection] = useState<BlockSelectionState>({
+    activeBlockId: null,
+    activeBlockType: null,
+    activeMarks: { bold: false, italic: false, underline: false, strikethrough: false, code: false, highlight: false },
+    activeLink: null,
+    inTable: false,
+  })
+  const [hasActiveTable, setHasActiveTable] = useState(false)
+  const [activeTableRange, setActiveTableRange] = useState<[number, number] | null>(null)
+
   type ActiveWebLink = {
     href: string
     label: string
-    anchor?: HTMLAnchorElement
-    textNode?: Text
     start?: number
     end?: number
   }
   type EditingLinkTarget =
-    | {
-        mode: 'rich'
-        anchor: HTMLAnchorElement | null
-        textNode?: Text
-        rangeStart?: number
-        rangeEnd?: number
-        isExisting: boolean
-        canRemove: boolean
-      }
-    | {
-        mode: 'markdown'
-        start: number
-        end: number
-        isExisting: boolean
-        canRemove: boolean
-      }
+    | { mode: 'blocks'; isExisting: boolean; canRemove: boolean }
+    | { mode: 'markdown'; start: number; end: number; isExisting: boolean; canRemove: boolean }
 
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   const [linkLabel, setLinkLabel] = useState('')
+  const [linkLabelManual, setLinkLabelManual] = useState(false)
   const [linkTab, setLinkTab] = useState<'web' | 'note'>('web')
   const [linkPickerQuery, setLinkPickerQuery] = useState('')
-  const [activeTableRange, setActiveTableRange] = useState<[number, number] | null>(null)
-  const activeHtmlTableRef = useRef<HTMLTableElement | null>(null)
-  const [hasActiveHtmlTable, setHasActiveHtmlTable] = useState(false)
+  const [linkExpandedIds, setLinkExpandedIds] = useState<string[]>([note.id])
   const [showMoreTools, setShowMoreTools] = useState(false)
+  const [showStyleTools, setShowStyleTools] = useState(false)
   const [editingLinkTarget, setEditingLinkTarget] = useState<EditingLinkTarget | null>(null)
   const [activeLink, setActiveLink] = useState<ActiveWebLink | null>(null)
   const [linkCopied, setLinkCopied] = useState(false)
-  const selection = useRef<{ range: Range; index: number } | null>(null)
   const markdownSelection = useRef<[number, number] | null>(null)
   const lastRevAt = useRef(0)
   const dragDepth = useRef(0)
   const [isDragOver, setIsDragOver] = useState(false)
 
-  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'type' | 'paperSize' | 'images'>
+  type Revision = Pick<Note, 'title' | 'content' | 'html' | 'document' | 'schemaVersion' | 'type' | 'paperSize' | 'images'>
   const revision = (item: Note): Revision => ({
-    title: item.title, content: item.content, html: item.html, type: item.type, paperSize: item.paperSize, images: item.images,
+    title: item.title,
+    content: item.content,
+    html: item.html,
+    document: item.document,
+    schemaVersion: item.schemaVersion,
+    type: item.type,
+    paperSize: item.paperSize,
+    images: item.images,
   })
   const currentRevision = useRef(revision(note))
   const history = useRef<{ undo: Revision[]; redo: Revision[] }>({ undo: [], redo: [] })
 
-  function maybeAppendVersion(prev: Revision, existingRevs: NoteRevision[] | undefined): NoteRevision[] | undefined {
+  const currentDoc: PlumeDocument = noteDocument(note)
+  const isSourceEditing = Boolean(external || markdownSourceMode)
+  const viewing = preview || Boolean(note.readOnly)
+  const canEditMedia = !external && !viewing
+  const widths = Object.fromEntries((note.images ?? []).map(image => [
+    image.filename,
+    Math.max(25, Math.min(100, Number(image.displayWidthPercent) || 92)),
+  ]))
+
+  function maybeAppendVersion(prev: Revision, nextContent: string, existingRevs: NoteRevision[] | undefined): NoteRevision[] | undefined {
     const now = Date.now()
-    if (now - lastRevAt.current < 45_000 && Math.abs(prev.content.length - note.content.length) < 40) return undefined
+    if (now - lastRevAt.current < 45_000 && Math.abs(prev.content.length - nextContent.length) < 40) return undefined
     lastRevAt.current = now
     const entry: NoteRevision = {
       id: crypto.randomUUID(),
       title: prev.title,
       content: prev.content,
       html: prev.html,
+      document: prev.document,
+      schemaVersion: prev.schemaVersion ?? PLUME_DOCUMENT_SCHEMA_VERSION,
       createdAt: now,
     }
     return [entry, ...(existingRevs ?? [])].slice(0, 20)
@@ -199,23 +234,20 @@ export function EditorView({
     if (saved.undo.length > 50) saved.undo.shift()
     saved.redo = []
     currentRevision.current = next
-    const nextRevs = maybeAppendVersion(prev, note.revisions)
+    const nextRevs = maybeAppendVersion(prev, next.content, note.revisions)
     onChange(nextRevs ? { ...changes, revisions: nextRevs } : changes)
   }
 
-  function activeRich(): HTMLDivElement | null {
-    return richParts.current.get(activeRichIndex.current)
-      ?? richParts.current.get(0)
-      ?? Array.from(richParts.current.values())[0]
-      ?? null
-  }
-
-  function findRichOwner(target: EventTarget | null): { index: number; element: HTMLDivElement } | null {
-    if (!(target instanceof Node)) return null
-    for (const [index, element] of richParts.current.entries()) {
-      if (element === target || element.contains(target)) return { index, element }
-    }
-    return null
+  function updateDocument(nextDoc: PlumeDocument, extra: Partial<Revision> = {}) {
+    const normalized = normalizeDocument(nextDoc)
+    const plain = documentToPlainText(normalized)
+    update({
+      document: normalized,
+      schemaVersion: normalized.schemaVersion,
+      content: plain,
+      html: null,
+      ...extra,
+    })
   }
 
   function restore(direction: 'undo' | 'redo') {
@@ -225,21 +257,56 @@ export function EditorView({
     saved[direction === 'undo' ? 'redo' : 'undo'].push(currentRevision.current)
     currentRevision.current = next
     onChange(next)
-    if (next.type === 'SIMPLE') setRichStructureVersion(v => v + 1)
   }
-
-  const viewing = preview || note.readOnly
-  const canEditImages = !external && !viewing
-  const widths = Object.fromEntries((note.images ?? []).map(image => [
-    image.filename,
-    Math.max(25, Math.min(100, Number(image.displayWidthPercent) || 92)),
-  ]))
-  const editing = note.type === 'SIMPLE' && !viewing && !checklistMode
 
   useEffect(() => {
     setActiveLink(null)
     setLinkCopied(false)
-  }, [note.id, preview, note.readOnly, checklistMode])
+  }, [note.id, preview, note.readOnly, checklistMode, markdownSourceMode])
+
+  function scrollAndFlashSection(targetId: string, delayMs = 60) {
+    window.setTimeout(() => {
+      const targetEl =
+        document.getElementById(`plume-sec-${targetId}`) ??
+        document.querySelector(`[data-block-id="${CSS.escape(targetId)}"]`)
+      if (!targetEl) return
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      targetEl.classList.remove('plume-section-flash')
+      void (targetEl as HTMLElement).offsetWidth
+      targetEl.classList.add('plume-section-flash')
+      window.setTimeout(() => targetEl.classList.remove('plume-section-flash'), 1800)
+    }, delayMs)
+  }
+
+  useEffect(() => {
+    if (!initialSectionSlug) return
+    setChecklistMode(false)
+    if (external) {
+      setPreview(true)
+      scrollAndFlashSection(initialSectionSlug, 90)
+      return
+    }
+    const resolvedId = resolveBlockIdInDocument(currentDoc, initialSectionSlug)
+    if (!resolvedId) {
+      onError(tr('Section introuvable dans cette note.'))
+      return
+    }
+    setPreview(true)
+    scrollAndFlashSection(resolvedId, 90)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note.id, initialSectionSlug])
+
+  function resolveInternalLinkText(href: string): string | null {
+    const parsed = parseInternalPlumeLink(href)
+    if (!parsed) return null
+    const target = parsed.noteId === note.id ? note : linkableNotes.find(n => n.id === parsed.noteId)
+    if (!target) return tr('Note cible introuvable.')
+    const title = target.title.trim() || tr('Sans titre')
+    if (!parsed.slug) return title
+    const headings = extractNoteHeadings(target)
+    const sec = headings.find(h => h.blockId === parsed.slug || h.slug === parsed.slug)?.text ?? parsed.slug
+    return `${title} › ${sec}`
+  }
 
   function openPlumeHref(href: string) {
     const parsed = parseInternalPlumeLink(href)
@@ -248,21 +315,27 @@ export function EditorView({
       return
     }
     if (parsed.noteId === note.id) {
-      setPreview(true)
       if (parsed.slug) {
-        window.setTimeout(() => {
-          document.getElementById(`plume-sec-${parsed.slug}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }, 60)
+        const resolvedId = external
+          ? parsed.slug
+          : resolveBlockIdInDocument(currentDoc, parsed.slug)
+        if (!resolvedId) {
+          onError(tr('Section introuvable dans cette note.'))
+          return
+        }
+        if (viewing || markdownSourceMode) {
+          setPreview(true)
+          setMarkdownSourceMode(false)
+          scrollAndFlashSection(resolvedId, 60)
+        } else {
+          blockEditorRef.current?.scrollToBlock(resolvedId)
+        }
       }
       return
     }
-    const opened = onOpenNoteById?.(parsed.noteId) ?? false
+    const opened = onOpenNoteById?.(parsed.noteId, parsed.slug) ?? false
     if (!opened) {
       onError(tr('Note cible introuvable.'))
-    } else if (parsed.slug) {
-      window.setTimeout(() => {
-        document.getElementById(`plume-sec-${parsed.slug}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 120)
     }
   }
 
@@ -281,96 +354,16 @@ export function EditorView({
     }
   }
 
-  function detectRichLink(target: EventTarget | null, openOnModClick: boolean, modKey: boolean): boolean {
-    const selForTable = window.getSelection()
-    const tableEl = (target instanceof Element ? target.closest('table') : null)
-      ?? (selForTable?.anchorNode instanceof Element
-        ? selForTable.anchorNode.closest('table')
-        : selForTable?.anchorNode?.parentElement?.closest('table'))
-    activeHtmlTableRef.current = tableEl instanceof HTMLTableElement ? tableEl : null
-    setHasActiveHtmlTable(tableEl instanceof HTMLTableElement)
-
-    const anchor = target instanceof Element ? target.closest('a[href]') : null
-    const anchorEl = anchor instanceof HTMLAnchorElement ? anchor : null
-    const anchorHref = anchorEl ? normalizeWebUrl(anchorEl.getAttribute('href') ?? '') : null
-    if (anchorHref && anchorEl) {
-      const label = anchorEl.textContent?.trim() || anchorHref
-      setLinkCopied(false)
-      setActiveLink({ href: anchorHref, label, anchor: anchorEl })
-      if (openOnModClick && modKey) {
-        openPlumeHref(anchorHref)
-        return true
-      }
-      return false
-    }
-    const sel = window.getSelection()
-    const node = sel?.anchorNode
-    if (node && node.nodeType === Node.TEXT_NODE) {
-      const textNode = node as Text
-      const parentAnchor = textNode.parentElement?.closest('a[href]')
-      const parentAnchorEl = parentAnchor instanceof HTMLAnchorElement ? parentAnchor : null
-      const parentHref = parentAnchorEl ? normalizeWebUrl(parentAnchorEl.getAttribute('href') ?? '') : null
-      if (parentHref && parentAnchorEl) {
-        setLinkCopied(false)
-        setActiveLink({
-          href: parentHref,
-          label: parentAnchorEl.textContent?.trim() || parentHref,
-          anchor: parentAnchorEl,
-        })
-        return false
-      }
-      const rawLink = findMarkdownOrRawLinkAt(textNode.textContent ?? '', sel.anchorOffset, false)
-      setLinkCopied(false)
-      setActiveLink(rawLink
-        ? { href: rawLink.href, label: rawLink.label, textNode, start: rawLink.start, end: rawLink.end }
-        : null)
-      if (openOnModClick && modKey && rawLink) {
-        openPlumeHref(rawLink.href)
-        return true
-      }
-      return false
-    }
-    setActiveLink(null)
-    return false
-  }
-
-  const richPreviewRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (richPreviewRef.current) hydrateRichImages(richPreviewRef.current, imageUrls, widths)
-  }, [viewing, imageUrls, note.images, note.html, note.content])
-
-  const imageFilenames = new Set((note.images ?? []).map(image => image.filename))
+  const imageAttachments = (note.images ?? []).filter(a => a.mediaType !== 'audio' && a.mediaType !== 'drawing')
+  const imageFilenames = new Set(imageAttachments.map(image => image.filename))
   const segments = imageSegments(note.content, imageFilenames)
-  const simpleSegs = note.type === 'SIMPLE' ? simpleSegments(note.html, note.content, imageFilenames) : []
-  const placedFiles = new Set((note.type === 'SIMPLE' ? simpleSegs : segments).flatMap(segment => segment.filename ? [segment.filename] : []))
-
-  const richStructureKey = `${note.id}:${editing}:${richStructureVersion}:${simpleSegs.map(seg => seg.filename ?? 'T').join('|')}`
-  useLayoutEffect(() => {
-    if (!editing) return
-    simpleSegs.forEach((seg, index) => {
-      if (seg.filename) return
-      const el = richParts.current.get(index)
-      if (el && el.innerHTML !== seg.html) {
-        el.innerHTML = seg.html
-      }
-    })
-    if (pendingRichFocus.current !== null) {
-      const targetIndex = pendingRichFocus.current
-      pendingRichFocus.current = null
-      const targetEl = richParts.current.get(targetIndex) ?? activeRich()
-      if (targetEl) {
-        activeRichIndex.current = targetIndex
-        targetEl.focus()
-        const range = document.createRange()
-        range.selectNodeContents(targetEl)
-        range.collapse(false)
-        const sel = window.getSelection()
-        sel?.removeAllRanges()
-        sel?.addRange(range)
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [richStructureKey])
+  const placedFiles = new Set(
+    isSourceEditing
+      ? segments.flatMap(segment => (segment.filename ? [segment.filename] : []))
+      : currentDoc.blocks.flatMap(b =>
+          b.type === 'image' ? [b.filename] : b.type === 'drawing' ? [b.previewFilename] : [],
+        ),
+  )
 
   useEffect(() => {
     if (pendingCaret.current === null) return
@@ -383,117 +376,23 @@ export function EditorView({
     pendingCaret.current = null
   })
 
-  function collectLiveSimpleSegments(): SimpleSegment[] {
-    return simpleSegs.map((seg, index) => {
-      if (seg.filename) return seg
-      const el = richParts.current.get(index)
-      if (!el) return seg
-      const html = sanitize(plainRichHtml(el))
-      return { html, text: el.innerText.replace(/\r\n/g, '\n') }
-    })
-  }
-
-  function recordRichText(images?: NoteImage[]) {
-    const rebuilt = rebuildSimpleState(collectLiveSimpleSegments())
-    update({ ...rebuilt, ...(images ? { images } : {}) })
-  }
-
   function markdownRange(): [number, number] {
     const field = markdown.current
     const offset = Number(field?.dataset.offset ?? 0)
     return field ? [offset + field.selectionStart, offset + field.selectionEnd] : [note.content.length, note.content.length]
   }
 
-  function captureImagePosition() {
-    const selected = window.getSelection()
-    const range = selected?.rangeCount ? selected.getRangeAt(0) : null
-    const owner = range ? findRichOwner(range.commonAncestorContainer) : null
-    imagePosition.current = {
-      rich: owner && range ? range.cloneRange() : null,
-      richIndex: owner?.index ?? activeRichIndex.current,
-      offset: markdownRange()[0],
-    }
-  }
-
-  function placeImages(added: NoteImage[], images: NoteImage[]) {
-    const position = imagePosition.current
-    imagePosition.current = undefined
-    if (!editing) {
-      const result = insertImageLines(currentRevision.current.content, position?.offset ?? markdownRange()[0], added)
-      pendingCaret.current = result.caret
-      update({ images, content: result.text })
-      return
-    }
-    const liveSegs = collectLiveSimpleSegments()
-    const owner = position?.rich ? findRichOwner(position.rich.commonAncestorContainer) : null
-    const targetIndex = owner?.index
-      ?? (position?.richIndex !== undefined && liveSegs[position.richIndex] && !liveSegs[position.richIndex].filename ? position.richIndex : undefined)
-      ?? [...liveSegs].map((seg, idx) => ({ seg, idx })).reverse().find(item => !item.seg.filename)?.idx
-      ?? 0
-    const surface = richParts.current.get(targetIndex)
-    const imageSegs: SimpleSegment[] = added.flatMap((img, i) =>
-      i === 0
-        ? [{ filename: img.filename, html: '', text: imageMarker(img.filename) }]
-        : [{ html: '', text: '' }, { filename: img.filename, html: '', text: imageMarker(img.filename) }],
-    )
-
-    let nextSegs: SimpleSegment[]
-    let focusIndex: number
-    if (position?.afterSimpleSegmentIndex !== undefined && liveSegs[position.afterSimpleSegmentIndex]) {
-      const insertAt = position.afterSimpleSegmentIndex + 1
-      nextSegs = [
-        ...liveSegs.slice(0, insertAt),
-        { html: '', text: '' },
-        ...imageSegs,
-        { html: '', text: '' },
-        ...liveSegs.slice(insertAt),
-      ]
-      focusIndex = insertAt + 1 + imageSegs.length
-    } else if (surface && position?.rich && surface.contains(position.rich.commonAncestorContainer)) {
-      const beforeRange = document.createRange()
-      beforeRange.setStart(surface, 0)
-      beforeRange.setEnd(position.rich.startContainer, position.rich.startOffset)
-      const afterRange = document.createRange()
-      afterRange.setStart(position.rich.endContainer, position.rich.endOffset)
-      afterRange.setEnd(surface, surface.childNodes.length)
-      const extractHtml = (frag: DocumentFragment) => {
-        const box = document.createElement('div')
-        box.appendChild(frag)
-        return sanitize(plainRichHtml(box))
-      }
-      const extractText = (frag: DocumentFragment) => frag.textContent ?? ''
-      const beforeFrag = beforeRange.cloneContents()
-      const afterFrag = afterRange.cloneContents()
-      const beforeSeg: SimpleSegment = { html: extractHtml(beforeFrag), text: extractText(beforeFrag) }
-      const afterSeg: SimpleSegment = { html: extractHtml(afterFrag), text: extractText(afterFrag) }
-      nextSegs = [
-        ...liveSegs.slice(0, targetIndex),
-        beforeSeg,
-        ...imageSegs,
-        afterSeg,
-        ...liveSegs.slice(targetIndex + 1),
-      ]
-      focusIndex = targetIndex + 1 + imageSegs.length
-    } else {
-      nextSegs = [
-        ...liveSegs.slice(0, targetIndex + 1),
-        ...imageSegs,
-        { html: '', text: '' },
-        ...liveSegs.slice(targetIndex + 1),
-      ]
-      focusIndex = targetIndex + 1 + imageSegs.length
-    }
-    const rebuilt = rebuildSimpleState(nextSegs)
-    pendingRichFocus.current = focusIndex
-    setRichStructureVersion(v => v + 1)
-    update({ images, ...rebuilt })
-  }
-
   function insertMarkdown(transform: (text: string) => string, selected?: [number, number] | null) {
     const [start, end] = selected ?? markdownRange()
     const next = transform(note.content.slice(start, end))
     pendingCaret.current = start + next.length
-    update({ content: note.content.slice(0, start) + next + note.content.slice(end) })
+    const nextContent = note.content.slice(0, start) + next + note.content.slice(end)
+    if (!external) {
+      const nextDoc = markdownToDocument(nextContent, currentDoc, note.images ?? [])
+      update({ content: nextContent, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
+    } else {
+      update({ content: nextContent })
+    }
   }
 
   function formatLines(transform: (line: string, index: number) => string) {
@@ -504,10 +403,19 @@ export function EditorView({
     insertMarkdown(value => value.split('\n').map(transform).join('\n'), [start, end])
   }
 
-  function format(command: string, value?: string) {
-    activeRich()?.focus()
-    document.execCommand(command, false, value)
-    recordRichText()
+  function toggleMarkdownSourceMode() {
+    if (external || note.readOnly) return
+    setPreview(false)
+    setChecklistMode(false)
+    if (!markdownSourceMode) {
+      const md = documentToMarkdown(currentDoc)
+      update({ content: md })
+      setMarkdownSourceMode(true)
+    } else {
+      const nextDoc = markdownToDocument(note.content, currentDoc, note.images ?? [])
+      updateDocument(nextDoc)
+      setMarkdownSourceMode(false)
+    }
   }
 
   function closeLinkModal() {
@@ -517,280 +425,36 @@ export function EditorView({
     setLinkPickerQuery('')
   }
 
-  function focusDomCell(cell: Element | null | undefined) {
-    if (!(cell instanceof HTMLElement)) return
-    const sel = window.getSelection()
-    if (!sel) return
-    const range = document.createRange()
-    range.selectNodeContents(cell)
-    range.collapse(true)
-    sel.removeAllRanges()
-    sel.addRange(range)
-    cell.closest<HTMLElement>('[contenteditable]')?.focus()
-  }
-
-  function insertEmptyTableInstant() {
-    const emptyMd = serializeGfmTable([
-      ['', '', ''],
-      ['', '', ''],
-      ['', '', ''],
-    ])
-    if (editing) {
-      if (activeHtmlTableRef.current && activeHtmlTableRef.current.isConnected) return
-      const surface = activeRich()
-      if (!surface) return
-      surface.focus()
-      const table = document.createElement('table')
-      const thead = document.createElement('thead')
-      const headerTr = document.createElement('tr')
-      for (let c = 0; c < 3; c++) {
-        const th = document.createElement('th')
-        th.appendChild(document.createElement('br'))
-        headerTr.appendChild(th)
-      }
-      thead.appendChild(headerTr)
-      table.appendChild(thead)
-      const tbody = document.createElement('tbody')
-      for (let r = 0; r < 2; r++) {
-        const tr = document.createElement('tr')
-        for (let c = 0; c < 3; c++) {
-          const td = document.createElement('td')
-          td.appendChild(document.createElement('br'))
-          tr.appendChild(td)
-        }
-        tbody.appendChild(tr)
-      }
-      table.appendChild(tbody)
-
-      const sel = window.getSelection()
-      const range = sel?.rangeCount ? sel.getRangeAt(0) : null
-      if (range && surface.contains(range.commonAncestorContainer)) {
-        range.deleteContents()
-        const spacer = document.createElement('p')
-        spacer.appendChild(document.createElement('br'))
-        range.insertNode(spacer)
-        range.insertNode(table)
-      } else {
-        surface.appendChild(table)
-        const spacer = document.createElement('p')
-        spacer.appendChild(document.createElement('br'))
-        surface.appendChild(spacer)
-      }
-      activeHtmlTableRef.current = table
-      setHasActiveHtmlTable(true)
-      focusDomCell(headerTr.cells[0])
-      recordRichText()
-      return
-    }
-    const caret = markdownRange()[0]
-    const existing = parseGfmTableAt(note.content, caret)
-    if (existing) {
-      setActiveTableRange([existing.start, existing.end])
-      return
-    }
-    insertMarkdown(() => `\n${emptyMd}\n`)
-  }
-
-  function mutateActiveTable(action: 'add-row' | 'add-col' | 'del-row' | 'del-col' | 'del-table') {
-    if (editing) {
-      const table = activeHtmlTableRef.current
-      if (!table || !table.isConnected) return
-      const sel = window.getSelection()
-      const anchorEl = sel?.anchorNode instanceof Element
-        ? sel.anchorNode
-        : sel?.anchorNode?.parentElement
-      const activeCell = anchorEl?.closest('th, td') as HTMLTableCellElement | null
-      const activeRow = activeCell?.closest('tr') as HTMLTableRowElement | null
-      const allRows = Array.from(table.querySelectorAll('tr'))
-      const rowIndex = activeRow ? allRows.indexOf(activeRow) : allRows.length - 1
-      const colIndex = activeCell ? activeCell.cellIndex : 0
-      const colCount = Math.max(1, allRows[0]?.cells.length ?? 1)
-
-      if (action === 'del-table') {
-        table.remove()
-        activeHtmlTableRef.current = null
-        setHasActiveHtmlTable(false)
-        recordRichText()
-        return
-      }
-      if (action === 'add-row') {
-        const tbody = table.tBodies[0] ?? table.appendChild(document.createElement('tbody'))
-        const tr = document.createElement('tr')
-        for (let c = 0; c < colCount; c++) {
-          const td = document.createElement('td')
-          td.appendChild(document.createElement('br'))
-          tr.appendChild(td)
-        }
-        if (activeRow && activeRow.parentElement === tbody && activeRow.nextElementSibling) {
-          tbody.insertBefore(tr, activeRow.nextElementSibling)
-        } else if (activeRow && activeRow.parentElement?.tagName === 'THEAD' && tbody.firstChild) {
-          tbody.insertBefore(tr, tbody.firstChild)
-        } else {
-          tbody.appendChild(tr)
-        }
-        focusDomCell(tr.cells[Math.min(colIndex, tr.cells.length - 1)])
-        recordRichText()
-        return
-      }
-      if (action === 'add-col') {
-        const insertAt = Math.max(0, Math.min(colCount, colIndex + 1))
-        let focusTarget: Element | null = null
-        for (const r of allRows) {
-          const isHeaderRow = r.parentElement?.tagName === 'THEAD' || r.querySelector('th') !== null
-          const cell = document.createElement(isHeaderRow ? 'th' : 'td')
-          cell.appendChild(document.createElement('br'))
-          const ref = r.cells[insertAt] ?? null
-          r.insertBefore(cell, ref)
-          if (r === activeRow) focusTarget = cell
-        }
-        focusDomCell(focusTarget ?? allRows[0]?.cells[insertAt])
-        recordRichText()
-        return
-      }
-      if (action === 'del-row') {
-        if (allRows.length <= 1) return
-        const targetRow = allRows[Math.max(0, rowIndex)]
-        const nextFocusRow = allRows[Math.max(0, Math.min(allRows.length - 2, rowIndex))] === targetRow
-          ? allRows[rowIndex - 1]
-          : allRows[Math.min(allRows.length - 1, rowIndex + 1)]
-        targetRow?.remove()
-        focusDomCell(nextFocusRow?.cells[Math.min(colIndex, (nextFocusRow.cells.length || 1) - 1)])
-        recordRichText()
-        return
-      }
-      if (action === 'del-col') {
-        if (colCount <= 1) return
-        const removeAt = Math.max(0, Math.min(colCount - 1, colIndex))
-        for (const r of allRows) {
-          if (r.cells[removeAt]) r.deleteCell(removeAt)
-        }
-        const nextC = Math.max(0, Math.min(colCount - 2, removeAt))
-        focusDomCell((activeRow ?? allRows[0])?.cells[nextC])
-        recordRichText()
-        return
-      }
-      return
-    }
-
-    const caret = markdownRange()[0]
-    const found = parseGfmTableAt(note.content, caret)
-    if (!found) return
-    if (action === 'del-table') {
-      insertMarkdown(() => '', [found.start, found.end])
-      setActiveTableRange(null)
-      return
-    }
-    const rows = found.rows.map(r => [...r])
-    const colCount = Math.max(1, rows[0]?.length ?? 1)
-    let nextRows = rows
-    if (action === 'add-row') {
-      nextRows = [...rows, Array.from({ length: colCount }, () => '')]
-    } else if (action === 'add-col') {
-      nextRows = rows.map(r => [...r, ''])
-    } else if (action === 'del-row' && rows.length > 1) {
-      nextRows = rows.slice(0, -1)
-    } else if (action === 'del-col' && colCount > 1) {
-      nextRows = rows.map(r => r.slice(0, -1))
-    }
-    insertMarkdown(() => serializeGfmTable(nextRows), [found.start, found.end])
-  }
-
-  function insertRichCode(block: boolean) {
-    const selText = window.getSelection()?.toString() ?? ''
-    const safe = escapeHtml(selText || (block ? '// code' : 'code'))
-    format('insertHTML', block ? `<pre><code>${safe}</code></pre><p><br></p>` : `<code>${safe}</code>`)
+  function openLinkFromBlockEditor(draft: BlockLinkDraft) {
+    setLinkExpandedIds([note.id])
+    setLinkPickerQuery('')
+    setEditingLinkTarget({ mode: 'blocks', isExisting: draft.isExisting, canRemove: draft.canRemove })
+    setLinkLabel(draft.label)
+    setLinkDraft(draft.href)
+    setLinkLabelManual(Boolean(draft.label.trim()))
+    setLinkTab(draft.href.startsWith('plume://note/') ? 'note' : 'web')
   }
 
   function openLink(explicitTarget?: ActiveWebLink | null) {
-    if (editing) {
-      const current = window.getSelection()
-      const candidate = current?.rangeCount ? current.getRangeAt(0) : null
-      const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
-      selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
+    setLinkExpandedIds([note.id])
+    setLinkPickerQuery('')
+    function finishOpen(label: string, href: string) {
+      setLinkLabel(label)
+      setLinkDraft(href)
+      setLinkLabelManual(Boolean(label.trim()))
+      setLinkTab(href.startsWith('plume://note/') ? 'note' : 'web')
+    }
 
-      if (explicitTarget) {
-        if (explicitTarget.anchor && explicitTarget.anchor.isConnected) {
-          setEditingLinkTarget({ mode: 'rich', anchor: explicitTarget.anchor, isExisting: true, canRemove: true })
-          setLinkLabel(explicitTarget.anchor.textContent?.trim() || explicitTarget.label)
-          setLinkDraft(explicitTarget.anchor.getAttribute('href') ?? explicitTarget.href)
-          return
-        }
-        if (explicitTarget.textNode && explicitTarget.textNode.isConnected && explicitTarget.start !== undefined && explicitTarget.end !== undefined) {
-          setEditingLinkTarget({
-            mode: 'rich',
-            anchor: null,
-            textNode: explicitTarget.textNode,
-            rangeStart: explicitTarget.start,
-            rangeEnd: explicitTarget.end,
-            isExisting: true,
-            canRemove: false,
-          })
-          setLinkLabel(explicitTarget.label)
-          setLinkDraft(explicitTarget.href)
-          return
-        }
+    if (!isSourceEditing) {
+      const selText = window.getSelection()?.toString() ?? ''
+      const target = explicitTarget ?? blockSelection.activeLink
+      if (target) {
+        setEditingLinkTarget({ mode: 'blocks', isExisting: true, canRemove: true })
+        finishOpen(target.label, target.href)
+      } else {
+        setEditingLinkTarget({ mode: 'blocks', isExisting: false, canRemove: false })
+        finishOpen(selText, normalizeUserLinkInput(selText) ?? '')
       }
-
-      const selectedText = selection.current ? selection.current.range.toString() : ''
-      if (selection.current && !selection.current.range.collapsed && selectedText.trim()) {
-        const containerNode = selection.current.range.commonAncestorContainer
-        const enclosingAnchor = (containerNode instanceof Element ? containerNode : containerNode.parentElement)?.closest('a[href]')
-        const enclosingEl = enclosingAnchor instanceof HTMLAnchorElement ? enclosingAnchor : null
-        if (enclosingEl && enclosingEl.textContent?.trim() === selectedText.trim()) {
-          setEditingLinkTarget({ mode: 'rich', anchor: enclosingEl, isExisting: true, canRemove: true })
-          setLinkLabel(enclosingEl.textContent ?? selectedText)
-          setLinkDraft(enclosingEl.getAttribute('href') ?? '')
-        } else {
-          setEditingLinkTarget({ mode: 'rich', anchor: null, isExisting: false, canRemove: false })
-          setLinkLabel(selectedText)
-          setLinkDraft(normalizeUserLinkInput(selectedText) ?? '')
-        }
-        return
-      }
-
-      const anchorNode = current?.anchorNode
-      const insideAnchor = (anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('a[href]')
-      const insideEl = insideAnchor instanceof HTMLAnchorElement ? insideAnchor : null
-      if (insideEl) {
-        const href = insideEl.getAttribute('href') ?? ''
-        setEditingLinkTarget({ mode: 'rich', anchor: insideEl, isExisting: true, canRemove: true })
-        setLinkLabel(insideEl.textContent ?? href)
-        setLinkDraft(href)
-        return
-      }
-
-      if (anchorNode && anchorNode.nodeType === Node.TEXT_NODE && findRichOwner(anchorNode)) {
-        const textNode = anchorNode as Text
-        const rawOrBare =
-          findMarkdownOrRawLinkAt(textNode.textContent ?? '', current?.anchorOffset ?? 0, false)
-          ?? findBareDomainTokenAt(textNode.textContent ?? '', current?.anchorOffset ?? 0)
-        if (rawOrBare) {
-          const isAlreadyRaw = Boolean(normalizeWebUrl(rawOrBare.label))
-          setEditingLinkTarget({
-            mode: 'rich',
-            anchor: null,
-            textNode,
-            rangeStart: rawOrBare.start,
-            rangeEnd: rawOrBare.end,
-            isExisting: isAlreadyRaw,
-            canRemove: false,
-          })
-          setLinkLabel(rawOrBare.label)
-          setLinkDraft(rawOrBare.href)
-          return
-        }
-      }
-
-      if (activeLink?.anchor && activeLink.anchor.isConnected) {
-        setEditingLinkTarget({ mode: 'rich', anchor: activeLink.anchor, isExisting: true, canRemove: true })
-        setLinkLabel(activeLink.anchor.textContent?.trim() || activeLink.label)
-        setLinkDraft(activeLink.anchor.getAttribute('href') ?? activeLink.href)
-        return
-      }
-
-      setEditingLinkTarget({ mode: 'rich', anchor: null, isExisting: false, canRemove: false })
-      setLinkLabel('')
-      setLinkDraft('')
       return
     }
 
@@ -805,22 +469,14 @@ export function EditorView({
         isExisting: true,
         canRemove: /^\[/.test(slice),
       })
-      setLinkLabel(explicitTarget.label)
-      setLinkDraft(explicitTarget.href)
+      finishOpen(explicitTarget.label, explicitTarget.href)
       return
     }
 
     if (mdRange[1] > mdRange[0]) {
       const selected = note.content.slice(mdRange[0], mdRange[1])
-      setEditingLinkTarget({
-        mode: 'markdown',
-        start: mdRange[0],
-        end: mdRange[1],
-        isExisting: false,
-        canRemove: false,
-      })
-      setLinkLabel(selected)
-      setLinkDraft(normalizeUserLinkInput(selected) ?? '')
+      setEditingLinkTarget({ mode: 'markdown', start: mdRange[0], end: mdRange[1], isExisting: false, canRemove: false })
+      finishOpen(selected, normalizeUserLinkInput(selected) ?? '')
       return
     }
 
@@ -834,103 +490,28 @@ export function EditorView({
         isExisting: true,
         canRemove: /^\[/.test(slice),
       })
-      setLinkLabel(existingMdLink.label)
-      setLinkDraft(existingMdLink.href)
+      finishOpen(existingMdLink.label, existingMdLink.href)
       return
     }
 
     const bareToken = findBareDomainTokenAt(note.content, mdRange[0])
     if (bareToken) {
-      setEditingLinkTarget({
-        mode: 'markdown',
-        start: bareToken.start,
-        end: bareToken.end,
-        isExisting: false,
-        canRemove: false,
-      })
-      setLinkLabel(bareToken.label)
-      setLinkDraft(bareToken.href)
+      setEditingLinkTarget({ mode: 'markdown', start: bareToken.start, end: bareToken.end, isExisting: false, canRemove: false })
+      finishOpen(bareToken.label, bareToken.href)
       return
     }
 
-    if (activeLink && activeLink.start !== undefined && activeLink.end !== undefined) {
-      const slice = note.content.slice(activeLink.start, activeLink.end)
-      setEditingLinkTarget({
-        mode: 'markdown',
-        start: activeLink.start,
-        end: activeLink.end,
-        isExisting: true,
-        canRemove: /^\[/.test(slice),
-      })
-      setLinkLabel(activeLink.label)
-      setLinkDraft(activeLink.href)
-      return
-    }
-
-    setEditingLinkTarget({
-      mode: 'markdown',
-      start: mdRange[0],
-      end: mdRange[1],
-      isExisting: false,
-      canRemove: false,
-    })
-    setLinkLabel('')
-    setLinkDraft('')
+    setEditingLinkTarget({ mode: 'markdown', start: mdRange[0], end: mdRange[1], isExisting: false, canRemove: false })
+    finishOpen('', '')
   }
 
   function insertLink() {
     const normalized = normalizeUserLinkInput(linkDraft ?? '')
     if (!normalized) return
     const label = linkLabel.trim() || linkDraft?.trim() || normalized
-    if (editing) {
-      if (editingLinkTarget?.mode === 'rich' && editingLinkTarget.anchor && editingLinkTarget.anchor.isConnected) {
-        const anchorEl = editingLinkTarget.anchor
-        anchorEl.setAttribute('href', normalized)
-        anchorEl.setAttribute('target', '_blank')
-        anchorEl.setAttribute('rel', 'noopener noreferrer')
-        anchorEl.textContent = label
-        recordRichText()
-        setActiveLink({ href: normalized, label, anchor: anchorEl })
-        closeLinkModal()
-        return
-      }
-
-      if (
-        editingLinkTarget?.mode === 'rich'
-        && editingLinkTarget.textNode
-        && editingLinkTarget.textNode.isConnected
-        && editingLinkTarget.rangeStart !== undefined
-        && editingLinkTarget.rangeEnd !== undefined
-      ) {
-        const owner = findRichOwner(editingLinkTarget.textNode)
-        owner?.element.focus()
-        const replaceRange = document.createRange()
-        const maxLen = editingLinkTarget.textNode.textContent?.length ?? 0
-        replaceRange.setStart(editingLinkTarget.textNode, Math.min(editingLinkTarget.rangeStart, maxLen))
-        replaceRange.setEnd(editingLinkTarget.textNode, Math.min(editingLinkTarget.rangeEnd, maxLen))
-        const current = window.getSelection()
-        current?.removeAllRanges()
-        current?.addRange(replaceRange)
-        format('insertHTML', `<a href="${escapeHtml(normalized)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
-        setActiveLink({ href: normalized, label })
-        closeLinkModal()
-        return
-      }
-
-      const surface = (selection.current && richParts.current.get(selection.current.index)) ?? activeRich()
-      surface?.focus()
-      const current = window.getSelection()
-      if (selection.current && surface?.contains(selection.current.range.commonAncestorContainer)) {
-        current?.removeAllRanges()
-        current?.addRange(selection.current.range)
-      } else if (surface && current) {
-        const range = document.createRange()
-        range.selectNodeContents(surface)
-        range.collapse(false)
-        current.removeAllRanges()
-        current.addRange(range)
-      }
-      format('insertHTML', `<a href="${escapeHtml(normalized)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+    if (!isSourceEditing) {
+      const parsed = parseInternalPlumeLink(normalized)
+      blockEditorRef.current?.applyLink(label, normalized, parsed?.noteId, parsed?.slug)
       setActiveLink({ href: normalized, label })
     } else {
       const range: [number, number] = editingLinkTarget?.mode === 'markdown'
@@ -946,15 +527,8 @@ export function EditorView({
   }
 
   function removeActiveLink() {
-    if (editing) {
-      const anchorEl = editingLinkTarget?.mode === 'rich' ? editingLinkTarget.anchor : activeLink?.anchor
-      if (anchorEl && anchorEl.isConnected && anchorEl.parentNode) {
-        const parent = anchorEl.parentNode
-        const textNode = document.createTextNode(anchorEl.textContent ?? '')
-        parent.replaceChild(textNode, anchorEl)
-        parent.normalize()
-        recordRichText()
-      }
+    if (!isSourceEditing) {
+      blockEditorRef.current?.removeLink()
     } else if (editingLinkTarget?.mode === 'markdown') {
       const slice = note.content.slice(editingLinkTarget.start, editingLinkTarget.end)
       const mdMatch = slice.match(/^\[([^\]\n]+)\]\(([^)\n]+)\)$/)
@@ -963,6 +537,48 @@ export function EditorView({
     }
     setActiveLink(null)
     closeLinkModal()
+  }
+
+  function insertEmptyTableInstant() {
+    if (!isSourceEditing) {
+      blockEditorRef.current?.insertTable()
+      return
+    }
+    const emptyMd = serializeGfmTable([
+      ['', '', ''],
+      ['', '', ''],
+      ['', '', ''],
+    ])
+    const caret = markdownRange()[0]
+    const existing = parseGfmTableAt(note.content, caret)
+    if (existing) {
+      setActiveTableRange([existing.start, existing.end])
+      return
+    }
+    insertMarkdown(() => `\n${emptyMd}\n`)
+  }
+
+  function mutateActiveTable(action: 'add-row' | 'add-col' | 'del-row' | 'del-col' | 'del-table') {
+    if (!isSourceEditing) {
+      blockEditorRef.current?.mutateTable(action)
+      return
+    }
+    const caret = markdownRange()[0]
+    const found = parseGfmTableAt(note.content, caret)
+    if (!found) return
+    if (action === 'del-table') {
+      insertMarkdown(() => '', [found.start, found.end])
+      setActiveTableRange(null)
+      return
+    }
+    const rows = found.rows.map(r => [...r])
+    const colCount = Math.max(1, rows[0]?.length ?? 1)
+    let nextRows = rows
+    if (action === 'add-row') nextRows = [...rows, Array.from({ length: colCount }, () => '')]
+    else if (action === 'add-col') nextRows = rows.map(r => [...r, ''])
+    else if (action === 'del-row' && rows.length > 1) nextRows = rows.slice(0, -1)
+    else if (action === 'del-col' && colCount > 1) nextRows = rows.map(r => r.slice(0, -1))
+    insertMarkdown(() => serializeGfmTable(nextRows), [found.start, found.end])
   }
 
   function openInlineImage(target: EventTarget | null) {
@@ -974,59 +590,38 @@ export function EditorView({
     return true
   }
 
-  function setType(type: NoteType) {
-    if (type === note.type) return
-    setPreview(false)
-    if (type === 'MARKDOWN') {
-      update({ type, content: simpleToMarkdown(note.html, note.content, imageFilenames), html: null })
-    } else {
-      const next = markdownToSimpleState(note.content, imageFilenames)
-      setRichStructureVersion(v => v + 1)
-      update({ type, ...next })
-    }
-  }
-
-  function deleteImage(image: NoteImage) {
-    const images = note.images?.filter(item => item.filename !== image.filename)
-    if (note.type === 'SIMPLE') {
-      const liveSegs = collectLiveSimpleSegments().filter(seg => seg.filename !== image.filename)
-      const rebuilt = rebuildSimpleState(liveSegs)
-      setRichStructureVersion(v => v + 1)
-      update({ images, ...rebuilt })
+  function deleteImageFromNote(image: NoteImage) {
+    const nextImages = (note.images ?? []).filter(item => item.filename !== image.filename)
+    if (!isSourceEditing) {
+      const nextBlocks = currentDoc.blocks.filter(b => !(b.type === 'image' && b.filename === image.filename))
+      updateDocument({ ...currentDoc, blocks: nextBlocks }, { images: nextImages })
       return
     }
     const content = note.content.split('\n').filter(line => {
       const target = line.trim().match(/^!\[[^\]]*\]\(\.?plume-assets\/([^\s)]+)\)$/)?.[1]
       return target !== image.filename
     }).join('\n')
-    update({ images, content })
+    const nextDoc = markdownToDocument(content, currentDoc, nextImages)
+    update({ images: nextImages, content, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
   }
 
   function resizeImage(image: NoteImage, width: number) {
-    update({
-      images: (currentRevision.current.images ?? []).map(item =>
-        item.filename === image.filename ? { ...item, displayWidthPercent: width } : item,
+    const nextImages = (currentRevision.current.images ?? []).map(item =>
+      item.filename === image.filename ? { ...item, displayWidthPercent: width } : item,
+    )
+    const nextDoc: PlumeDocument = {
+      ...currentDoc,
+      blocks: currentDoc.blocks.map(b =>
+        b.type === 'image' && b.filename === image.filename ? { ...b, displayWidthPercent: width } : b,
       ),
-    })
+    }
+    update({ images: nextImages, document: nextDoc })
   }
 
   function shiftImageDown(offset: number) {
     const before = note.content.slice(0, offset)
     const after = note.content.slice(offset)
     update({ content: `${before}\n${after}` })
-  }
-
-  function shiftSimpleImageDown(imageSegmentIndex: number) {
-    const liveSegs = collectLiveSimpleSegments()
-    const prevIdx = Math.max(0, imageSegmentIndex - 1)
-    const prevSeg = liveSegs[prevIdx]
-    if (!prevSeg || prevSeg.filename) return
-    const nextHtml = prevSeg.html ? `${prevSeg.html}<div><br></div>` : '<div><br></div>'
-    liveSegs[prevIdx] = { html: nextHtml, text: `${prevSeg.text}\n` }
-    const rebuilt = rebuildSimpleState(liveSegs)
-    pendingRichFocus.current = prevIdx
-    setRichStructureVersion(v => v + 1)
-    update(rebuilt)
   }
 
   async function blobToPngBlob(blob: Blob): Promise<Blob> {
@@ -1055,34 +650,27 @@ export function EditorView({
       return
     }
     copiedImageRef.current = sourceBlob
-    if (cut) {
-      deleteImage(image)
-    }
+    if (cut && isSourceEditing) deleteImageFromNote(image)
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
         const pngBlob = await blobToPngBlob(sourceBlob)
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
       }
     } catch {
-      // Fallback buffer in copiedImageRef keeps in-app paste working even if Clipboard API is restricted.
+      // Fallback buffer keeps in-app paste working
     }
     onError(tr(cut ? 'Image coupée dans le presse-papiers.' : 'Image copiée dans le presse-papiers.'))
   }
 
-  function insertImageFiles(
-    files: File[],
-    richRange: Range | null,
-    caretOffset?: number,
-    richIndex?: number,
-    afterSimpleSegmentIndex?: number,
-  ) {
+  function placeImagesInMarkdown(added: NoteImage[], images: NoteImage[], offset?: number) {
+    const result = insertImageLines(currentRevision.current.content, offset ?? markdownRange()[0], added)
+    pendingCaret.current = result.caret
+    const nextDoc = !external ? markdownToDocument(result.text, currentDoc, images) : currentDoc
+    update({ images, content: result.text, ...(!external ? { document: nextDoc, schemaVersion: nextDoc.schemaVersion } : {}) })
+  }
+
+  function insertImageFiles(files: File[], caretOffset?: number) {
     if (!files.length) return
-    imagePosition.current = {
-      rich: richRange,
-      richIndex: richIndex ?? activeRichIndex.current,
-      offset: caretOffset ?? markdownRange()[0],
-      afterSimpleSegmentIndex,
-    }
     void (async () => {
       const added: NoteImage[] = []
       let errMsg = ''
@@ -1091,18 +679,41 @@ export function EditorView({
         catch (reason) { errMsg = reason instanceof Error ? reason.message : tr('Image illisible.') }
       }
       if (added.length) {
-        placeImages(added, [...(currentRevision.current.images ?? []), ...added])
+        if (!isSourceEditing && blockEditorRef.current) {
+          blockEditorRef.current.insertImageAttachments(added)
+        } else {
+          placeImagesInMarkdown(added, [...(currentRevision.current.images ?? []), ...added], caretOffset)
+        }
       }
       if (errMsg) onError(tr(errMsg))
     })()
   }
 
-  function pasteImagesFromClipboard(
-    clipboardData: DataTransfer | null,
-    caretOffset?: number,
-    richIndex?: number,
-    afterSimpleSegmentIndex?: number,
-  ): boolean {
+  function handleAudioFiles(files: File[]) {
+    if (!files.length || external || viewing) return
+    void (async () => {
+      let errMsg = ''
+      for (const file of files) {
+        try {
+          const added = await makeAudio(file)
+          if (!isSourceEditing && blockEditorRef.current) {
+            blockEditorRef.current.insertAudioAttachment(added)
+          } else {
+            const line = `[🎵 ${added.filename}](.plume-assets/${added.filename})`
+            const images = [...(currentRevision.current.images ?? []), added]
+            const content = `${currentRevision.current.content}${currentRevision.current.content.endsWith('\n') || !currentRevision.current.content ? '' : '\n'}${line}\n`
+            const nextDoc = markdownToDocument(content, currentDoc, images)
+            update({ images, content, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
+          }
+        } catch (reason) {
+          errMsg = reason instanceof Error ? reason.message : tr('Choisis un fichier audio (MP3, M4A, WAV, OGG, WebM) de 20 Mio maximum.')
+        }
+      }
+      if (errMsg) onError(tr(errMsg))
+    })()
+  }
+
+  function pasteImagesFromClipboard(clipboardData: DataTransfer | null, caretOffset?: number): boolean {
     if (note.readOnly || checklistMode) return false
     let files = clipboardImageFiles(clipboardData)
     if (!files.length) {
@@ -1114,43 +725,8 @@ export function EditorView({
       }
     }
     if (!files.length) return false
-    const currentSel = window.getSelection()
-    const richRange = afterSimpleSegmentIndex === undefined && currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
-    const owner = richRange ? findRichOwner(richRange.commonAncestorContainer) : null
-    insertImageFiles(
-      files,
-      owner && richRange ? richRange.cloneRange() : null,
-      caretOffset,
-      owner?.index ?? richIndex,
-      afterSimpleSegmentIndex,
-    )
+    insertImageFiles(files, caretOffset)
     return true
-  }
-
-  function dropCaretRange(clientX: number, clientY: number): { range: Range | null; index: number } {
-    const doc = document as Document & {
-      caretRangeFromPoint?: (x: number, y: number) => Range | null
-      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
-    }
-    let range: Range | null = null
-    if (doc.caretRangeFromPoint) {
-      range = doc.caretRangeFromPoint(clientX, clientY)
-    } else if (doc.caretPositionFromPoint) {
-      const pos = doc.caretPositionFromPoint(clientX, clientY)
-      if (pos) {
-        range = document.createRange()
-        range.setStart(pos.offsetNode, pos.offset)
-        range.collapse(true)
-      }
-    }
-    const owner = range ? findRichOwner(range.commonAncestorContainer) : null
-    if (owner && range) return { range, index: owner.index }
-    const currentSel = window.getSelection()
-    const fallback = currentSel?.rangeCount ? currentSel.getRangeAt(0) : null
-    const fallbackOwner = fallback ? findRichOwner(fallback.commonAncestorContainer) : null
-    return fallbackOwner && fallback
-      ? { range: fallback.cloneRange(), index: fallbackOwner.index }
-      : { range: null, index: activeRichIndex.current }
   }
 
   function addTag() {
@@ -1159,10 +735,11 @@ export function EditorView({
     setTagDraft(null)
   }
 
+  const findSource = isSourceEditing ? note.content : documentToPlainText(currentDoc)
   const findMatches: number[] = []
   if (showFind && findQuery.trim()) {
     const q = findQuery.toLowerCase()
-    const haystack = note.content.toLowerCase()
+    const haystack = findSource.toLowerCase()
     let pos = 0
     while ((pos = haystack.indexOf(q, pos)) !== -1) {
       findMatches.push(pos)
@@ -1175,7 +752,7 @@ export function EditorView({
     const wrapped = (nextIdx + findMatches.length) % findMatches.length
     setFindIndex(wrapped)
     const offset = findMatches[wrapped]
-    if (note.type === 'MARKDOWN' && !viewing && !checklistMode) {
+    if (isSourceEditing && !viewing && !checklistMode) {
       const target = [...segments].reverse().find(segment => !segment.filename && segment.offset <= offset)
       const field = target && markdownParts.current.get(target.offset)
       if (field && target) {
@@ -1193,7 +770,7 @@ export function EditorView({
         await navigator.share({ title: note.title || tr('Sans titre'), text })
         return
       } catch {
-        // Fallback to export dialog if cancelled or unsupported
+        // Fallback to export dialog
       }
     }
     exportDialog.current?.showModal()
@@ -1209,6 +786,9 @@ export function EditorView({
   const suggestedColor = smartAutoColor && !dismissedAutoColor ? suggestAutoColor(note) : null
   const stats = noteStats(note)
   const formattedDate = new Intl.DateTimeFormat(language(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).format(note.updatedAt)
+  const knownNoteIdSet = new Set(linkableNotes.map(n => n.id))
+  const inTableNow = isSourceEditing ? Boolean(activeTableRange) : hasActiveTable
+  const effectiveActiveLink: ActiveWebLink | null = isSourceEditing ? activeLink : (blockSelection.activeLink ?? activeLink)
 
   return (
     <main
@@ -1216,7 +796,7 @@ export function EditorView({
       style={noteStyle(note)}
       onPaste={event => {
         const target = event.target
-        if (target instanceof HTMLTextAreaElement || findRichOwner(target) || (target instanceof HTMLElement && target.isContentEditable)) return
+        if (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.isContentEditable)) return
         if (target instanceof HTMLInputElement && target.className !== 'note-title') return
         if (!external && pasteImagesFromClipboard(event.clipboardData, note.content.length)) {
           event.preventDefault()
@@ -1239,67 +819,31 @@ export function EditorView({
         }
         if (note.readOnly) return
         const inTitle = event.target instanceof HTMLInputElement && event.target.className === 'note-title'
-        const inBody = event.target instanceof HTMLTextAreaElement || Boolean(findRichOwner(event.target))
-        if ((key === 'z' || key === 'y') && (inBody || inTitle)) {
+        const inEditable =
+          event.target instanceof HTMLTextAreaElement ||
+          (event.target instanceof HTMLElement && event.target.isContentEditable)
+        if ((key === 'z' || key === 'y') && (inEditable || inTitle)) {
           event.preventDefault()
           restore(event.shiftKey || key === 'y' ? 'redo' : 'undo')
           return
         }
-        if (external === 'sticky' || viewing || checklistMode || !inBody) return
-        if (key === 'b') {
-          event.preventDefault()
-          if (editing) format('bold')
-          else insertMarkdown(v => '**' + (v || 'texte') + '**')
-        } else if (key === 'i' && !event.shiftKey) {
-          event.preventDefault()
-          if (editing) format('italic')
-          else insertMarkdown(v => '*' + (v || 'texte') + '*')
-        } else if (key === 'u') {
-          event.preventDefault()
-          if (editing) format('underline')
-          else insertMarkdown(v => '<u>' + (v || 'texte') + '</u>')
-        } else if (key === 'k') {
-          event.preventDefault()
-          openLink()
-        } else if (key === 'e' && !editing) {
-          event.preventDefault()
-          insertMarkdown(v => '`' + (v || 'code') + '`')
-        } else if (key === 'x' && event.shiftKey) {
-          event.preventDefault()
-          if (editing) format('strikeThrough')
-          else insertMarkdown(v => '~~' + (v || 'texte') + '~~')
-        } else if (key === 'h' && event.shiftKey) {
-          event.preventDefault()
-          if (editing) format('hiliteColor', '#fff176')
-          else insertMarkdown(v => '<mark>' + (v || 'texte') + '</mark>')
-        }
+        if (!isSourceEditing || external === 'sticky' || viewing || checklistMode || !inEditable) return
+        if (key === 'b') { event.preventDefault(); insertMarkdown(v => '**' + (v || 'texte') + '**') }
+        else if (key === 'i' && !event.shiftKey) { event.preventDefault(); insertMarkdown(v => '*' + (v || 'texte') + '*') }
+        else if (key === 'u') { event.preventDefault(); insertMarkdown(v => '<u>' + (v || 'texte') + '</u>') }
+        else if (key === 'k') { event.preventDefault(); openLink() }
+        else if (key === 'e') { event.preventDefault(); insertMarkdown(v => '`' + (v || 'code') + '`') }
+        else if (key === 'x' && event.shiftKey) { event.preventDefault(); insertMarkdown(v => '~~' + (v || 'texte') + '~~') }
+        else if (key === 'h' && event.shiftKey) { event.preventDefault(); insertMarkdown(v => '<mark>' + (v || 'texte') + '</mark>') }
       }}
     >
       <header className="topbar editor-bar">
         <IconButton label={tr('Retour aux notes')} onClick={onBack}><ArrowLeft /></IconButton>
-        <div className="type-toggle" aria-label={tr('Type de note')}>
-          <button
-            className={`chip ${note.type === 'SIMPLE' ? 'selected' : ''}`}
-            disabled={note.readOnly || !!external}
-            onClick={() => setType('SIMPLE')}
-            aria-pressed={note.type === 'SIMPLE'}
-          >
-            Simple
-          </button>
-          <button
-            className={`chip ${note.type === 'MARKDOWN' ? 'selected' : ''}`}
-            disabled={note.readOnly || !!external}
-            onClick={() => setType('MARKDOWN')}
-            aria-pressed={note.type === 'MARKDOWN'}
-          >
-            MD
-          </button>
-        </div>
         <div className="toolbar">
           {external && !note.readOnly && <button type="button" className="chip" disabled={!onFlushSave} onClick={onFlushSave}>
             {savesCopy ? local('Exporter la copie', 'Export copy', 'Exportar copia') : tr('Enregistrer')}
           </button>}
-          {external !== 'sticky' && <IconButton
+          {external !== 'sticky' && (tasksEnabled || checklistMode) && <IconButton
             label={checklistMode ? tr('Mode Texte') : tr('Mode Checklist')}
             active={checklistMode}
             onClick={() => { setChecklistMode(!checklistMode); setPreview(false) }}
@@ -1338,7 +882,16 @@ export function EditorView({
             {panel === 'menu' && (
               <div className="dropdown">
                 <button onClick={() => { setShowFind(true); setPanel(null) }}><Search size={17} />{tr('Rechercher dans la note')}</button>
-                {canEditImages && <button onClick={() => { setPanel(null); captureImagePosition(); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
+                {canEditMedia && <button onClick={() => { setPanel(null); imagePicker.current?.click() }}><ImageIcon size={17} />{tr('Ajouter des images')}</button>}
+                {canEditMedia && drawingEnabled && <button onClick={() => { setPanel(null); setDrawingModalState({}) }}><PenTool size={17} />{tr('Dessin')}</button>}
+                {canEditMedia && voiceEnabled && <button onClick={() => { setPanel(null); setVoiceModalOpen(true) }}><Mic size={17} />{tr('Enregistrer une note vocale')}</button>}
+                {canEditMedia && voiceEnabled && <button onClick={() => { setPanel(null); audioPicker.current?.click() }}><Music size={17} />{tr('Importer un fichier audio')}</button>}
+                {!external && !note.readOnly && (
+                  <button onClick={() => { toggleMarkdownSourceMode(); setPanel(null) }}>
+                    {markdownSourceMode ? <NotebookPen size={17} /> : <Code size={17} />}
+                    {markdownSourceMode ? tr('Revenir à l’éditeur visuel') : tr('Convertir en source Markdown')}
+                  </button>
+                )}
                 {!external && <button onClick={() => { setShowProperties(true); setPanel(null) }}><Info size={17} />{tr('Propriétés de la note')}</button>}
                 <button onClick={() => { setShowHistory(true); setPanel(null) }}><History size={17} />{tr('Historique des versions')}</button>
                 {!external && <button onClick={() => { onChange({ pinned: !note.pinned }); setPanel(null) }}><Pin size={17} />{note.pinned ? tr('Désépingler') : tr('Épingler')}</button>}
@@ -1361,6 +914,18 @@ export function EditorView({
           </div>
         </div>
       </header>
+
+      <input
+        ref={audioPicker}
+        type="file"
+        accept="audio/*"
+        hidden
+        onChange={event => {
+          const files = Array.from(event.currentTarget.files ?? [])
+          event.currentTarget.value = ''
+          handleAudioFiles(files)
+        }}
+      />
 
       {external && <p className="linked-source-status">
         {external === 'sticky' ? 'Simple Sticky Notes' : 'Markor'}
@@ -1418,8 +983,7 @@ export function EditorView({
           const targetOffset = event.target instanceof HTMLTextAreaElement
             ? Number(event.target.dataset.offset ?? 0) + event.target.selectionStart
             : markdownRange()[0]
-          const richDrop = editing ? dropCaretRange(event.clientX, event.clientY) : null
-          insertImageFiles(files, richDrop?.range ?? null, targetOffset, richDrop?.index)
+          insertImageFiles(files, targetOffset)
         }}
       >
         {isDragOver && <div className="editor-drop-banner">{tr('Déposer pour insérer l’image')}</div>}
@@ -1465,18 +1029,38 @@ export function EditorView({
 
         {checklistMode ? (
           <ChecklistEditor
-            content={note.content}
-            type={note.type}
+            content={external ? note.content : documentToMarkdown(currentDoc)}
+            type={external ? note.type : 'MARKDOWN'}
             readOnly={note.readOnly}
-            onChange={nextContent => update({ content: nextContent, html: note.type === 'SIMPLE' ? null : note.html })}
+            onChange={nextContent => {
+              if (external) {
+                update({ content: nextContent })
+              } else {
+                const nextDoc = markdownToDocument(nextContent, currentDoc, note.images ?? [])
+                updateDocument(nextDoc)
+              }
+            }}
           />
         ) : viewing ? (
           <div
-            ref={note.type === 'SIMPLE' ? richPreviewRef : undefined}
             className="note-body markdown-preview"
             aria-label={tr('Aperçu de la note')}
             onClick={event => {
               const targetEl = event.target instanceof Element ? event.target : null
+              const sectionCopyBtn = targetEl?.closest<HTMLButtonElement>('button[data-copy-section]')
+              if (sectionCopyBtn) {
+                event.preventDefault()
+                event.stopPropagation()
+                const slug = sectionCopyBtn.dataset.copySection ?? ''
+                if (slug && !external) {
+                  const link = buildInternalPlumeLink(note.id, slug)
+                  void navigator.clipboard?.writeText(link).then(() => {
+                    sectionCopyBtn.textContent = '✓'
+                    window.setTimeout(() => { sectionCopyBtn.textContent = '§' }, 1400)
+                  }).catch(() => {})
+                }
+                return
+              }
               const copyBtn = targetEl?.closest<HTMLButtonElement>('button[data-copy-code]')
               if (copyBtn) {
                 const codeText = copyBtn.closest('.code-block-wrap')?.querySelector('pre code')?.textContent ?? ''
@@ -1496,18 +1080,63 @@ export function EditorView({
                 return
               }
               if (openInlineImage(event.target)) return
-              if (note.readOnly || note.type !== 'MARKDOWN' || !(event.target instanceof HTMLInputElement) || event.target.dataset.task === undefined) return
-              update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
+              if (note.readOnly || !(event.target instanceof HTMLInputElement)) return
+              const blockCheck = event.target.dataset.blockCheck
+              if (blockCheck) {
+                const [bId, iId] = blockCheck.split(':')
+                const checked = event.target.checked
+                updateDocument({
+                  ...currentDoc,
+                  blocks: currentDoc.blocks.map(b =>
+                    b.id === bId && b.type === 'list'
+                      ? { ...b, items: b.items.map(it => (it.id === iId ? { ...it, checked } : it)) }
+                      : b,
+                  ),
+                })
+                return
+              }
+              if (event.target.dataset.task !== undefined) {
+                update({ content: changeMarkdownTask(note.content, Number(event.target.dataset.task), event.target.checked) })
+              }
             }}
             dangerouslySetInnerHTML={{
-              __html: note.type === 'MARKDOWN'
-                ? previewMarkdown(note.content, imageUrls, note.readOnly, widths, new Set(linkableNotes.map(n => n.id)))
-                : sanitize(linkifyHtmlTextNodes(
-                  sanitize((note.content === initialSourceContent.current ? sourcePreviewHtml : undefined) ?? note.html ?? escapeHtml(note.content).replaceAll('\n', '<br>')),
-                )),
+              __html: external
+                ? sourcePreviewHtml ?? previewMarkdown(note.content, imageUrls, note.readOnly, widths, knownNoteIdSet)
+                : documentToPreviewHtml(currentDoc, imageUrls, knownNoteIdSet, tr('Copier le lien')),
             }}
           />
-        ) : note.type === 'MARKDOWN' ? (
+        ) : !isSourceEditing ? (
+          <BlockEditor
+            ref={blockEditorRef}
+            doc={currentDoc}
+            attachments={note.images ?? []}
+            assetUrls={imageUrls}
+            readOnly={note.readOnly}
+            smartPaste={smartPaste}
+            linkableNotes={linkableNotes}
+            onChangeDocument={nextDoc => updateDocument(nextDoc)}
+            onUpdateAttachments={nextAttachments => update({ images: nextAttachments })}
+            onOpenInternalLink={openPlumeHref}
+            onOpenImageViewer={imageId => setOpenImage({ id: imageId })}
+            onPasteImages={files => insertImageFiles(files)}
+            onSelectionChange={setBlockSelection}
+            onRequestLinkEdit={openLinkFromBlockEditor}
+            onActiveTableChange={setHasActiveTable}
+            onCopyImage={img => void copyImageToClipboard(img, false)}
+            onCutImage={img => void copyImageToClipboard(img, true)}
+            drawingEnabled={drawingEnabled}
+            onEditDrawing={(blockId, attachment, title) => {
+              void (async () => {
+                let parsed: DrawingDocument | null = null
+                if (attachment?.companionBlob) {
+                  const text = await attachment.companionBlob.text().catch(() => '')
+                  parsed = decodeDrawing(text)
+                }
+                setDrawingModalState({ blockId, attachment, initialDoc: parsed, initialTitle: title })
+              })()
+            }}
+          />
+        ) : (
           <div className={segments.length > 1 ? 'markdown-parts' : undefined}>
             {segments.map((segment, index) => {
               if (segment.filename) {
@@ -1522,7 +1151,7 @@ export function EditorView({
                     onResize={width => image && resizeImage(image, width)}
                     onShiftDown={() => shiftImageDown(segment.offset)}
                     onOpenViewer={() => image && setOpenImage({ id: image.id })}
-                    onDelete={() => image && deleteImage(image)}
+                    onDelete={() => image && deleteImageFromNote(image)}
                     onCopy={() => image && void copyImageToClipboard(image)}
                     onCut={() => image && void copyImageToClipboard(image, true)}
                     onPasteClipboard={data => !external && pasteImagesFromClipboard(data, segment.offset + segment.text.length)}
@@ -1543,6 +1172,7 @@ export function EditorView({
                   aria-label={index === 0 ? tr('Contenu Markdown') : tr('Suite du contenu Markdown')}
                   placeholder={tr('Écrivez votre note…')}
                   value={segment.text}
+                  readOnly={note.readOnly}
                   onKeyDown={event => {
                     if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
                       const localCaret = event.currentTarget.selectionStart
@@ -1557,12 +1187,19 @@ export function EditorView({
                   }}
                   onClick={event => detectMarkdownLink(event.currentTarget, true, event.metaKey || event.ctrlKey)}
                   onKeyUp={event => detectMarkdownLink(event.currentTarget, false, false)}
-                  onChange={event => update({
-                    content: note.content.slice(0, segment.offset) +
+                  onChange={event => {
+                    const nextContent =
+                      note.content.slice(0, segment.offset) +
                       event.target.value +
                       (segments[index + 1]?.filename && event.target.value && !event.target.value.endsWith('\n') ? '\n' : '') +
-                      note.content.slice(segment.offset + segment.text.length),
-                  })}
+                      note.content.slice(segment.offset + segment.text.length)
+                    if (!external) {
+                      const nextDoc = markdownToDocument(nextContent, currentDoc, note.images ?? [])
+                      update({ content: nextContent, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
+                    } else {
+                      update({ content: nextContent })
+                    }
+                  }}
                   onPaste={event => {
                     event.stopPropagation()
                     const offset = segment.offset + event.currentTarget.selectionStart
@@ -1574,104 +1211,30 @@ export function EditorView({
               )
             })}
           </div>
-        ) : (
-          <div className={simpleSegs.length > 1 ? 'rich-parts' : undefined}>
-            {simpleSegs.map((segment, index) => {
-              if (segment.filename) {
-                const image = note.images?.find(item => item.filename === segment.filename)
-                return (
-                  <WordImageBlock
-                    key={`${segment.filename}_${index}`}
-                    image={image}
-                    url={imageUrls[segment.filename]}
-                    widthPercent={widths[segment.filename] ?? 92}
-                    readOnly={note.readOnly}
-                    onResize={width => image && resizeImage(image, width)}
-                    onShiftDown={() => shiftSimpleImageDown(index)}
-                    onOpenViewer={() => image && setOpenImage({ id: image.id })}
-                    onDelete={() => image && deleteImage(image)}
-                    onCopy={() => image && void copyImageToClipboard(image)}
-                    onCut={() => image && void copyImageToClipboard(image, true)}
-                    onPasteClipboard={data => !external && pasteImagesFromClipboard(data, undefined, index, index)}
-                  />
-                )
-              }
-              return (
-                <div
-                  key={`rich_${index}`}
-                  ref={element => {
-                    if (element) richParts.current.set(index, element)
-                    else richParts.current.delete(index)
-                  }}
-                  className={simpleSegs.length === 1 ? 'note-body rich-editor' : 'rich-segment rich-editor'}
-                  role="textbox"
-                  aria-label={index === 0 ? tr('Contenu de la note') : tr('Suite du contenu Markdown')}
-                  aria-multiline="true"
-                  contentEditable={external === 'sticky' ? 'plaintext-only' : true}
-                  suppressContentEditableWarning
-                  data-placeholder={index === 0 ? tr('Écrivez votre note…') : undefined}
-                  onFocus={() => { activeRichIndex.current = index }}
-                  onClick={event => {
-                    if (event.target instanceof HTMLInputElement && event.target.type === 'checkbox') {
-                      event.target.toggleAttribute('checked', event.target.checked)
-                      recordRichText()
-                      return
-                    }
-                    if (detectRichLink(event.target, true, event.metaKey || event.ctrlKey)) {
-                      event.preventDefault()
-                    }
-                  }}
-                  onKeyUp={() => {
-                    const anchor = window.getSelection()?.anchorNode
-                    detectRichLink(anchor instanceof Element ? anchor : anchor?.parentElement ?? null, false, false)
-                  }}
-                  onInput={() => recordRichText()}
-                  onPaste={event => {
-                    event.stopPropagation()
-                    if (!external && pasteImagesFromClipboard(event.clipboardData, undefined, index)) {
-                      event.preventDefault()
-                      return
-                    }
-                    if (!smartPaste) {
-                      event.preventDefault()
-                      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'))
-                      recordRichText()
-                      return
-                    }
-                    const html = event.clipboardData.getData('text/html')
-                    const plain = event.clipboardData.getData('text/plain')
-                    if (html) {
-                      event.preventDefault()
-                      document.execCommand('insertHTML', false, sanitize(html))
-                    } else if (plain && hasRawUrl(plain)) {
-                      event.preventDefault()
-                      document.execCommand('insertHTML', false, sanitize(linkifyPlainTextToHtml(plain)))
-                    } else {
-                      event.preventDefault()
-                      document.execCommand('insertText', false, plain)
-                    }
-                    recordRichText()
-                  }}
-                />
-              )
-            })}
-          </div>
         )}
 
-        {(!note.readOnly || !!note.images?.length) && (
+        {(!note.readOnly || !!imageAttachments.length) && (
           <NoteImages
-            images={note.images ?? []}
+            images={imageAttachments}
             onError={onError}
             pickerRef={imagePicker}
             inlineFiles={placedFiles}
-            onBeforePick={captureImagePosition}
             openRequest={openImage}
-            onResize={!canEditImages ? undefined : resizeImage}
-            onAdd={!canEditImages ? undefined : added => placeImages(added, [...(currentRevision.current.images ?? []), ...added])}
-            onDelete={!canEditImages ? undefined : deleteImage}
-            onInsert={!canEditImages ? undefined : image => {
-              captureImagePosition()
-              placeImages([image], currentRevision.current.images ?? [])
+            onResize={!canEditMedia ? undefined : resizeImage}
+            onAdd={!canEditMedia ? undefined : added => {
+              if (!isSourceEditing && blockEditorRef.current) {
+                blockEditorRef.current.insertImageAttachments(added)
+              } else {
+                placeImagesInMarkdown(added, [...(currentRevision.current.images ?? []), ...added])
+              }
+            }}
+            onDelete={!canEditMedia ? undefined : deleteImageFromNote}
+            onInsert={!canEditMedia ? undefined : image => {
+              if (!isSourceEditing && blockEditorRef.current) {
+                blockEditorRef.current.insertImageAttachments([image])
+              } else {
+                placeImagesInMarkdown([image], currentRevision.current.images ?? [])
+              }
             }}
           />
         )}
@@ -1681,24 +1244,24 @@ export function EditorView({
         </footer>
       </div>
 
-      {!viewing && !checklistMode && activeLink && (
+      {!viewing && !checklistMode && effectiveActiveLink && (
         <div className="editor-link-bar" role="region" aria-label={tr('Adresse du lien')}>
           <Link size={16} aria-hidden="true" />
           <div className="editor-link-meta">
-            {activeLink.label && activeLink.label !== activeLink.href && (
-              <strong>{activeLink.label}</strong>
+            {effectiveActiveLink.label && effectiveActiveLink.label !== (resolveInternalLinkText(effectiveActiveLink.href) ?? effectiveActiveLink.href) && (
+              <strong>{effectiveActiveLink.label}</strong>
             )}
-            <span>{activeLink.href}</span>
+            <span>{resolveInternalLinkText(effectiveActiveLink.href) ?? effectiveActiveLink.href}</span>
           </div>
-          {activeLink.href.startsWith('plume://') ? (
-            <button type="button" className="chip editor-link-open" onClick={() => openPlumeHref(activeLink.href)}>
+          {effectiveActiveLink.href.startsWith('plume://') ? (
+            <button type="button" className="chip editor-link-open" onClick={() => openPlumeHref(effectiveActiveLink.href)}>
               <ExternalLink size={14} />
               {tr('Ouvrir')}
             </button>
           ) : (
             <a
               className="chip editor-link-open"
-              href={activeLink.href}
+              href={effectiveActiveLink.href}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -1711,7 +1274,7 @@ export function EditorView({
             className="icon-button"
             aria-label={tr('Modifier le lien')}
             title={tr('Modifier le lien')}
-            onClick={() => openLink(activeLink)}
+            onClick={() => openLink(effectiveActiveLink)}
           >
             <Pencil size={16} />
           </button>
@@ -1721,7 +1284,7 @@ export function EditorView({
             aria-label={linkCopied ? tr('Lien copié') : tr('Copier le lien')}
             title={linkCopied ? tr('Lien copié') : tr('Copier le lien')}
             onClick={() => {
-              void navigator.clipboard?.writeText(activeLink.href).then(() => {
+              void navigator.clipboard?.writeText(effectiveActiveLink.href).then(() => {
                 setLinkCopied(true)
                 window.setTimeout(() => setLinkCopied(false), 1500)
               }).catch(() => {})
@@ -1742,62 +1305,213 @@ export function EditorView({
       )}
 
       {external !== 'sticky' && !viewing && !checklistMode && (
-        <div className="format-toolbar" aria-label={tr('Mise en forme')}>
+        <div className="format-toolbar-dock">
+          {showStyleTools && (
+            <div className="format-toolbar-drawer" aria-label={tr('Styles de texte')}>
+              <button
+                type="button"
+                className={!isSourceEditing && blockSelection.activeBlockType === 'paragraph' ? 'active' : undefined}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => {
+                  if (!isSourceEditing) blockEditorRef.current?.setBlockType('paragraph')
+                  else formatLines(line => line.replace(/^#{1,6}\s+/, ''))
+                  setShowStyleTools(false)
+                }}
+              >
+                {tr('Texte normal')}
+              </button>
+              {[1, 2, 3, 4, 5, 6].map(level => {
+                const isActive = !isSourceEditing && blockSelection.activeBlockType === 'heading' && blockSelection.headingLevel === level
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    className={isActive ? 'active' : undefined}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => {
+                      if (!isSourceEditing) blockEditorRef.current?.setBlockType('heading', level)
+                      else formatLines(line => `${'#'.repeat(level)} ${line.replace(/^#{1,6}\s+/, '')}`)
+                      setShowStyleTools(false)
+                    }}
+                  >
+                    {`${tr('Titre')} ${level}`}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {showMoreTools && (
+            <div className="format-toolbar-drawer" aria-label={tr('Plus d’outils')}>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('callout') : insertMarkdown(v => '> [!NOTE]\n> ' + v)}>
+                <MessageSquareQuote size={16} />{tr('Encadré')}
+              </button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('divider') : insertMarkdown(() => '\n---\n')}>
+                <Minus size={16} />{tr('Séparateur')}
+              </button>
+              <button
+                type="button"
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => {
+                  const value = new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
+                  if (!isSourceEditing) blockEditorRef.current?.insertText(value)
+                  else insertMarkdown(() => value)
+                }}
+              >
+                <Clock3 size={16} />{tr('Insérer la date et l’heure')}
+              </button>
+              {!external && drawingEnabled && (
+                <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => { setShowMoreTools(false); setDrawingModalState({}) }}>
+                  <PenTool size={16} />{tr('Dessin')}
+                </button>
+              )}
+              {!external && voiceEnabled && (
+                <>
+                  <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => { setShowMoreTools(false); setVoiceModalOpen(true) }}>
+                    <Mic size={16} />{tr('Enregistrer une note vocale')}
+                  </button>
+                  <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => { setShowMoreTools(false); audioPicker.current?.click() }}>
+                    <Music size={16} />{tr('Importer un fichier audio')}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          <div className="format-toolbar" aria-label={tr('Mise en forme')}>
           <button aria-label={tr('Annuler la modification')} title={tr('Annuler')} disabled={!history.current.undo.length} onClick={() => restore('undo')}><Undo2 size={19} /></button>
           <button aria-label={tr('Rétablir la modification')} title={tr('Rétablir')} disabled={!history.current.redo.length} onClick={() => restore('redo')}><Redo2 size={19} /></button>
-          {([
-            [tr('Gras'), 'bold', Bold, '**', '**'],
-            [tr('Italique'), 'italic', Italic, '*', '*'],
-            [tr('Souligné'), 'underline', Underline, '<u>', '</u>'],
-            [tr('Barré'), 'strikeThrough', Strikethrough, '~~', '~~'],
-            [tr('Titre de section'), 'formatBlock', Heading, '## ', ''],
-            [tr('Liste à puces'), 'insertUnorderedList', ListChecks, '- ', ''],
-            [tr('Liste numérotée'), 'insertOrderedList', ListOrdered, '1. ', ''],
-            [tr('Citation'), 'formatBlock', Quote, '> ', ''],
-          ] as const).map(([label, command, Icon, pre, post]) => (
+          <button
+            aria-label={tr('Styles de texte')}
+            title={tr('Styles de texte')}
+            className={showStyleTools || (!isSourceEditing && blockSelection.activeBlockType === 'heading') ? 'active' : undefined}
+            aria-expanded={showStyleTools}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              setShowStyleTools(v => !v)
+              setShowMoreTools(false)
+            }}
+          >
+            <Heading size={19} />
+          </button>
+          <button
+            aria-label={tr('Gras')}
+            title={tr('Gras')}
+            className={!isSourceEditing && blockSelection.activeMarks.bold ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('bold') : insertMarkdown(v => '**' + (v || 'texte') + '**')}
+          >
+            <Bold size={19} />
+          </button>
+          <button
+            aria-label={tr('Italique')}
+            title={tr('Italique')}
+            className={!isSourceEditing && blockSelection.activeMarks.italic ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('italic') : insertMarkdown(v => '*' + (v || 'texte') + '*')}
+          >
+            <Italic size={19} />
+          </button>
+          <button
+            aria-label={tr('Souligné')}
+            title={tr('Souligné')}
+            className={!isSourceEditing && blockSelection.activeMarks.underline ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('underline') : insertMarkdown(v => '<u>' + (v || 'texte') + '</u>')}
+          >
+            <Underline size={19} />
+          </button>
+          <button
+            aria-label={tr('Barré')}
+            title={tr('Barré')}
+            className={!isSourceEditing && blockSelection.activeMarks.strikethrough ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('strikethrough') : insertMarkdown(v => '~~' + (v || 'texte') + '~~')}
+          >
+            <Strikethrough size={19} />
+          </button>
+          <button
+            aria-label={tr('Surligner')}
+            title={tr('Surligner')}
+            className={!isSourceEditing && blockSelection.activeMarks.highlight ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('highlight') : insertMarkdown(v => '<mark>' + (v || 'texte') + '</mark>')}
+          >
+            <Highlighter size={19} />
+          </button>
+          {tasksEnabled && (
             <button
-              key={label}
-              aria-label={label}
-              title={label}
-              onMouseDown={event => event.preventDefault()}
-              onClick={() => editing
-                ? format(command, command === 'formatBlock' ? (pre === '## ' ? 'h2' : 'blockquote') : undefined)
-                : post ? insertMarkdown(value => pre + (value || 'texte') + post) : formatLines((line, index) => (pre === '1. ' ? `${index + 1}. ` : pre) + line)}
+              aria-label="Checklist"
+              title="Checklist"
+              className={!isSourceEditing && blockSelection.listStyle === 'checklist' ? 'active' : undefined}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('checklist') : formatLines(line => '- [ ] ' + (line || tr('Tâche')))}
             >
-              <Icon size={19} />
+              <ListChecks size={19} />
             </button>
-          ))}
+          )}
+          <button
+            aria-label={tr('Liste à puces')}
+            title={tr('Liste à puces')}
+            className={!isSourceEditing && blockSelection.listStyle === 'bullet' ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('bullet') : formatLines(line => '- ' + line)}
+          >
+            <List size={19} />
+          </button>
+          <button
+            aria-label={tr('Liste numérotée')}
+            title={tr('Liste numérotée')}
+            className={!isSourceEditing && blockSelection.listStyle === 'ordered' ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('ordered') : formatLines((line, idx) => `${idx + 1}. ` + line)}
+          >
+            <ListOrdered size={19} />
+          </button>
+          <button
+            aria-label={tr('Citation')}
+            title={tr('Citation')}
+            className={!isSourceEditing && blockSelection.activeBlockType === 'quote' ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('quote') : formatLines(line => '> ' + line)}
+          >
+            <Quote size={19} />
+          </button>
           <label className="format-size">
             <Type size={18} />
             <select aria-label={tr('Taille du texte')} value={note.paperSize ?? 16} onChange={event => update({ paperSize: Number(event.target.value) })}>
               {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size}</option>)}
             </select>
           </label>
-          <button aria-label={tr('Indenter')} title={tr('Indenter')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('indent') : formatLines(line => '  ' + line)}><IndentIncrease size={19} /></button>
-          <button aria-label={tr('Désindenter')} title={tr('Désindenter')} onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('outdent') : formatLines(line => line.replace(/^ {1,4}/, ''))}><IndentDecrease size={19} /></button>
           <button
-            aria-label="Checklist"
-            title="Checklist"
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => editing
-              ? format('insertHTML', '<div><input type="checkbox" contenteditable="false"> ' + tr('Tâche') + '</div>')
-              : formatLines(line => '- [ ] ' + (line || tr('Tâche')))}
+            aria-label={tr('Indenter')}
+            title={tr('Indenter')}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.indentList(1) : formatLines(line => '  ' + line)}
           >
-            <Check size={19} />
+            <IndentIncrease size={19} />
           </button>
-          {!external && <button
-            aria-label={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
-            title={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => { captureImagePosition(); imagePicker.current?.click() }}
-          >
-            <ImageIcon size={19} />
-          </button>}
           <button
-            aria-label={activeLink ? tr('Modifier le lien') : tr('Insérer un lien')}
-            title={activeLink ? tr('Modifier le lien') : tr('Insérer un lien')}
-            className={activeLink ? 'active' : undefined}
-            onMouseDown={event => event.preventDefault()}
+            aria-label={tr('Désindenter')}
+            title={tr('Désindenter')}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.indentList(-1) : formatLines(line => line.replace(/^ {1,4}/, ''))}
+          >
+            <IndentDecrease size={19} />
+          </button>
+          {!external && (
+            <button
+              aria-label={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
+              title={local('Image au curseur', 'Image at cursor', 'Imagen en el cursor')}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => imagePicker.current?.click()}
+            >
+              <ImageIcon size={19} />
+            </button>
+          )}
+          <button
+            aria-label={effectiveActiveLink ? tr('Modifier le lien') : tr('Insérer un lien')}
+            title={effectiveActiveLink ? tr('Modifier le lien') : tr('Insérer un lien')}
+            className={effectiveActiveLink ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
             onClick={() => openLink()}
           >
             <Link size={19} />
@@ -1805,148 +1519,86 @@ export function EditorView({
           <button
             aria-label={tr('Code en ligne')}
             title={tr('Code en ligne')}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => editing ? insertRichCode(false) : insertMarkdown(value => '`' + (value || 'code') + '`')}
+            className={!isSourceEditing && blockSelection.activeMarks.code ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.toggleMark('code') : insertMarkdown(value => '`' + (value || 'code') + '`')}
           >
             <Code size={17} />
           </button>
           <button
             aria-label={tr('Bloc de code')}
             title={tr('Bloc de code')}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => editing ? insertRichCode(true) : insertMarkdown(value => '\n```\n' + value + '\n```\n')}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => !isSourceEditing ? blockEditorRef.current?.setBlockType('code') : insertMarkdown(value => '\n```\n' + value + '\n```\n')}
           >
             <Braces size={18} />
           </button>
           <button
-            aria-label={activeTableRange || hasActiveHtmlTable ? tr('Tableau') : tr('Tableau')}
-            title={activeTableRange || hasActiveHtmlTable ? tr('Tableau') : tr('Tableau')}
-            className={activeTableRange || hasActiveHtmlTable ? 'active' : undefined}
-            onMouseDown={event => event.preventDefault()}
+            aria-label={tr('Tableau')}
+            title={tr('Tableau')}
+            className={inTableNow ? 'active' : undefined}
+            onMouseDown={e => e.preventDefault()}
             onClick={insertEmptyTableInstant}
           >
             <Table2 size={19} />
           </button>
-          {(activeTableRange || hasActiveHtmlTable) && (
+          {inTableNow && (
             <>
-              <button
-                aria-label={tr('Ajouter une ligne')}
-                title={tr('Ajouter une ligne')}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => mutateActiveTable('add-row')}
-              >
+              <button aria-label={tr('Ajouter une ligne')} title={tr('Ajouter une ligne')} onMouseDown={e => e.preventDefault()} onClick={() => mutateActiveTable('add-row')}>
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 4h16v8H4zM4 8h16M9.3 4v8M14.7 4v8M12 15v6M9 18h6" />
                 </svg>
               </button>
-              <button
-                aria-label={tr('Ajouter une colonne')}
-                title={tr('Ajouter une colonne')}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => mutateActiveTable('add-col')}
-              >
+              <button aria-label={tr('Ajouter une colonne')} title={tr('Ajouter une colonne')} onMouseDown={e => e.preventDefault()} onClick={() => mutateActiveTable('add-col')}>
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 4h8v16H4zM8 4v16M4 9.3h8M4 14.7h8M15 12h6M18 9v6" />
                 </svg>
               </button>
-              <button
-                aria-label={tr('Retirer une ligne')}
-                title={tr('Retirer une ligne')}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => mutateActiveTable('del-row')}
-              >
+              <button aria-label={tr('Retirer une ligne')} title={tr('Retirer une ligne')} onMouseDown={e => e.preventDefault()} onClick={() => mutateActiveTable('del-row')}>
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 6h16v5H4zM9.3 6v5M14.7 6v5M9.5 15.5l5 5M14.5 15.5l-5 5" />
                 </svg>
               </button>
-              <button
-                aria-label={tr('Retirer une colonne')}
-                title={tr('Retirer une colonne')}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => mutateActiveTable('del-col')}
-              >
+              <button aria-label={tr('Retirer une colonne')} title={tr('Retirer une colonne')} onMouseDown={e => e.preventDefault()} onClick={() => mutateActiveTable('del-col')}>
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M6 4h5v16H6zM6 9.3h5M6 14.7h5M15.5 9.5l5 5M20.5 9.5l-5 5" />
                 </svg>
               </button>
-              <button
-                aria-label={tr('Supprimer le tableau')}
-                title={tr('Supprimer le tableau')}
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => mutateActiveTable('del-table')}
-              >
+              <button aria-label={tr('Supprimer le tableau')} title={tr('Supprimer le tableau')} onMouseDown={e => e.preventDefault()} onClick={() => mutateActiveTable('del-table')}>
                 <Trash2 size={18} />
               </button>
             </>
           )}
-          {editing && (
+          {!isSourceEditing && (
             <label className="format-color" title={tr('Couleur du texte')}>
               <Palette size={18} />
               <input
                 aria-label={tr('Couleur du texte')}
                 type="color"
                 defaultValue="#c14e22"
-                onPointerDown={() => {
-                  const current = window.getSelection()
-                  const candidate = current?.rangeCount ? current.getRangeAt(0) : null
-                  const owner = candidate ? findRichOwner(candidate.commonAncestorContainer) : null
-                  selection.current = owner && candidate ? { range: candidate.cloneRange(), index: owner.index } : null
-                }}
-                onChange={event => {
-                  const saved = selection.current
-                  const surface = (saved && richParts.current.get(saved.index)) ?? activeRich()
-                  if (saved && surface?.contains(saved.range.commonAncestorContainer)) {
-                    surface.focus()
-                    const current = window.getSelection()
-                    current?.removeAllRanges()
-                    current?.addRange(saved.range)
-                  }
-                  format('foreColor', event.target.value)
-                }}
+                onChange={event => blockEditorRef.current?.setTextColor(event.target.value)}
               />
             </label>
           )}
-          {editing && (
-            <button aria-label={tr('Effacer le formatage')} title={tr('Effacer le formatage')} onMouseDown={event => event.preventDefault()} onClick={() => format('removeFormat')}><Eraser size={19} /></button>
+          {!isSourceEditing && (
+            <button aria-label={tr('Effacer le formatage')} title={tr('Effacer le formatage')} onMouseDown={e => e.preventDefault()} onClick={() => blockEditorRef.current?.clearMarks()}>
+              <Eraser size={19} />
+            </button>
           )}
           <button
             aria-label={tr('Plus d’outils')}
             title={tr('Plus d’outils')}
             className={showMoreTools ? 'active' : undefined}
             aria-expanded={showMoreTools}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => setShowMoreTools(v => !v)}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              setShowMoreTools(v => !v)
+              setShowStyleTools(false)
+            }}
           >
             <MoreHorizontal size={19} />
           </button>
-        </div>
-      )}
-      {external !== 'sticky' && !viewing && !checklistMode && showMoreTools && (
-        <div className="format-toolbar-drawer" aria-label={tr('Plus d’outils')}>
-          <button type="button" onMouseDown={event => event.preventDefault()} onClick={insertEmptyTableInstant}>
-            <Table2 size={16} />{tr('Tableau')}
-          </button>
-          <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => editing ? format('insertHorizontalRule') : insertMarkdown(() => '\n---\n')}>
-            <Minus size={16} />{tr('Séparateur')}
-          </button>
-          <button
-            type="button"
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => {
-              const value = new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
-              if (editing) format('insertText', value)
-              else insertMarkdown(() => value)
-            }}
-          >
-            <Clock3 size={16} />{tr('Insérer la date et l’heure')}
-          </button>
-          <button
-            type="button"
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => editing ? format('hiliteColor', '#fff176') : insertMarkdown(value => '<mark>' + (value || 'texte') + '</mark>')}
-          >
-            <Highlighter size={16} />{tr('Surligner')}
-          </button>
+          </div>
         </div>
       )}
 
@@ -1975,96 +1627,161 @@ export function EditorView({
         </div>
       </dialog>
 
-      {linkDraft !== null && (
-        <div className="comparison-backdrop" onClick={closeLinkModal}>
-          <form className="setting-card storage-fields comparison" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); insertLink() }}>
-            <h2>{editingLinkTarget?.isExisting ? tr('Modifier le lien') : tr('Insérer un lien')}</h2>
-            <div className="chips">
-              <button type="button" className={`chip ${linkTab === 'web' ? 'selected' : ''}`} onClick={() => setLinkTab('web')}>{tr('Web / URL')}</button>
-              <button type="button" className={`chip ${linkTab === 'note' ? 'selected' : ''}`} onClick={() => setLinkTab('note')}>{tr('Note / Section')}</button>
-            </div>
-            {linkTab === 'web' ? (
-              <>
-                <label>{tr('Texte du lien')}<input value={linkLabel} onChange={event => setLinkLabel(event.target.value)} /></label>
-                <label>
-                  {tr('Adresse du lien')}
-                  <input
-                    autoFocus
-                    type="text"
-                    inputMode="url"
-                    required
-                    placeholder={tr('Adresse (ex. google.com)')}
-                    value={linkDraft}
-                    onChange={event => setLinkDraft(event.target.value)}
-                  />
-                </label>
-              </>
-            ) : (
-              <>
-                <label>
-                  {tr('Rechercher des notes')}
-                  <input
-                    autoFocus
-                    type="search"
-                    placeholder={tr('Rechercher des notes…')}
-                    value={linkPickerQuery}
-                    onChange={event => setLinkPickerQuery(event.target.value)}
-                  />
-                </label>
-                <div className="link-picker-list">
-                  {linkableNotes
-                    .filter(candidate => {
-                      const q = linkPickerQuery.trim().toLowerCase()
-                      if (!q) return true
-                      return (candidate.title || '').toLowerCase().includes(q) || candidate.content.toLowerCase().includes(q)
-                    })
-                    .slice(0, 30)
-                    .map(candidate => {
-                      const headings = extractHeadings(candidate.content)
+      {linkDraft !== null && (() => {
+        const parsedDraft = parseInternalPlumeLink(linkDraft)
+        const currentLiveNote = note
+        const orderedCandidates = [
+          currentLiveNote,
+          ...linkableNotes.filter(n => n.id !== currentLiveNote.id),
+        ]
+        const q = linkPickerQuery.trim().toLowerCase()
+        const filteredCandidates = orderedCandidates
+          .map(candidate => {
+            const headings = extractNoteHeadings(candidate)
+            if (!q) return { candidate, headings }
+            const matchesNote = (candidate.title || '').toLowerCase().includes(q) || noteMarkdown(candidate).toLowerCase().includes(q)
+            const matchingHeadings = headings.filter(h => h.text.toLowerCase().includes(q))
+            if (matchingHeadings.length > 0) return { candidate, headings: matchingHeadings }
+            if (matchesNote) return { candidate, headings }
+            return null
+          })
+          .filter((item): item is { candidate: Note; headings: ReturnType<typeof extractNoteHeadings> } => item !== null)
+          .slice(0, 30)
+        const targetSummary = resolveInternalLinkText(linkDraft)
+        return (
+          <div className="comparison-backdrop" onClick={closeLinkModal}>
+            <form className="setting-card storage-fields comparison" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); insertLink() }}>
+              <h2>{editingLinkTarget?.isExisting ? tr('Modifier le lien') : tr('Insérer un lien')}</h2>
+              <div className="chips">
+                <button type="button" className={`chip ${linkTab === 'web' ? 'selected' : ''}`} onClick={() => setLinkTab('web')}>{tr('Web / URL')}</button>
+                <button type="button" className={`chip ${linkTab === 'note' ? 'selected' : ''}`} onClick={() => setLinkTab('note')}>{tr('Note / Section')}</button>
+              </div>
+              {linkTab === 'web' ? (
+                <>
+                  <label>
+                    {tr('Texte du lien')}
+                    <input
+                      value={linkLabel}
+                      onChange={event => {
+                        setLinkLabel(event.target.value)
+                        setLinkLabelManual(event.target.value.trim().length > 0)
+                      }}
+                    />
+                  </label>
+                  <label>
+                    {tr('Adresse du lien')}
+                    <input
+                      autoFocus
+                      type="text"
+                      inputMode="url"
+                      required
+                      placeholder={tr('Adresse (ex. google.com)')}
+                      value={linkDraft}
+                      onChange={event => setLinkDraft(event.target.value)}
+                    />
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label>
+                    {tr('Rechercher des notes')}
+                    <input
+                      autoFocus
+                      type="search"
+                      placeholder={local('Chercher une note ou section…', 'Search a note or section…', 'Buscar una nota o sección…')}
+                      value={linkPickerQuery}
+                      onChange={event => setLinkPickerQuery(event.target.value)}
+                    />
+                  </label>
+                  <div className="link-picker-list">
+                    {filteredCandidates.map(({ candidate, headings }) => {
                       const label = candidate.title.trim() || tr('Sans titre')
+                      const isCurrent = candidate.id === note.id
+                      const isExpanded = Boolean(q) || isCurrent || linkExpandedIds.includes(candidate.id) || parsedDraft?.noteId === candidate.id
+                      const isNoteSelected = parsedDraft?.noteId === candidate.id && !parsedDraft.slug
                       return (
-                        <div key={candidate.id} className="link-picker-list">
-                          <button
-                            type="button"
-                            className="link-picker-item"
-                            onClick={() => {
-                              setLinkDraft(buildInternalPlumeLink(candidate.id))
-                              setLinkLabel(label)
-                              setLinkTab('web')
-                            }}
-                          >
-                            <strong>{candidate.id === note.id ? `${label} (${local('cette note', 'this note', 'esta nota')})` : label}</strong>
-                          </button>
-                          {headings.map(h => (
+                        <div key={candidate.id} className="link-picker-group">
+                          <div className={`link-picker-note-row ${isNoteSelected ? 'selected' : ''}`}>
                             <button
-                              key={`${candidate.id}_${h.slug}`}
                               type="button"
-                              className="link-picker-item link-picker-heading"
+                              className="link-picker-item"
                               onClick={() => {
-                                setLinkDraft(buildInternalPlumeLink(candidate.id, h.slug))
-                                setLinkLabel(`${label} § ${h.text}`)
-                                setLinkTab('web')
+                                setLinkDraft(buildInternalPlumeLink(candidate.id))
+                                if (!linkLabelManual) setLinkLabel(label)
                               }}
                             >
-                              {'#'.repeat(Math.min(3, h.level))} {h.text}
+                              <FileText size={15} />
+                              <span>
+                                <strong>{isCurrent ? `${label} · ${local('Cette note', 'This note', 'Esta nota')}` : label}</strong>
+                                {headings.length > 0 && !isExpanded && <small>{headings.length} section(s)</small>}
+                              </span>
                             </button>
-                          ))}
+                            {headings.length > 0 && (
+                              <button
+                                type="button"
+                                className="icon-button link-picker-expand"
+                                aria-label={local('Afficher les sections', 'Show sections', 'Mostrar secciones')}
+                                onClick={() => setLinkExpandedIds(prev =>
+                                  prev.includes(candidate.id) ? prev.filter(id => id !== candidate.id) : [...prev, candidate.id],
+                                )}
+                              >
+                                {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                              </button>
+                            )}
+                          </div>
+                          {isExpanded && headings.map(h => {
+                            const secTarget = h.blockId ?? h.slug
+                            const isSecSelected = parsedDraft?.noteId === candidate.id && (parsedDraft.slug === h.blockId || parsedDraft.slug === h.slug)
+                            return (
+                              <button
+                                key={`${candidate.id}_${secTarget}`}
+                                type="button"
+                                className={`link-picker-item link-picker-heading ${isSecSelected ? 'selected' : ''}`}
+                                style={{ marginLeft: `${Math.min(2, Math.max(0, h.level - 1)) * 12 + 14}px` }}
+                                onClick={() => {
+                                  setLinkDraft(buildInternalPlumeLink(candidate.id, secTarget))
+                                  if (!linkLabelManual) setLinkLabel(isCurrent ? h.text : `${label} › ${h.text}`)
+                                }}
+                              >
+                                <Hash size={13} />
+                                <span>{h.text}</span>
+                              </button>
+                            )
+                          })}
                         </div>
                       )
                     })}
-                </div>
-              </>
-            )}
-            <div className="setting-actions">
-              {linkTab === 'web' && <button className="soft-button">{editingLinkTarget?.isExisting ? tr('Appliquer') : tr('Insérer')}</button>}
-              {editingLinkTarget?.canRemove && (
-                <button className="chip danger" type="button" onClick={removeActiveLink}>{tr('Retirer le lien')}</button>
+                  </div>
+                  {parsedDraft && targetSummary && (
+                    <div className="link-target-summary">
+                      <strong>{local('Cible :', 'Target:', 'Destino:')} {targetSummary}</strong>
+                      <label>
+                        {tr('Texte du lien')}
+                        <input
+                          value={linkLabel}
+                          onChange={event => {
+                            setLinkLabel(event.target.value)
+                            setLinkLabelManual(event.target.value.trim().length > 0)
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </>
               )}
-              <button className="chip" type="button" onClick={closeLinkModal}>{tr('Annuler')}</button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="setting-actions">
+                <button className="soft-button" disabled={!normalizeUserLinkInput(linkDraft ?? '')}>
+                  {editingLinkTarget?.isExisting ? tr('Appliquer') : tr('Insérer')}
+                </button>
+                {editingLinkTarget?.canRemove && (
+                  <button className="chip danger" type="button" onClick={removeActiveLink}>{tr('Retirer le lien')}</button>
+                )}
+                <button className="chip" type="button" onClick={closeLinkModal}>{tr('Annuler')}</button>
+              </div>
+            </form>
+          </div>
+        )
+      })()}
 
       {showProperties && (
         <div className="comparison-backdrop" onClick={() => setShowProperties(false)}>
@@ -2094,6 +1811,27 @@ export function EditorView({
                 {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size} px</option>)}
               </select>
             </label>
+            {!external && !note.readOnly && (
+              <div className="sort-field">
+                <span>{tr('Mode')}</span>
+                <div className="chips">
+                  <button
+                    type="button"
+                    className={`chip ${!markdownSourceMode ? 'selected' : ''}`}
+                    onClick={() => { if (markdownSourceMode) toggleMarkdownSourceMode() }}
+                  >
+                    {tr('Éditeur visuel')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${markdownSourceMode ? 'selected' : ''}`}
+                    onClick={() => { if (!markdownSourceMode) toggleMarkdownSourceMode() }}
+                  >
+                    {tr('Source Markdown')}
+                  </button>
+                </div>
+              </div>
+            )}
             <label className="sort-field">
               <input type="checkbox" checked={Boolean(note.readOnly)} onChange={event => onChange({ readOnly: event.target.checked })} />
               {tr('Lecture seule')}
@@ -2102,7 +1840,7 @@ export function EditorView({
               <div><span>{tr('Mots')}</span><strong>{stats.words}</strong></div>
               <div><span>{tr('Lignes')}</span><strong>{stats.lines}</strong></div>
               <div><span>{tr('Caractères')}</span><strong>{stats.chars}</strong></div>
-              <div><span>{tr('Mode')}</span><strong>{note.type}</strong></div>
+              <div><span>{tr('Mode')}</span><strong>v{note.schemaVersion ?? PLUME_DOCUMENT_SCHEMA_VERSION}</strong></div>
               <div><span>{tr('Statut')}</span><strong>{note.connection ? tr('Synchronisée') : tr('Locale')}</strong></div>
               <div><span>{tr('Créée le')}</span><strong>{new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(note.createdAt)}</strong></div>
               <div><span>{tr('Modifiée le')}</span><strong>{formattedDate}</strong></div>
@@ -2133,8 +1871,16 @@ export function EditorView({
                       type="button"
                       className="chip"
                       onClick={() => {
-                        onChange({ title: rev.title, content: rev.content, html: rev.html })
-                        if (note.type === 'SIMPLE') setRichStructureVersion(v => v + 1)
+                        const restoredDoc = rev.document
+                          ? normalizeDocument(rev.document)
+                          : markdownToDocument(rev.content, currentDoc, note.images ?? [])
+                        onChange({
+                          title: rev.title,
+                          content: rev.content,
+                          html: rev.html,
+                          document: restoredDoc,
+                          schemaVersion: rev.schemaVersion ?? restoredDoc.schemaVersion,
+                        })
                         setShowHistory(false)
                       }}
                     >
@@ -2146,6 +1892,57 @@ export function EditorView({
             )}
           </section>
         </div>
+      )}
+      {drawingModalState && (
+        <DrawingEditorModal
+          initialDocument={drawingModalState.initialDoc}
+          initialTitle={drawingModalState.initialTitle}
+          onClose={() => setDrawingModalState(null)}
+          onSave={async ({ drawingJson, previewBlob, width, height, title }) => {
+            const added = makeDrawingAttachment(
+              drawingJson,
+              previewBlob,
+              width,
+              height,
+              drawingModalState.attachment,
+            )
+            if (!isSourceEditing && blockEditorRef.current) {
+              if (drawingModalState.blockId) {
+                blockEditorRef.current.updateDrawingAttachment(drawingModalState.blockId, added, title)
+              } else {
+                blockEditorRef.current.insertDrawingAttachment(added, title)
+              }
+            } else {
+              const images = drawingModalState.attachment
+                ? (currentRevision.current.images ?? []).map(a => (a.id === drawingModalState.attachment!.id ? added : a))
+                : [...(currentRevision.current.images ?? []), added]
+              const line = `![✏️ ${title || tr('Dessin')}](.plume-assets/${added.filename})<!--plume-draw:${added.companionFilename ?? ''}-->`
+              const content = `${currentRevision.current.content}${currentRevision.current.content.endsWith('\n') || !currentRevision.current.content ? '' : '\n'}${line}\n`
+              const nextDoc = markdownToDocument(content, currentDoc, images)
+              update({ images, content, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
+            }
+            setDrawingModalState(null)
+          }}
+        />
+      )}
+
+      {voiceModalOpen && (
+        <VoiceRecordingModal
+          onClose={() => setVoiceModalOpen(false)}
+          onImportAudioFile={() => audioPicker.current?.click()}
+          onSave={audio => {
+            if (!isSourceEditing && blockEditorRef.current) {
+              blockEditorRef.current.insertAudioAttachment(audio)
+            } else {
+              const line = `[🎵 ${audio.filename}](.plume-assets/${audio.filename})`
+              const images = [...(currentRevision.current.images ?? []), audio]
+              const content = `${currentRevision.current.content}${currentRevision.current.content.endsWith('\n') || !currentRevision.current.content ? '' : '\n'}${line}\n`
+              const nextDoc = markdownToDocument(content, currentDoc, images)
+              update({ images, content, document: nextDoc, schemaVersion: nextDoc.schemaVersion })
+            }
+            setVoiceModalOpen(false)
+          }}
+        />
       )}
     </main>
   )

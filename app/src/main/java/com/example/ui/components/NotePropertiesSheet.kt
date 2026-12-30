@@ -90,10 +90,10 @@ fun NotePropertiesSheet(
                 fontWeight = FontWeight.SemiBold
             )
 
-            // Format
+            // Export / sync format metadata
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = strings.switchModeLabel,
+                    text = if (language == AppLanguage.FR) "Format d'export / synchronisation" else "Export / sync format",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -101,12 +101,14 @@ fun NotePropertiesSheet(
                     FilterChip(
                         selected = note.type == NoteType.SIMPLE,
                         onClick = { onSetType(NoteType.SIMPLE) },
-                        label = { Text("${strings.simpleNote} (.txt)") }
+                        label = { Text("Texte (.txt)") },
+                        modifier = Modifier.testTag("editor_mode_simple")
                     )
                     FilterChip(
                         selected = note.type == NoteType.MARKDOWN,
                         onClick = { onSetType(NoteType.MARKDOWN) },
-                        label = { Text("${strings.markdownNote} (.md)") }
+                        label = { Text("Markdown (.md)") },
+                        modifier = Modifier.testTag("editor_mode_markdown")
                     )
                 }
             }
@@ -331,7 +333,11 @@ fun NotePropertiesSheet(
             }
 
             // Stats & Metadata
-            val statsText = InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+            val statsText = if (note.documentJson.isNotBlank()) {
+                BlockDocumentCodec.toPlainText(BlockDocumentCodec.decode(note.documentJson))
+            } else {
+                InlineNoteMediaHelper.stripInlineImageMarkers(note.content)
+            }
             val wordCount = statsText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
             val lineCount = if (statsText.isEmpty()) 0 else statsText.lines().size
             val dateFmt = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())

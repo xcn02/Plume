@@ -1,17 +1,22 @@
 package com.example.ui.components
 
+import com.example.data.model.HeadingBlock
+import com.example.data.model.Note
+import com.example.data.model.NoteType
+import com.example.data.model.PlumeDocument
 import java.text.Normalizer
 
 data class HeadingAnchor(
+    val blockId: String,
     val level: Int,
     val text: String,
     val slug: String,
-    val lineIndex: Int
+    val blockIndex: Int = 0
 )
 
 data class ParsedInternalLink(
     val noteId: String,
-    val slug: String?
+    val targetId: String?
 )
 
 object InternalLinkHelper {
@@ -35,7 +40,54 @@ object InternalLinkHelper {
             .ifBlank { "section" }
     }
 
-    fun extractHeadings(markdown: String): List<HeadingAnchor> {
+    fun extractHeadings(document: PlumeDocument): List<HeadingAnchor> {
+        val result = mutableListOf<HeadingAnchor>()
+        val seen = mutableMapOf<String, Int>()
+        document.blocks.forEachIndexed { idx, block ->
+            if (block !is HeadingBlock) return@forEachIndexed
+            val text = BlockDocumentCodec.runsPlainText(block.runs).trim()
+            if (text.isEmpty()) return@forEachIndexed
+            val base = slugify(text)
+            val count = seen[base] ?: 0
+            seen[base] = count + 1
+            val slug = if (count == 0) base else "$base-${count + 1}"
+            result.add(
+                HeadingAnchor(
+                    blockId = block.id,
+                    level = block.level.coerceIn(1, 6),
+                    text = text,
+                    slug = slug,
+                    blockIndex = idx
+                )
+            )
+        }
+        return result
+    }
+
+    fun extractHeadings(note: Note): List<HeadingAnchor> {
+        if (note.documentJson.isNotBlank()) {
+            val doc = BlockDocumentCodec.decode(note.documentJson)
+            return extractHeadings(doc)
+        }
+        return extractHeadingsFromMarkdown(note.content)
+    }
+
+    fun extractHeadings(
+        content: String,
+        type: NoteType = NoteType.MARKDOWN,
+        documentJson: String = ""
+    ): List<HeadingAnchor> {
+        if (documentJson.isNotBlank()) {
+            return extractHeadings(BlockDocumentCodec.decode(documentJson))
+        }
+        return if (type == NoteType.MARKDOWN) {
+            extractHeadingsFromMarkdown(content)
+        } else {
+            extractHeadings(BlockDocumentCodec.fromMarkdown(content))
+        }
+    }
+
+    fun extractHeadingsFromMarkdown(markdown: String): List<HeadingAnchor> {
         val result = mutableListOf<HeadingAnchor>()
         val seen = mutableMapOf<String, Int>()
         var inFence = false
@@ -63,19 +115,33 @@ object InternalLinkHelper {
             val count = seen[base] ?: 0
             seen[base] = count + 1
             val slug = if (count == 0) base else "$base-${count + 1}"
-            result.add(HeadingAnchor(level = level, text = text, slug = slug, lineIndex = lineIndex))
+            result.add(
+                HeadingAnchor(
+                    blockId = slug,
+                    level = level,
+                    text = text,
+                    slug = slug,
+                    blockIndex = lineIndex
+                )
+            )
         }
         return result
     }
 
-    fun buildLink(noteId: String, slug: String? = null): String =
-        if (!slug.isNullOrBlank()) "plume://note/$noteId#$slug" else "plume://note/$noteId"
+    fun resolveTargetBlockId(doc: PlumeDocument, targetIdOrSlug: String?): String? {
+        if (targetIdOrSlug.isNullOrBlank()) return null
+        if (doc.blocks.any { it.id == targetIdOrSlug }) return targetIdOrSlug
+        return extractHeadings(doc).firstOrNull { it.slug == targetIdOrSlug }?.blockId
+    }
+
+    fun buildLink(noteId: String, blockId: String? = null): String =
+        if (!blockId.isNullOrBlank()) "plume://note/$noteId#$blockId" else "plume://note/$noteId"
 
     fun parseLink(raw: String): ParsedInternalLink? {
         val match = internalUrlRegex.matchEntire(raw.trim()) ?: return null
         val noteId = match.groupValues[1]
-        val slug = match.groupValues[2].ifBlank { null }
-        return ParsedInternalLink(noteId = noteId, slug = slug)
+        val targetId = match.groupValues[2].ifBlank { null }
+        return ParsedInternalLink(noteId = noteId, targetId = targetId)
     }
 
     fun isInternalLink(raw: String): Boolean = parseLink(raw) != null

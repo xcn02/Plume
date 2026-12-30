@@ -61,7 +61,10 @@ data class AppUiPreferences(
     val vaultSecretTrigger: String = "/pv",
     val pinnedExternalFiles: List<PinnedExternalFile> = emptyList(),
     val workspaceFolderUri: String = "",
-    val workspaceFolderName: String = ""
+    val workspaceFolderName: String = "",
+    val drawingEnabled: Boolean = true,
+    val voiceEnabled: Boolean = true,
+    val tasksEnabled: Boolean = true
 ) {
     val isGridView: Boolean get() = viewMode == HomeViewMode.GRID
 
@@ -99,6 +102,9 @@ class PreferencesRepository(private val context: Context) {
         val SMART_AUTO_COLOR_ENABLED = booleanPreferencesKey("smart_auto_color_enabled")
         val VAULT_SECRET_TRIGGER = stringPreferencesKey("vault_secret_trigger")
         val APP_BIOMETRIC_LOCK = booleanPreferencesKey("app_biometric_lock")
+        val FEATURE_DRAWING_ENABLED = booleanPreferencesKey("feature_drawing_enabled")
+        val FEATURE_VOICE_ENABLED = booleanPreferencesKey("feature_voice_enabled")
+        val FEATURE_TASKS_ENABLED = booleanPreferencesKey("feature_tasks_enabled")
 
         val VAULT_VERIFICATION_TOKEN = stringPreferencesKey("vault_verification_token")
         val VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("vault_biometric_enabled")
@@ -188,7 +194,10 @@ class PreferencesRepository(private val context: Context) {
                 runCatching { json.decodeFromString<List<PinnedExternalFile>>(raw) }.getOrNull()
             } ?: emptyList(),
             workspaceFolderUri = prefs[Keys.WORKSPACE_FOLDER_URI] ?: "",
-            workspaceFolderName = prefs[Keys.WORKSPACE_FOLDER_NAME] ?: ""
+            workspaceFolderName = prefs[Keys.WORKSPACE_FOLDER_NAME] ?: "",
+            drawingEnabled = prefs[Keys.FEATURE_DRAWING_ENABLED] ?: true,
+            voiceEnabled = prefs[Keys.FEATURE_VOICE_ENABLED] ?: true,
+            tasksEnabled = prefs[Keys.FEATURE_TASKS_ENABLED] ?: true
         )
     }
 
@@ -399,6 +408,18 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppBiometricLock(enabled: Boolean) {
         context.plumeDataStore.edit { it[Keys.APP_BIOMETRIC_LOCK] = enabled }
+    }
+
+    suspend fun setDrawingEnabled(enabled: Boolean) {
+        context.plumeDataStore.edit { it[Keys.FEATURE_DRAWING_ENABLED] = enabled }
+    }
+
+    suspend fun setVoiceEnabled(enabled: Boolean) {
+        context.plumeDataStore.edit { it[Keys.FEATURE_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setTasksEnabled(enabled: Boolean) {
+        context.plumeDataStore.edit { it[Keys.FEATURE_TASKS_ENABLED] = enabled }
     }
 
     suspend fun getVaultVerificationToken(): String? {

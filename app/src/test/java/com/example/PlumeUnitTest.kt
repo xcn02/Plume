@@ -51,7 +51,13 @@ class PlumeUnitTest {
             lastModified = 1000L
         )
         assertEquals("Courses kDrive", parsed.title)
-        assertEquals("- [ ] Pain\n- [x] Lait", parsed.content)
+        assertEquals("☐ Pain\n☑ Lait", parsed.content)
+        assertEquals(
+            "- [ ] Pain\n- [x] Lait",
+            com.example.ui.components.BlockDocumentCodec.toMarkdown(
+                com.example.ui.components.BlockDocumentCodec.decode(parsed.documentJson)
+            )
+        )
         assertEquals(NoteType.MARKDOWN, parsed.type)
     }
 
@@ -595,12 +601,17 @@ class PlumeUnitTest {
     }
 
     @Test
-    fun `editorViewModel setType converts markdown to simple even from preview mode and undo restores format`() {
+    fun `editorViewModel toggles markdown source mode preserving heading uuids and undo restores document`() {
         kotlinx.coroutines.runBlocking {
             val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val initialDoc = com.example.ui.components.BlockDocumentCodec.fromMarkdown(
+                "## Ordre du jour\n- **Point** important\n- [ ] Action"
+            )
+            val originalHeadingId = initialDoc.headingBlocks().single().id
             val created = app.notesRepository.createNote(NoteType.MARKDOWN).copy(
                 title = "Note test",
-                content = "## Ordre du jour\n- **Point** important\n- [ ] Action"
+                content = com.example.ui.components.BlockDocumentCodec.toPlainText(initialDoc),
+                documentJson = com.example.ui.components.BlockDocumentCodec.encode(initialDoc)
             )
             app.notesRepository.saveNote(created)
 
@@ -615,7 +626,6 @@ class PlumeUnitTest {
                 initialType = NoteType.MARKDOWN,
                 initialVaulted = false
             )
-            // Wait until Ready state loads
             var attempts = 0
             while (vm.uiState.value !is com.example.ui.viewmodel.EditorUiState.Ready && attempts < 80) {
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -624,33 +634,31 @@ class PlumeUnitTest {
             }
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             val ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals(NoteType.MARKDOWN, ready.note.type)
+            assertEquals(false, ready.isPreviewMode)
+            assertEquals(false, ready.isMarkdownSourceMode)
 
-            // Turn on preview mode first, then switch to SIMPLE
+            // Preview -> Markdown Source mode
             vm.togglePreviewMode()
-            vm.setType(NoteType.SIMPLE)
+            vm.toggleMarkdownSourceMode()
+            val inSource = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(false, inSource.isPreviewMode)
+            assertEquals(true, inSource.isMarkdownSourceMode)
+            assertEquals(true, inSource.markdownSourceDraft.contains("## Ordre du jour"))
 
-            val afterSimple = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals(NoteType.SIMPLE, afterSimple.note.type)
-            assertEquals(false, afterSimple.isPreviewMode)
-            assertEquals("Ordre du jour\n• Point important\n☐ Action", afterSimple.note.content)
-            val convertedSpans = com.example.ui.components.RichTextCodec.decodeSpans(afterSimple.note.formattingJson)
-            assertEquals(true, convertedSpans.any { afterSimple.note.content.substring(it.start, it.end) == "Ordre du jour" && it.bold && it.fontScale == 1.25f })
-            assertEquals(true, convertedSpans.any { afterSimple.note.content.substring(it.start, it.end) == "Point" && it.bold })
+            // Edit heading title in Markdown source -> returning to visual editor keeps heading UUID
+            vm.updateMarkdownSourceDraft("## Ordre du jour\n- **Point** modifié\n- [x] Action")
+            vm.toggleMarkdownSourceMode()
 
-            // Switch back to MARKDOWN
-            vm.setType(NoteType.MARKDOWN)
-            val afterBackToMd = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals(NoteType.MARKDOWN, afterBackToMd.note.type)
-            assertEquals("## Ordre du jour\n- **Point** important\n- [ ] Action", afterBackToMd.note.content)
-            assertEquals("", afterBackToMd.note.formattingJson)
+            val afterVisual = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(false, afterVisual.isMarkdownSourceMode)
+            val updatedDoc = com.example.ui.components.BlockDocumentCodec.decode(afterVisual.note.documentJson)
+            assertEquals(originalHeadingId, updatedDoc.headingBlocks().single().id)
+            assertEquals(true, afterVisual.note.content.contains("☑ Action"))
 
-            // Undo restores SIMPLE with formattingJson
+            // Undo restores previous block document state
             vm.undo()
             val afterUndo = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals(NoteType.SIMPLE, afterUndo.note.type)
-            assertEquals("Ordre du jour\n• Point important\n☐ Action", afterUndo.note.content)
-            assertNotEquals("", afterUndo.note.formattingJson)
+            assertEquals(true, afterUndo.note.content.contains("☐ Action"))
 
             app.notesRepository.hardDeleteNote(created.id)
         }
@@ -888,7 +896,7 @@ class PlumeUnitTest {
     }
 
     @Test
-    fun `editorViewModel resizeAttachment and insertNewlineAtOffset work like Word and adjust Simple spans`() {
+    fun `editorViewModel resizeAttachment updates image block width and updateDocument supports undo`() {
         kotlinx.coroutines.runBlocking {
             val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
             val att = com.example.data.model.NoteAttachment(
@@ -897,18 +905,28 @@ class PlumeUnitTest {
                 width = 800,
                 height = 600
             )
-            val initialContent = "![Image](.plume-assets/img_resize.jpg)\nTexte important"
-            val initialSpans = listOf(
-                com.example.ui.components.RichSpan(
-                    start = "![Image](.plume-assets/img_resize.jpg)\nTexte ".length,
-                    end = initialContent.length,
-                    bold = true
+            val initialDoc = com.example.data.model.PlumeDocument(
+                blocks = listOf(
+                    com.example.data.model.ImageBlock(
+                        attachmentId = att.id,
+                        filename = att.filename,
+                        displayWidthPercent = att.displayWidthPercent
+                    ),
+                    com.example.data.model.ParagraphBlock(
+                        runs = listOf(
+                            com.example.data.model.TextRun(text = "Texte "),
+                            com.example.data.model.TextRun(
+                                text = "important",
+                                marks = com.example.data.model.TextMarks(bold = true)
+                            )
+                        )
+                    )
                 )
             )
-            val created = app.notesRepository.createNote(NoteType.SIMPLE).copy(
-                title = "Image Word",
-                content = initialContent,
-                formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(initialSpans),
+            val created = app.notesRepository.createNote(NoteType.MARKDOWN).copy(
+                title = "Image Block",
+                content = com.example.ui.components.BlockDocumentCodec.toPlainText(initialDoc),
+                documentJson = com.example.ui.components.BlockDocumentCodec.encode(initialDoc),
                 attachments = listOf(att)
             )
             app.notesRepository.saveNote(created)
@@ -921,7 +939,7 @@ class PlumeUnitTest {
             )
             vm.loadNote(
                 noteId = created.id,
-                initialType = NoteType.SIMPLE,
+                initialType = NoteType.MARKDOWN,
                 initialVaulted = false
             )
             var attempts = 0
@@ -932,10 +950,15 @@ class PlumeUnitTest {
             }
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
-            // Resize attachment (including clamping bounds)
+            // Resize attachment (including clamping bounds) updates both attachment and ImageBlock
             vm.resizeAttachment(att.id, 10)
             var ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
             assertEquals(25, ready.note.attachments.single().displayWidthPercent)
+            assertEquals(
+                25,
+                com.example.ui.components.BlockDocumentCodec.decode(ready.note.documentJson)
+                    .blocks.filterIsInstance<com.example.data.model.ImageBlock>().single().displayWidthPercent
+            )
 
             vm.resizeAttachment(att.id, 140)
             ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
@@ -945,31 +968,22 @@ class PlumeUnitTest {
             ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
             assertEquals(62, ready.note.attachments.single().displayWidthPercent)
 
-            // Press Enter / shift image down when image is at offset 0 -> inserts blank line above image
-            vm.insertNewlineAtOffset(0)
+            // Prepend a paragraph block above the image and undo
+            val curDoc = com.example.ui.components.BlockDocumentCodec.decode(ready.note.documentJson)
+            val withTopPara = curDoc.copy(
+                blocks = listOf(
+                    com.example.data.model.ParagraphBlock(
+                        runs = listOf(com.example.data.model.TextRun("Légende au-dessus"))
+                    )
+                ) + curDoc.blocks
+            )
+            vm.updateDocument(withTopPara, forceSnapshot = true)
             ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals("\n![Image](.plume-assets/img_resize.jpg)\nTexte important", ready.note.content)
+            assertEquals(3, com.example.ui.components.BlockDocumentCodec.decode(ready.note.documentJson).blocks.size)
 
-            val shiftedSpans = com.example.ui.components.RichTextCodec.decodeSpans(ready.note.formattingJson)
-            assertEquals(
-                "important",
-                ready.note.content.substring(shiftedSpans.single().start, shiftedSpans.single().end)
-            )
-
-            // Split segments still recognizes blank editable line before image
-            val segments = com.example.ui.components.InlineNoteMediaHelper.splitContentSegments(
-                content = ready.note.content,
-                attachments = ready.note.attachments
-            )
-            assertEquals(3, segments.size)
-            assertEquals("", (segments[0] as com.example.ui.components.NoteContentSegment.Text).text)
-            assertEquals("img_resize.jpg", (segments[1] as com.example.ui.components.NoteContentSegment.Image).filename)
-            assertEquals("Texte important", (segments[2] as com.example.ui.components.NoteContentSegment.Text).text)
-
-            // Undo reverts newline while preserving span alignment
             vm.undo()
             ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
-            assertEquals(initialContent, ready.note.content)
+            assertEquals(2, com.example.ui.components.BlockDocumentCodec.decode(ready.note.documentJson).blocks.size)
 
             vm.saveNowOnExit()
             kotlinx.coroutines.delay(50)
@@ -1033,24 +1047,41 @@ class PlumeUnitTest {
         assertEquals(true, mdRtf.startsWith("{\\rtf1\\ansi"))
         assertEquals(true, mdRtf.contains("{\\fonttbl"))
         assertEquals(true, mdRtf.contains("{\\colortbl"))
-        assertEquals(true, mdRtf.contains("{\\b gras}"))
-        assertEquals(true, mdRtf.contains("{\\i italique}"))
+        assertEquals(true, mdRtf.contains("\\b gras}"))
+        assertEquals(true, mdRtf.contains("\\i italique}"))
         assertEquals(true, mdRtf.contains("\\pict\\pngblip"))
         assertEquals(true, mdRtf.contains("89504e470d0a1a0a"))
         assertEquals(true, mdRtf.contains("\\pict\\jpegblip"))
         assertEquals(true, mdRtf.contains("ffd8ffe00010"))
 
-        val simpleContent = "Urgent surligné\n![Image](.plume-assets/img_inline.png)"
-        val simpleSpans = listOf(
-            com.example.ui.components.RichSpan(start = 0, end = 6, bold = true, textColorHex = "#C14E22"),
-            com.example.ui.components.RichSpan(start = 7, end = 15, highlightHex = "#FFF176")
+        val styledDoc = com.example.data.model.PlumeDocument(
+            blocks = listOf(
+                com.example.data.model.ParagraphBlock(
+                    runs = listOf(
+                        com.example.data.model.TextRun(
+                            text = "Urgent",
+                            marks = com.example.data.model.TextMarks(bold = true, textColor = "#C14E22")
+                        ),
+                        com.example.data.model.TextRun(text = " "),
+                        com.example.data.model.TextRun(
+                            text = "surligné",
+                            marks = com.example.data.model.TextMarks(highlightColor = "#FFF176")
+                        )
+                    )
+                ),
+                com.example.data.model.ImageBlock(
+                    attachmentId = "img-inline-1",
+                    filename = "img_inline.png",
+                    displayWidthPercent = 80
+                )
+            )
         )
         val simpleNote = mdNote.copy(
             id = "rtf-simple-1",
-            title = "Simple RTF",
-            type = NoteType.SIMPLE,
-            content = simpleContent,
-            formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(simpleSpans)
+            title = "Block RTF",
+            type = NoteType.MARKDOWN,
+            content = com.example.ui.components.BlockDocumentCodec.toPlainText(styledDoc),
+            documentJson = com.example.ui.components.BlockDocumentCodec.encode(styledDoc)
         )
         val simpleRtf = com.example.data.sync.NoteExportFormatter.toFormattedRtf(
             simpleNote,
@@ -1255,9 +1286,9 @@ class PlumeUnitTest {
         assertEquals("Nouveau titre", merged["shared.md"]?.title)
         assertEquals(true, merged["shared.md"]?.isArchived)
 
-        val encodedV3 = NoteFileCodec.encodeIndexEntries(merged.values)
-        assertEquals(true, encodedV3.contains("\"version\": 3"))
-        assertEquals(true, NoteFileCodec.decodeIndex(encodedV3)["shared.md"]?.isArchived)
+        val encodedV4 = NoteFileCodec.encodeIndexEntries(merged.values)
+        assertEquals(true, encodedV4.contains("\"version\": 4"))
+        assertEquals(true, NoteFileCodec.decodeIndex(encodedV4)["shared.md"]?.isArchived)
     }
 
     @Test
@@ -1280,7 +1311,7 @@ class PlumeUnitTest {
         val parsed = com.example.ui.components.InternalLinkHelper.parseLink(href)
         assertNotNull(parsed)
         assertEquals("note-42", parsed!!.noteId)
-        assertEquals("details-etape-2", parsed.slug)
+        assertEquals("details-etape-2", parsed.targetId)
         assertEquals(true, com.example.ui.components.LinkDetectorHelper.normalizeUserLinkInput(href) == href)
         assertNull(com.example.ui.components.InternalLinkHelper.parseLink("https://example.com"))
     }
@@ -1351,7 +1382,197 @@ class PlumeUnitTest {
         assertNotNull(atCaret)
         assertEquals(3, atCaret!!.rows.size)
     }
+
+    @Test
+    fun `internalLinkHelper extracts heading UUIDs from PlumeDocument ignoring styled paragraphs`() {
+        val doc = com.example.data.model.PlumeDocument(
+            blocks = listOf(
+                com.example.data.model.HeadingBlock(
+                    id = "uuid-h1",
+                    level = 1,
+                    runs = listOf(com.example.data.model.TextRun("Grand Titre"))
+                ),
+                com.example.data.model.ParagraphBlock(
+                    id = "uuid-p1",
+                    runs = listOf(
+                        com.example.data.model.TextRun(
+                            text = "Mot important dans une phrase",
+                            marks = com.example.data.model.TextMarks(bold = true, fontScale = 1.3f)
+                        )
+                    )
+                ),
+                com.example.data.model.HeadingBlock(
+                    id = "uuid-h2-a",
+                    level = 2,
+                    runs = listOf(com.example.data.model.TextRun("Sous section"))
+                ),
+                com.example.data.model.HeadingBlock(
+                    id = "uuid-h2-b",
+                    level = 3,
+                    runs = listOf(com.example.data.model.TextRun("Sous section"))
+                )
+            )
+        )
+
+        val headings = com.example.ui.components.InternalLinkHelper.extractHeadings(doc)
+        assertEquals(3, headings.size)
+        assertEquals(listOf("uuid-h1", "uuid-h2-a", "uuid-h2-b"), headings.map { it.blockId })
+        assertEquals(listOf("Grand Titre", "Sous section", "Sous section"), headings.map { it.text })
+        assertEquals(listOf(1, 2, 3), headings.map { it.level })
+        assertEquals(listOf("grand-titre", "sous-section", "sous-section-2"), headings.map { it.slug })
+
+        assertEquals("uuid-h2-b", com.example.ui.components.InternalLinkHelper.resolveTargetBlockId(doc, "uuid-h2-b"))
+        assertEquals("uuid-h2-b", com.example.ui.components.InternalLinkHelper.resolveTargetBlockId(doc, "sous-section-2"))
+        assertNull(com.example.ui.components.InternalLinkHelper.resolveTargetBlockId(doc, "missing-uuid"))
+    }
+
+    @Test
+    fun `blockDocumentCodec serializes schema v1 blocks and preserves heading UUIDs across markdown roundtrip`() {
+        val doc = com.example.data.model.PlumeDocument(
+            schemaVersion = 1,
+            blocks = listOf(
+                com.example.data.model.HeadingBlock(
+                    id = "sec-intro",
+                    level = 1,
+                    runs = listOf(com.example.data.model.TextRun("Introduction"))
+                ),
+                com.example.data.model.CalloutBlock(
+                    id = "callout-1",
+                    tone = com.example.data.model.CalloutTone.WARNING,
+                    runs = listOf(com.example.data.model.TextRun("Attention à la syntaxe"))
+                ),
+                com.example.data.model.TableBlock(
+                    id = "tbl-1",
+                    rows = listOf(
+                        com.example.data.model.TableRowData(
+                            isHeader = true,
+                            cells = listOf(
+                                com.example.data.model.TableCellData(runs = listOf(com.example.data.model.TextRun("Col A"))),
+                                com.example.data.model.TableCellData(runs = listOf(com.example.data.model.TextRun("Col B")))
+                            )
+                        ),
+                        com.example.data.model.TableRowData(
+                            isHeader = false,
+                            cells = listOf(
+                                com.example.data.model.TableCellData(runs = listOf(com.example.data.model.TextRun("1"))),
+                                com.example.data.model.TableCellData(runs = listOf(com.example.data.model.TextRun("2")))
+                            )
+                        )
+                    )
+                ),
+                com.example.data.model.AudioBlock(
+                    id = "aud-1",
+                    attachmentId = "att-audio-1",
+                    filename = "memo.m4a",
+                    title = "Mémo vocal",
+                    durationMs = 12_000L
+                )
+            )
+        )
+        val encoded = com.example.ui.components.BlockDocumentCodec.encode(doc)
+        val decoded = com.example.ui.components.BlockDocumentCodec.decode(encoded)
+        assertEquals(1, decoded.schemaVersion)
+        assertEquals(4, decoded.blocks.size)
+        assertEquals("sec-intro", decoded.headingBlocks().single().id)
+        assertEquals(com.example.data.model.CalloutTone.WARNING, (decoded.blocks[1] as com.example.data.model.CalloutBlock).tone)
+        assertEquals("memo.m4a", (decoded.blocks[3] as com.example.data.model.AudioBlock).filename)
+
+        val md = com.example.ui.components.BlockDocumentCodec.toMarkdown(decoded)
+        assertEquals(true, md.contains("> [!WARNING]"))
+        assertEquals(true, md.contains("[🎵 Mémo vocal](.plume-assets/memo.m4a)"))
+
+        val reparsed = com.example.ui.components.BlockDocumentCodec.fromMarkdown(md, existingDoc = decoded)
+        assertEquals("sec-intro", reparsed.headingBlocks().single().id)
+        assertEquals(com.example.data.model.CalloutTone.WARNING, reparsed.blocks.filterIsInstance<com.example.data.model.CalloutBlock>().single().tone)
+    }
+
+    @Test
+    fun `editorViewModel targets block UUIDs, warns when missing, and loads external markdown in visual mode`() {
+        kotlinx.coroutines.runBlocking {
+            val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<PlumeApplication>()
+            val doc = com.example.data.model.PlumeDocument(
+                blocks = listOf(
+                    com.example.data.model.HeadingBlock(
+                        id = "block-intro",
+                        level = 1,
+                        runs = listOf(com.example.data.model.TextRun("Intro"))
+                    ),
+                    com.example.data.model.ParagraphBlock(
+                        runs = listOf(com.example.data.model.TextRun("Texte"))
+                    ),
+                    com.example.data.model.HeadingBlock(
+                        id = "block-step",
+                        level = 2,
+                        runs = listOf(com.example.data.model.TextRun("Étape clé"))
+                    )
+                )
+            )
+            val created = app.notesRepository.createNote(NoteType.MARKDOWN).copy(
+                title = "Guide Section",
+                content = com.example.ui.components.BlockDocumentCodec.toPlainText(doc),
+                documentJson = com.example.ui.components.BlockDocumentCodec.encode(doc)
+            )
+            app.notesRepository.saveNote(created)
+
+            val vm = com.example.ui.viewmodel.EditorViewModel(
+                appContext = app,
+                notesRepository = app.notesRepository,
+                backupManager = app.backupManager,
+                prefsRepository = app.preferencesRepository
+            )
+            vm.loadNote(
+                noteId = created.id,
+                initialType = NoteType.MARKDOWN,
+                initialVaulted = false,
+                initialSectionSlug = "block-step"
+            )
+            var attempts = 0
+            while (vm.uiState.value !is com.example.ui.viewmodel.EditorUiState.Ready && attempts < 80) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                kotlinx.coroutines.delay(25)
+                attempts++
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val ready = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(false, ready.isPreviewMode)
+            assertEquals(false, ready.isChecklistMode)
+            assertEquals(false, ready.sectionNotFoundNotice)
+            assertEquals("block-step", ready.targetBlockId)
+
+            vm.jumpToSection("block-intro")
+            val jumped = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals("block-intro", jumped.targetBlockId)
+            assertEquals(true, jumped.targetBlockNonce >= ready.targetBlockNonce)
+
+            vm.jumpToSection("block-inexistant", missingMsg = "Section introuvable dans cette note.")
+            val missing = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals("Section introuvable dans cette note.", missing.statusMessage)
+
+            val tempMd = java.io.File(app.cacheDir, "external_preview_test.md")
+            tempMd.writeText("# Titre externe\n\nContenu Markdown", Charsets.UTF_8)
+            vm.loadExternalFile(android.net.Uri.fromFile(tempMd).toString())
+            attempts = 0
+            while (
+                ((vm.uiState.value as? com.example.ui.viewmodel.EditorUiState.Ready)?.externalFileName != "external_preview_test.md") &&
+                attempts < 80
+            ) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                kotlinx.coroutines.delay(25)
+                attempts++
+            }
+            val extReady = vm.uiState.value as com.example.ui.viewmodel.EditorUiState.Ready
+            assertEquals(NoteType.MARKDOWN, extReady.note.type)
+            assertEquals(false, extReady.isPreviewMode)
+            assertEquals(true, extReady.note.documentJson.isNotBlank())
+
+            tempMd.delete()
+            app.notesRepository.hardDeleteNote(created.id)
+        }
+    }
 }
+
+
 
 
 

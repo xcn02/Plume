@@ -250,18 +250,22 @@ class CalDavSyncClient(
     }
 }
 
-fun CalDavJournalItem.toNoteEntity(): NoteEntity = NoteEntity(
-    id = uid,
-    title = summary,
-    content = description,
-    type = type,
-    color = color,
-    tagsCsv = categories,
-    isPinned = isPinned,
-    isVaulted = false,
-    isDeleted = false,
-    createdAt = lastModified,
-    updatedAt = lastModified,
-    remoteFilename = filename,
-    syncStatus = SyncStatus.SYNCED
-)
+fun CalDavJournalItem.toNoteEntity(): NoteEntity {
+    val doc = com.example.ui.components.BlockDocumentCodec.fromMarkdown(description)
+    return NoteEntity(
+        id = uid,
+        title = summary,
+        content = com.example.ui.components.BlockDocumentCodec.toPlainText(doc),
+        type = type,
+        color = color,
+        tagsCsv = categories,
+        isPinned = isPinned,
+        isVaulted = false,
+        isDeleted = false,
+        createdAt = lastModified,
+        updatedAt = lastModified,
+        remoteFilename = filename,
+        syncStatus = SyncStatus.SYNCED,
+        documentJson = com.example.ui.components.BlockDocumentCodec.encode(doc)
+    )
+}

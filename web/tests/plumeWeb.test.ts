@@ -22,6 +22,12 @@ registerHooks({
     if (specifier === 'dompurify') {
       return { url: 'node-test://dompurify', shortCircuit: true }
     }
+    if (specifier === 'marked') {
+      return { url: 'node-test://marked', shortCircuit: true }
+    }
+    if (specifier === 'turndown') {
+      return { url: 'node-test://turndown', shortCircuit: true }
+    }
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
@@ -37,6 +43,20 @@ registerHooks({
         format: 'module',
         shortCircuit: true,
         source: 'export default { addHook: () => {}, sanitize: (html) => html };',
+      }
+    }
+    if (url === 'node-test://marked') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: 'export const marked = { parse: (md) => md };',
+      }
+    }
+    if (url === 'node-test://turndown') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: 'export default class TurndownService { keep() {} addRule() {} turndown(html) { return html } }',
       }
     }
     return nextLoad(url, context)
@@ -82,6 +102,12 @@ const {
   createVaultPassword, verifyVaultPassword, changeVaultPassword,
   encryptWithPassword, decryptWithPassword,
 } = await import('../src/vault.ts')
+const { argbToCss, cssToArgb, decodeDrawing, encodeDrawing } = await import('../src/drawing.ts')
+const { drawingDataType, imageMetadata } = await import('../src/images.ts')
+const {
+  addTaskToDocument, deleteTaskFromDocument, extractTargetNotes, extractTasks,
+  renameTaskInDocument, toggleTaskInDocument,
+} = await import('../src/tasks.ts')
 
 test('Spanish language support switches translations and templates', () => {
   saveLanguage('fr')
@@ -379,6 +405,8 @@ test('linkUtils normalizes bare domains like google.com and resolves domain toke
 const { cleanMarkdownExcerpt } = await import('../src/notes.ts')
 const {
   extractHeadings,
+  extractHeadingsFromHtml,
+  extractNoteHeadings,
   buildInternalPlumeLink,
   parseInternalPlumeLink,
   parseGfmTableAt,
@@ -409,6 +437,17 @@ test('editorExtras handles heading deduplication, internal links, GFM tables, an
   const headings = extractHeadings(md)
   assert.deepEqual(headings.map(h => h.slug), ['intro', 'section-test', 'section-test-2'])
 
+  const htmlHeadings = extractHeadingsFromHtml('<h1>Intro</h1><p>Corps</p><h2>Sous titre</h2><h2>Sous titre</h2>')
+  assert.deepEqual(htmlHeadings.map(h => h.slug), ['intro', 'sous-titre', 'sous-titre-2'])
+  assert.deepEqual(htmlHeadings.map(h => h.level), [1, 2, 2])
+
+  const simpleHeadings = extractNoteHeadings({
+    type: 'SIMPLE',
+    content: 'Intro\nSous titre',
+    html: '<h1>Intro</h1><h3>Sous titre</h3>',
+  })
+  assert.deepEqual(simpleHeadings.map(h => h.slug), ['intro', 'sous-titre'])
+
   const link = buildInternalPlumeLink('uuid-99', 'section-test-2')
   assert.equal(link, 'plume://note/uuid-99#section-test-2')
   assert.deepEqual(parseInternalPlumeLink(link), { noteId: 'uuid-99', slug: 'section-test-2' })
@@ -438,6 +477,257 @@ test('editorExtras handles heading deduplication, internal links, GFM tables, an
   assert.equal(emptyDoc.slice(emptyParsed.end).trim(), 'Fin')
 })
 
+const {
+  PLUME_DOCUMENT_SCHEMA_VERSION,
+  markdownToDocument,
+  documentToMarkdown,
+  documentToPlainText,
+  documentToPreviewHtml,
+  extractDocumentHeadings,
+  resolveBlockIdInDocument,
+} = await import('../src/blockDocument.ts')
+const { audioType, assetType, isSupportedAsset } = await import('../src/images.ts')
 
+test('blockDocument preserves schema v1, heading UUIDs across markdown roundtrip, callouts, tables, and audio', () => {
+  const md = [
+    '# Introduction',
+    '',
+    '> [!WARNING]',
+    '> Vérifier la **syntaxe** avant export',
+    '',
+    '| Col A | Col B |',
+    '| --- | --- |',
+    '| Valeur 1 | Valeur 2 |',
+    '',
+    '- [x] Terminé',
+    '- [ ] En cours',
+    '',
+    '[🎵 Mémo vocal](.plume-assets/memo.m4a)',
+  ].join('\n')
 
+  const doc = markdownToDocument(md, undefined, [
+    { id: 'aud-att-1', filename: 'memo.m4a', durationMs: 14_500 },
+  ])
+  assert.equal(doc.schemaVersion, PLUME_DOCUMENT_SCHEMA_VERSION)
+  const headings = extractDocumentHeadings(doc)
+  assert.equal(headings.length, 1)
+  const introId = headings[0].blockId
+  assert.ok(introId.length > 0)
 
+  const roundtripMd = documentToMarkdown(doc)
+  assert.ok(roundtripMd.includes('> [!WARNING]'))
+  assert.ok(roundtripMd.includes('[🎵 Mémo vocal](.plume-assets/memo.m4a)'))
+
+  // Re-parse with existingDoc preserves heading UUID even when moved/reordered
+  const reorderedMd = `Paragraphe ajouté en haut\n\n${roundtripMd}`
+  const reparsed = markdownToDocument(reorderedMd, doc)
+  const reparsedHeadings = extractDocumentHeadings(reparsed)
+  assert.equal(reparsedHeadings.length, 1)
+  assert.equal(reparsedHeadings[0].blockId, introId)
+
+  assert.equal(resolveBlockIdInDocument(reparsed, introId), introId)
+  assert.equal(resolveBlockIdInDocument(reparsed, 'introduction'), introId)
+  assert.equal(resolveBlockIdInDocument(reparsed, 'missing-block-uuid'), undefined)
+
+  const noteHeadings = extractNoteHeadings({
+    type: 'MARKDOWN',
+    content: '',
+    document: reparsed,
+  })
+  assert.equal(noteHeadings.length, 1)
+  assert.equal(noteHeadings[0].blockId, introId)
+  assert.equal(noteHeadings[0].slug, introId)
+
+  const plain = documentToPlainText(reparsed)
+  assert.ok(plain.includes('☑ Terminé'))
+  assert.ok(plain.includes('☐ En cours'))
+  assert.ok(plain.includes('🎵 Mémo vocal'))
+
+  const previewHtml = documentToPreviewHtml(reparsed, { 'memo.m4a': 'blob:audio-1' })
+  assert.ok(previewHtml.includes(`id="plume-sec-${introId}"`))
+  assert.ok(previewHtml.includes('plume-callout-warning'))
+  assert.ok(previewHtml.includes('<audio controls src="blob:audio-1"></audio>'))
+})
+
+test('images audio & asset MIME helpers recognize audio alongside image assets', () => {
+  assert.equal(audioType('note.m4a'), 'audio/mp4')
+  assert.equal(audioType('voice.mp3'), 'audio/mpeg')
+  assert.equal(audioType('photo.png'), undefined)
+  assert.equal(assetType('voice.ogg'), 'audio/ogg')
+  assert.equal(assetType('shot.webp'), 'image/webp')
+  assert.equal(isSupportedAsset('clip.wav'), true)
+  assert.equal(isSupportedAsset('script.exe'), false)
+})
+
+test('noteToRtf exports structured PlumeDocument blocks with inline colors and highlights', () => {
+  const doc = {
+    schemaVersion: 1,
+    blocks: [
+      {
+        id: 'b-h1',
+        type: 'heading' as const,
+        level: 1,
+        runs: [{ text: 'Bloc Structuré' }],
+      },
+      {
+        id: 'b-p1',
+        type: 'paragraph' as const,
+        runs: [
+          { text: 'Mot ', marks: { bold: true, textColor: '#c14e22' } },
+          { text: 'important', marks: { highlightColor: '#fff176' } },
+        ],
+      },
+    ],
+  }
+  const rtf = noteToRtf({
+    title: 'Document JSON',
+    content: documentToPlainText(doc),
+    html: null,
+    type: 'MARKDOWN',
+    color: 'PAPER',
+    tags: [],
+    document: doc,
+  })
+  assert.ok(rtf.startsWith('{\\rtf1\\ansi'))
+  assert.ok(rtf.includes('Bloc Structur'))
+  assert.ok(rtf.includes('{\\b '))
+  assert.ok(rtf.includes('\\red193\\green78\\blue34'))
+  assert.ok(rtf.includes('\\highlight'))
+})
+
+test('drawing codec and .plumedraw asset helpers preserve Android schema parity', () => {
+  assert.equal(drawingDataType('draw_123.plumedraw'), 'application/json')
+  assert.equal(assetType('draw_123.plumedraw'), 'application/json')
+  assert.equal(isSupportedAsset('draw_123.plumedraw'), true)
+  assert.equal(argbToCss(0xffc14e22), '#c14e22')
+  assert.equal(cssToArgb('#c14e22'), 0xffc14e22)
+
+  const doc = {
+    version: 1,
+    width: 1200,
+    height: 1500,
+    backgroundArgb: 0xffffffff,
+    strokes: [
+      {
+        id: 'stroke-1',
+        tool: 'PEN' as const,
+        colorArgb: 0xff1e1d1b,
+        strokeWidth: 0.008,
+        points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }],
+      },
+    ],
+  }
+  const encoded = encodeDrawing(doc)
+  const decoded = decodeDrawing(encoded)
+  assert.ok(decoded)
+  assert.equal(decoded.version, 1)
+  assert.equal(decoded.strokes.length, 1)
+  assert.equal(decoded.strokes[0].tool, 'PEN')
+  assert.equal(decoded.strokes[0].points.length, 2)
+
+  const parsedMeta = imageMetadata(JSON.stringify([{
+    id: 'draw-att-1',
+    filename: 'draw_1_abcd.png',
+    companionFilename: 'draw_1_abcd.plumedraw',
+    mediaType: 'DRAWING',
+    width: 1080,
+    height: 1350,
+  }]))
+  assert.equal(parsedMeta.length, 1)
+  assert.equal(parsedMeta[0].mediaType, 'drawing')
+  assert.equal(parsedMeta[0].companionFilename, 'draw_1_abcd.plumedraw')
+})
+
+test('DrawingBlock roundtrips through Markdown, plain text, and preview HTML', () => {
+  const doc = {
+    schemaVersion: 1,
+    blocks: [
+      {
+        id: 'd-1',
+        type: 'drawing' as const,
+        attachmentId: 'draw-att-1',
+        previewFilename: 'draw_1_abcd.png',
+        drawingFilename: 'draw_1_abcd.plumedraw',
+        title: 'Croquis',
+        width: 1080,
+        height: 1350,
+      },
+    ],
+  }
+  const md = documentToMarkdown(doc)
+  assert.equal(md, '![✏️ Croquis](.plume-assets/draw_1_abcd.png)<!--plume-draw:draw_1_abcd.plumedraw-->')
+  assert.equal(documentToPlainText(doc), '✏️ Croquis')
+
+  const reparsed = markdownToDocument(md, null, [{
+    id: 'draw-att-1',
+    filename: 'draw_1_abcd.png',
+    companionFilename: 'draw_1_abcd.plumedraw',
+    width: 1080,
+    height: 1350,
+  }])
+  assert.equal(reparsed.blocks.length, 1)
+  assert.equal(reparsed.blocks[0].type, 'drawing')
+  if (reparsed.blocks[0].type === 'drawing') {
+    assert.equal(reparsed.blocks[0].previewFilename, 'draw_1_abcd.png')
+    assert.equal(reparsed.blocks[0].drawingFilename, 'draw_1_abcd.plumedraw')
+    assert.equal(reparsed.blocks[0].title, 'Croquis')
+  }
+
+  const preview = documentToPreviewHtml(reparsed, { 'draw_1_abcd.png': 'blob:draw-1' })
+  assert.ok(preview.includes('inline-drawing-image'))
+  assert.ok(preview.includes('src="blob:draw-1"'))
+  assert.ok(preview.includes('Croquis'))
+})
+
+test('tasks helpers manage checklist tasks across notes and exclude archived/deleted/vaulted notes', () => {
+  let doc = { schemaVersion: 1, blocks: [{ id: 'p-1', type: 'paragraph' as const, runs: [] }] }
+  doc = addTaskToDocument(doc, 'Acheter du pain')
+  doc = addTaskToDocument(doc, 'Appeler Marc')
+  assert.equal(doc.blocks.length, 1)
+  assert.equal(doc.blocks[0].type, 'list')
+  if (doc.blocks[0].type !== 'list') throw new Error('expected list block')
+  const [firstItem, secondItem] = doc.blocks[0].items
+
+  doc = toggleTaskInDocument(doc, doc.blocks[0].id, firstItem.id)
+  doc = renameTaskInDocument(doc, doc.blocks[0].id, secondItem.id, 'Appeler Sophie')
+
+  const notes = [
+    {
+      id: 'n-live', title: 'Courses', content: '', html: null, document: doc,
+      type: 'MARKDOWN' as const, color: 'PAPER' as const, tags: [], pinned: false, deleted: false,
+      createdAt: 100, updatedAt: 200,
+    },
+    {
+      id: 'n-arch', title: 'Archive', content: '- [ ] Ignorée', html: null,
+      type: 'MARKDOWN' as const, color: 'PAPER' as const, tags: [], pinned: false, deleted: false, archived: true,
+      createdAt: 100, updatedAt: 300,
+    },
+    {
+      id: 'n-del', title: 'Corbeille', content: '- [ ] Ignorée', html: null,
+      type: 'MARKDOWN' as const, color: 'PAPER' as const, tags: [], pinned: false, deleted: true,
+      createdAt: 100, updatedAt: 400,
+    },
+    {
+      id: 'n-vault', title: 'Coffre', content: '- [ ] Secret', html: null,
+      type: 'MARKDOWN' as const, color: 'PAPER' as const, tags: [], pinned: false, deleted: false, vaulted: true,
+      createdAt: 100, updatedAt: 500,
+    },
+  ]
+
+  const targets = extractTargetNotes(notes)
+  assert.equal(targets.length, 1)
+  assert.equal(targets[0].id, 'n-live')
+
+  const tasks = extractTasks(notes)
+  assert.equal(tasks.length, 2)
+  assert.equal(tasks[0].text, 'Appeler Sophie')
+  assert.equal(tasks[0].checked, false)
+  assert.equal(tasks[1].text, 'Acheter du pain')
+  assert.equal(tasks[1].checked, true)
+
+  const afterDelete = deleteTaskFromDocument(doc, doc.blocks[0].id, firstItem.id)
+  assert.equal(afterDelete.blocks.length, 1)
+  if (afterDelete.blocks[0].type === 'list') {
+    assert.equal(afterDelete.blocks[0].items.length, 1)
+  }
+})

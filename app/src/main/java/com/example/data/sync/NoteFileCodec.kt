@@ -2,10 +2,13 @@ package com.example.data.sync
 
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
+import com.example.data.model.PLUME_DOCUMENT_SCHEMA_VERSION
 import com.example.data.model.SyncStatus
+import com.example.ui.components.BlockDocumentCodec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -23,7 +26,8 @@ data class PlumeIndexEntry(
     val isVaulted: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val formattingJson: String = "",
+    val documentJson: String = "",
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val fontStyleOverride: String? = null,
     val fontSizeOverride: String? = null,
     val isReadOnly: Boolean = false,
@@ -35,7 +39,7 @@ data class PlumeIndexEntry(
 
 @Serializable
 data class PlumeIndexFile(
-    val version: Int = 3,
+    val version: Int = 4,
     val notes: List<PlumeIndexEntry> = emptyList()
 )
 
@@ -50,7 +54,8 @@ data class EncryptedVaultNotePayload(
     val isPinned: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
-    val encryptedFormattingJson: String = "",
+    val encryptedDocumentJson: String = "",
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val fontStyleOverride: String? = null,
     val fontSizeOverride: String? = null,
     val isReadOnly: Boolean = false,
@@ -68,20 +73,29 @@ object NoteFileCodec {
     const val INDEX_FILENAME = ".plume-index.json"
 
     fun serializePublicNoteContent(note: NoteEntity): String {
+        val mdBody = if (note.documentJson.isNotBlank()) {
+            BlockDocumentCodec.toMarkdown(BlockDocumentCodec.decode(note.documentJson))
+        } else {
+            note.content
+        }
         return if (note.type == NoteType.MARKDOWN) {
             val trimmedTitle = note.title.trim()
-            val body = note.content
-            if (trimmedTitle.isNotEmpty() && !body.trimStart().startsWith("# ")) {
-                "# $trimmedTitle\n\n$body"
+            if (trimmedTitle.isNotEmpty() && !mdBody.trimStart().startsWith("# ")) {
+                "# $trimmedTitle\n\n$mdBody"
             } else {
-                body
+                mdBody
             }
         } else {
             val trimmedTitle = note.title.trim()
-            if (trimmedTitle.isNotEmpty() && !note.content.startsWith(trimmedTitle)) {
-                "$trimmedTitle\n\n${note.content}"
+            val plain = if (note.documentJson.isNotBlank()) {
+                BlockDocumentCodec.toPlainText(BlockDocumentCodec.decode(note.documentJson))
             } else {
                 note.content
+            }
+            if (trimmedTitle.isNotEmpty() && !plain.startsWith(trimmedTitle)) {
+                "$trimmedTitle\n\n$plain"
+            } else {
+                plain
             }
         }
     }
@@ -102,7 +116,7 @@ object NoteFileCodec {
                 id = payload.id,
                 title = payload.encryptedTitle,
                 content = payload.encryptedContent,
-                type = runCatching { NoteType.valueOf(payload.type) }.getOrDefault(NoteType.SIMPLE),
+                type = runCatching { NoteType.valueOf(payload.type) }.getOrDefault(NoteType.MARKDOWN),
                 color = runCatching { NoteColor.valueOf(payload.color) }.getOrDefault(NoteColor.PAPER),
                 tagsCsv = payload.tagsCsv,
                 isPinned = payload.isPinned,
@@ -113,7 +127,8 @@ object NoteFileCodec {
                 updatedAt = payload.updatedAt,
                 remoteFilename = filename,
                 syncStatus = SyncStatus.SYNCED,
-                formattingJson = payload.encryptedFormattingJson,
+                documentJson = payload.encryptedDocumentJson,
+                schemaVersion = payload.schemaVersion,
                 fontStyleOverride = payload.fontStyleOverride?.let {
                     runCatching { EditorFontStyle.valueOf(it) }.getOrNull()
                 },
@@ -131,16 +146,24 @@ object NoteFileCodec {
             runCatching { NoteType.valueOf(it.type) }.getOrNull()
         } ?: if (isMd) NoteType.MARKDOWN else NoteType.SIMPLE
 
-        val (parsedTitle, parsedContent) = extractTitleAndContent(
+        val (parsedTitle, parsedBody) = extractTitleAndContent(
             rawText = rawText,
             fallbackFilename = filename,
             isMarkdown = inferredType == NoteType.MARKDOWN
         )
 
+        val attachmentsJson = indexEntry?.attachmentsJson.orEmpty()
+        val attachments = NoteAttachmentCodec.decode(attachmentsJson)
+        val indexedDocJson = indexEntry?.documentJson?.takeIf { it.isNotBlank() }
+        val resolvedDocJson = indexedDocJson ?: BlockDocumentCodec.encode(
+            BlockDocumentCodec.fromMarkdown(parsedBody, attachments = attachments)
+        )
+        val resolvedPlain = BlockDocumentCodec.toPlainText(BlockDocumentCodec.decode(resolvedDocJson))
+
         return NoteEntity(
             id = indexEntry?.id ?: UUID.randomUUID().toString(),
             title = indexEntry?.title?.takeIf { it.isNotBlank() } ?: parsedTitle,
-            content = parsedContent,
+            content = resolvedPlain,
             type = inferredType,
             color = indexEntry?.let { runCatching { NoteColor.valueOf(it.color) }.getOrNull() }
                 ?: NoteColor.PAPER,
@@ -153,7 +176,8 @@ object NoteFileCodec {
             updatedAt = maxOf(indexEntry?.updatedAt ?: 0L, lastModified),
             remoteFilename = filename,
             syncStatus = SyncStatus.SYNCED,
-            formattingJson = indexEntry?.formattingJson ?: "",
+            documentJson = resolvedDocJson,
+            schemaVersion = indexEntry?.schemaVersion ?: PLUME_DOCUMENT_SCHEMA_VERSION,
             fontStyleOverride = indexEntry?.fontStyleOverride?.let {
                 runCatching { EditorFontStyle.valueOf(it) }.getOrNull()
             },
@@ -161,7 +185,7 @@ object NoteFileCodec {
                 runCatching { EditorFontSize.valueOf(it) }.getOrNull()
             },
             isReadOnly = indexEntry?.isReadOnly ?: false,
-            attachmentsJson = indexEntry?.attachmentsJson.orEmpty()
+            attachmentsJson = attachmentsJson
         )
     }
 
@@ -178,7 +202,8 @@ object NoteFileCodec {
             isPinned = note.isPinned,
             createdAt = note.createdAt,
             updatedAt = note.updatedAt,
-            encryptedFormattingJson = note.formattingJson,
+            encryptedDocumentJson = note.documentJson,
+            schemaVersion = note.schemaVersion,
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
             isReadOnly = note.isReadOnly,
@@ -193,7 +218,7 @@ object NoteFileCodec {
     }
 
     fun encodeIndexEntries(entries: Collection<PlumeIndexEntry>): String =
-        json.encodeToString(PlumeIndexFile(version = 3, notes = entries.sortedBy { it.filename }))
+        json.encodeToString(PlumeIndexFile(version = 4, notes = entries.sortedBy { it.filename }))
 
     /**
      * Per-note merge (id + updatedAt) so remote entries not present locally are preserved
@@ -251,7 +276,8 @@ object NoteFileCodec {
             isVaulted = note.isVaulted,
             createdAt = note.createdAt,
             updatedAt = note.updatedAt,
-            formattingJson = if (note.isVaulted) "" else note.formattingJson,
+            documentJson = if (note.isVaulted) "" else note.documentJson,
+            schemaVersion = note.schemaVersion,
             fontStyleOverride = note.fontStyleOverride?.name,
             fontSizeOverride = note.fontSizeOverride?.name,
             isReadOnly = note.isReadOnly,

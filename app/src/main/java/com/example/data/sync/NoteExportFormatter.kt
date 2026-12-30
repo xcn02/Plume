@@ -1,12 +1,24 @@
 package com.example.data.sync
 
+import com.example.data.model.AudioBlock
+import com.example.data.model.BlockListStyle
+import com.example.data.model.CalloutBlock
+import com.example.data.model.CalloutTone
+import com.example.data.model.CodeBlock
+import com.example.data.model.DividerBlock
+import com.example.data.model.DrawingBlock
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.HeadingBlock
+import com.example.data.model.ImageBlock
+import com.example.data.model.ListBlock
 import com.example.data.model.Note
-import com.example.data.model.NoteType
-import com.example.ui.components.InlineNoteMediaHelper
-import com.example.ui.components.RichSpan
-import com.example.ui.components.RichTextCodec
+import com.example.data.model.ParagraphBlock
+import com.example.data.model.PlumeDocument
+import com.example.data.model.QuoteBlock
+import com.example.data.model.TableBlock
+import com.example.data.model.TextRun
+import com.example.ui.components.BlockDocumentCodec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,6 +41,14 @@ object NoteExportFormatter {
         val displayWidthPercent: Int = 92
     )
 
+    fun resolveDocument(note: Note): PlumeDocument {
+        return if (note.documentJson.isNotBlank()) {
+            BlockDocumentCodec.decode(note.documentJson)
+        } else {
+            BlockDocumentCodec.fromMarkdown(note.content, attachments = note.attachments)
+        }
+    }
+
     fun buildExportFilename(note: Note, format: NoteExportFormat): String {
         val rawTitle = note.title.trim()
             .replace(Regex("[/\\\\:*?\"<>|\\n\\r]"), "_")
@@ -39,32 +59,23 @@ object NoteExportFormatter {
     }
 
     fun toPlainText(note: Note): String {
-        val trimmedTitle = note.title.trim()
-        return if (trimmedTitle.isNotEmpty() && !note.content.startsWith(trimmedTitle)) {
-            "$trimmedTitle\n\n${note.content}"
+        val docText = if (note.documentJson.isNotBlank()) {
+            BlockDocumentCodec.toPlainText(BlockDocumentCodec.decode(note.documentJson))
         } else {
             note.content
+        }
+        val trimmedTitle = note.title.trim()
+        return if (trimmedTitle.isNotEmpty() && !docText.startsWith(trimmedTitle)) {
+            "$trimmedTitle\n\n$docText"
+        } else {
+            docText
         }
     }
 
     fun toFormattedMarkdown(note: Note): String {
+        val doc = resolveDocument(note)
+        val body = BlockDocumentCodec.toMarkdown(doc)
         val trimmedTitle = note.title.trim()
-        if (note.type == NoteType.MARKDOWN) {
-            val body = note.content
-            return if (trimmedTitle.isNotEmpty() && !body.trimStart().startsWith("# ")) {
-                "# $trimmedTitle\n\n$body"
-            } else {
-                body
-            }
-        }
-
-        val spans = RichTextCodec.decodeSpans(note.formattingJson)
-        val body = if (spans.isEmpty()) {
-            note.content
-        } else {
-            simpleRichTextToMarkdown(note.content, spans)
-        }
-
         val tagsLine = if (note.tags.isNotEmpty()) {
             "\n\n*Tags: ${note.tags.joinToString(" ") { "#$it" }}*"
         } else {
@@ -72,7 +83,7 @@ object NoteExportFormatter {
         }
 
         return buildString {
-            if (trimmedTitle.isNotEmpty()) {
+            if (trimmedTitle.isNotEmpty() && !body.trimStart().startsWith("# ")) {
                 append("# ").append(trimmedTitle).append("\n\n")
             }
             append(body)
@@ -91,11 +102,8 @@ object NoteExportFormatter {
             else -> "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
         }
 
-        val bodyHtml = if (note.type == NoteType.MARKDOWN) {
-            markdownToHtml(note.content)
-        } else {
-            simpleRichTextToHtml(note.content, RichTextCodec.decodeSpans(note.formattingJson))
-        }
+        val doc = resolveDocument(note)
+        val bodyHtml = BlockDocumentCodec.toHtmlBody(doc)
 
         val tagsHtml = if (note.tags.isNotEmpty()) {
             "<div class=\"tags\">" +
@@ -156,12 +164,16 @@ object NoteExportFormatter {
     margin: 14px 0 20px 0;
   }
   .content p { margin: 0 0 10px 0; white-space: pre-wrap; }
-  .content h1, .content h2, .content h3 { color: $accentHex; margin: 16px 0 8px 0; }
+  .content h1, .content h2, .content h3, .content h4, .content h5, .content h6 { color: $accentHex; margin: 16px 0 8px 0; }
   .content blockquote {
     margin: 10px 0;
     padding: 6px 14px;
     border-left: 3px solid $accentHex;
     background: rgba(0, 0, 0, 0.04);
+  }
+  .content blockquote.callout {
+    border-radius: 8px;
+    padding: 10px 14px;
   }
   .content pre {
     background: #ECE6DC;
@@ -176,8 +188,19 @@ object NoteExportFormatter {
     font-family: ui-monospace, monospace;
   }
   .content pre code { background: transparent; padding: 0; }
+  .content table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0;
+  }
+  .content th, .content td {
+    border: 1px solid rgba(0, 0, 0, 0.14);
+    padding: 6px 10px;
+    text-align: left;
+  }
+  .content th { background: rgba(0, 0, 0, 0.05); }
   .content mark { padding: 1px 3px; border-radius: 3px; }
-  .content ul { margin: 6px 0 10px 0; padding-left: 22px; }
+  .content ul, .content ol { margin: 6px 0 10px 0; padding-left: 22px; }
 </style>
 </head>
 <body>
@@ -193,151 +216,6 @@ object NoteExportFormatter {
 </body>
 </html>
 """.trimIndent()
-    }
-
-    internal fun simpleRichTextToMarkdown(text: String, spans: List<RichSpan>, includeHtml: Boolean = true): String =
-        RichTextCodec.simpleRichToMarkdown(text, spans, includeHtml)
-
-    private fun simpleRichTextToHtml(text: String, spans: List<RichSpan>): String {
-        if (text.isEmpty()) return "<p></p>"
-        val sb = StringBuilder()
-        var index = 0
-        val lines = text.split('\n')
-        for (line in lines) {
-            val lineStart = index
-            val lineEnd = lineStart + line.length
-            if (line.isEmpty()) {
-                sb.append("<p><br/></p>\n")
-            } else {
-                sb.append("<p>")
-                val lineSpans = spans.filter { it.start < lineEnd && it.end > lineStart }
-                val cuts = sortedSetOf(lineStart, lineEnd)
-                for (sp in lineSpans) {
-                    cuts.add(sp.start.coerceIn(lineStart, lineEnd))
-                    cuts.add(sp.end.coerceIn(lineStart, lineEnd))
-                }
-                val points = cuts.toList()
-                for (i in 0 until points.size - 1) {
-                    val segStart = points[i]
-                    val segEnd = points[i + 1]
-                    if (segEnd <= segStart) continue
-                    var seg = escapeHtml(text.substring(segStart, segEnd))
-                    val active = lineSpans.filter { it.start <= segStart && it.end >= segEnd }
-                    if (active.isNotEmpty()) {
-                        if (active.any { it.bold }) seg = "<strong>$seg</strong>"
-                        if (active.any { it.italic }) seg = "<em>$seg</em>"
-                        if (active.any { it.underline }) seg = "<u>$seg</u>"
-                        if (active.any { it.strikethrough }) seg = "<s>$seg</s>"
-                        val colorHex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
-                        val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
-                        val scale = active.mapNotNull { it.fontScale }.maxOrNull()
-                        val styles = buildList {
-                            if (!colorHex.isNullOrBlank()) add("color:$colorHex")
-                            if (!hlHex.isNullOrBlank()) add("background-color:$hlHex;padding:0 2px;border-radius:3px")
-                            if (scale != null && scale != 1.0f) add("font-size:${scale}em")
-                        }
-                        if (styles.isNotEmpty()) {
-                            seg = "<span style=\"${styles.joinToString(";")}\">$seg</span>"
-                        }
-                    }
-                    sb.append(seg)
-                }
-                sb.append("</p>\n")
-            }
-            index = lineEnd + 1
-        }
-        return sb.toString()
-    }
-
-    private fun markdownToHtml(markdown: String): String {
-        val sb = StringBuilder()
-        val lines = markdown.lines()
-        var inCodeBlock = false
-        var inList = false
-
-        fun closeListIfOpen() {
-            if (inList) {
-                sb.append("</ul>\n")
-                inList = false
-            }
-        }
-
-        for (rawLine in lines) {
-            val trimmed = rawLine.trimStart()
-            if (trimmed.startsWith("```")) {
-                closeListIfOpen()
-                if (!inCodeBlock) {
-                    inCodeBlock = true
-                    sb.append("<pre><code>")
-                } else {
-                    inCodeBlock = false
-                    sb.append("</code></pre>\n")
-                }
-                continue
-            }
-            if (inCodeBlock) {
-                sb.append(escapeHtml(rawLine)).append('\n')
-                continue
-            }
-
-            when {
-                trimmed.startsWith("# ") -> {
-                    closeListIfOpen()
-                    sb.append("<h1>").append(formatInlineMarkdownHtml(trimmed.removePrefix("# "))).append("</h1>\n")
-                }
-                trimmed.startsWith("## ") -> {
-                    closeListIfOpen()
-                    sb.append("<h2>").append(formatInlineMarkdownHtml(trimmed.removePrefix("## "))).append("</h2>\n")
-                }
-                trimmed.startsWith("### ") -> {
-                    closeListIfOpen()
-                    sb.append("<h3>").append(formatInlineMarkdownHtml(trimmed.removePrefix("### "))).append("</h3>\n")
-                }
-                trimmed == "---" || trimmed == "***" -> {
-                    closeListIfOpen()
-                    sb.append("<hr/>\n")
-                }
-                trimmed.startsWith("> ") -> {
-                    closeListIfOpen()
-                    sb.append("<blockquote>").append(formatInlineMarkdownHtml(trimmed.removePrefix("> "))).append("</blockquote>\n")
-                }
-                trimmed.startsWith("- [ ] ") -> {
-                    if (!inList) { sb.append("<ul>\n"); inList = true }
-                    sb.append("<li>☐ ").append(formatInlineMarkdownHtml(trimmed.removePrefix("- [ ] "))).append("</li>\n")
-                }
-                trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") -> {
-                    if (!inList) { sb.append("<ul>\n"); inList = true }
-                    sb.append("<li>☑ <s>").append(formatInlineMarkdownHtml(trimmed.drop(6))).append("</s></li>\n")
-                }
-                trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
-                    if (!inList) { sb.append("<ul>\n"); inList = true }
-                    sb.append("<li>").append(formatInlineMarkdownHtml(trimmed.drop(2))).append("</li>\n")
-                }
-                trimmed.isEmpty() -> {
-                    closeListIfOpen()
-                    sb.append("<p><br/></p>\n")
-                }
-                else -> {
-                    closeListIfOpen()
-                    sb.append("<p>").append(formatInlineMarkdownHtml(rawLine)).append("</p>\n")
-                }
-            }
-        }
-        closeListIfOpen()
-        if (inCodeBlock) sb.append("</code></pre>\n")
-        return sb.toString()
-    }
-
-    private fun formatInlineMarkdownHtml(text: String): String {
-        var s = escapeHtml(text)
-        s = s.replace(Regex("""`([^`]+)`""")) { "<code>${it.groupValues[1]}</code>" }
-        s = s.replace(Regex("""\*\*([^*]+)\*\*""")) { "<strong>${it.groupValues[1]}</strong>" }
-        s = s.replace(Regex("""\*([^*]+)\*""")) { "<em>${it.groupValues[1]}</em>" }
-        s = s.replace(Regex("""~~([^~]+)~~""")) { "<s>${it.groupValues[1]}</s>" }
-        s = s.replace(Regex("""==([^=]+)==""")) { "<mark style=\"background:#FFF176;\">${it.groupValues[1]}</mark>" }
-        s = s.replace(Regex("""&lt;u&gt;(.*?)&lt;/u&gt;""")) { "<u>${it.groupValues[1]}</u>" }
-        s = s.replace(Regex("""\[([^\]]+)]\(([^)]+)\)""")) { "<a href=\"${it.groupValues[2]}\">${it.groupValues[1]}</a>" }
-        return s
     }
 
     fun toFormattedRtf(
@@ -388,138 +266,145 @@ object NoteExportFormatter {
             bodyBlocks += "{\\pard\\brdrb\\brdrs\\brdrw10\\brsp40\\sa160\\par}"
         }
 
-        fun emitImageParagraph(filename: String): String? {
-            val img = images[filename] ?: return null
-            if (img.bytes.isEmpty()) return null
-            placed += filename
-            return "{\\pard\\sa140\\sb60 ${buildRtfPictGroup(img)}\\par}"
+        fun formatRuns(runs: List<TextRun>, defaultSizeHalfPt: Int = baseHalfPt, defaultColorIdx: Int = 1): String {
+            if (runs.isEmpty()) return ""
+            val sb = StringBuilder()
+            for (run in runs) {
+                if (run.text.isEmpty()) continue
+                val m = run.marks
+                val colorIdx = if (m.link != null && m.textColor.isNullOrBlank()) {
+                    2
+                } else {
+                    registerHexColor(m.textColor) ?: defaultColorIdx
+                }
+                val hlIdx = registerHexColor(m.highlightColor)
+                val fontIdx = if (m.code) 2 else defaultFontIdx
+                val scale = m.fontScale ?: 1.0f
+                val halfPt = (defaultSizeHalfPt * scale).toInt().coerceIn(16, 60)
+                val ctrl = buildString {
+                    append("\\f").append(fontIdx)
+                    append("\\fs").append(halfPt)
+                    append("\\cf").append(colorIdx)
+                    if (m.bold) append("\\b")
+                    if (m.italic) append("\\i")
+                    if (m.underline || m.link != null) append("\\ul")
+                    if (m.strikethrough) append("\\strike")
+                    if (hlIdx != null) append("\\highlight").append(hlIdx)
+                    else if (m.code) append("\\highlight5")
+                }
+                val text = if (m.link != null && m.link.url.isNotBlank() && m.link.url != run.text && !m.link.isInternal) {
+                    "${run.text} (${m.link.url})"
+                } else {
+                    run.text
+                }
+                sb.append('{').append(ctrl).append(' ').append(escapeRtf(text)).append('}')
+            }
+            return sb.toString()
         }
 
-        if (note.type == NoteType.MARKDOWN) {
-            val mdPattern = Regex("""`([^`]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|==([^=\n]+)==|<u>([\s\S]*?)</u>|\[([^\]]+)]\((?:<([^>]+)>|([^)\s]+))\)""", RegexOption.IGNORE_CASE)
-            fun formatInlineMd(raw: String): String {
-                val sb = StringBuilder()
-                var cursor = 0
-                for (m in mdPattern.findAll(raw)) {
-                    if (m.range.first > cursor) sb.append(escapeRtf(raw.substring(cursor, m.range.first)))
-                    when {
-                        m.groups[1] != null -> sb.append("{\\f2\\highlight5 ").append(escapeRtf(m.groupValues[1])).append('}')
-                        m.groups[2] != null -> sb.append("{\\b ").append(formatInlineMd(m.groupValues[2])).append('}')
-                        m.groups[3] != null -> sb.append("{\\i ").append(formatInlineMd(m.groupValues[3])).append('}')
-                        m.groups[4] != null -> sb.append("{\\strike ").append(formatInlineMd(m.groupValues[4])).append('}')
-                        m.groups[5] != null -> sb.append("{\\highlight4 ").append(formatInlineMd(m.groupValues[5])).append('}')
-                        m.groups[6] != null -> sb.append("{\\ul ").append(formatInlineMd(m.groupValues[6])).append('}')
-                        m.groups[7] != null -> {
-                            val label = m.groupValues[7]
-                            val href = m.groupValues[8].ifEmpty { m.groupValues[9] }
-                            val display = if (label == href || href.isBlank()) label else "$label ($href)"
-                            sb.append("{\\cf2\\ul ").append(escapeRtf(display)).append('}')
+        val doc = resolveDocument(note)
+        for (block in doc.blocks) {
+            when (block) {
+                is ParagraphBlock -> {
+                    val content = formatRuns(block.runs)
+                    bodyBlocks += if (content.isBlank()) "{\\pard\\sa100\\par}" else "{\\pard\\sa100 $content\\par}"
+                }
+                is HeadingBlock -> {
+                    val lvl = block.level.coerceIn(1, 6)
+                    val extra = when (lvl) {
+                        1 -> 12
+                        2 -> 8
+                        3 -> 4
+                        else -> 2
+                    }
+                    val content = formatRuns(block.runs, defaultSizeHalfPt = baseHalfPt + extra, defaultColorIdx = 2)
+                    bodyBlocks += "{\\pard\\sb160\\sa90\\b $content\\par}"
+                }
+                is ListBlock -> {
+                    block.items.forEachIndexed { idx, item ->
+                        val leftTwips = 360 + (item.indent.coerceIn(0, 4) * 280)
+                        val body = formatRuns(item.runs)
+                        bodyBlocks += when (block.style) {
+                            BlockListStyle.CHECKLIST -> {
+                                val box = if (item.checked) "\\u9745?" else "\\u9744?"
+                                val styled = if (item.checked) "{\\strike\\cf3 $body}" else body
+                                "{\\pard\\li$leftTwips\\fi-220\\sa60 $box\\tab $styled\\par}"
+                            }
+                            BlockListStyle.ORDERED -> {
+                                "{\\pard\\li$leftTwips\\fi-260\\sa60 ${idx + 1}.\\tab $body\\par}"
+                            }
+                            BlockListStyle.BULLET -> {
+                                "{\\pard\\li$leftTwips\\fi-220\\sa60 \\u8226?\\tab $body\\par}"
+                            }
                         }
                     }
-                    cursor = m.range.last + 1
                 }
-                if (cursor < raw.length) sb.append(escapeRtf(raw.substring(cursor)))
-                return sb.toString()
-            }
-
-            var inCode = false
-            for (rawLine in note.content.replace("\r\n", "\n").split('\n')) {
-                val trimmed = rawLine.trim()
-                if (trimmed.startsWith("```")) {
-                    inCode = !inCode
-                    continue
-                }
-                if (inCode) {
-                    bodyBlocks += "{\\pard\\li240\\sa40\\f2\\fs${(baseHalfPt - 2).coerceAtLeast(18)}\\highlight5 ${escapeRtf(rawLine)}\\par}"
-                    continue
-                }
-                val imgMatch = InlineNoteMediaHelper.imageMarkerLineRegex.matchEntire(trimmed)
-                if (imgMatch != null) {
-                    val imgPara = emitImageParagraph(imgMatch.groupValues[3])
-                    if (imgPara != null) {
-                        bodyBlocks += imgPara
-                        continue
-                    }
-                }
-                bodyBlocks += when {
-                    trimmed.startsWith("### ") ->
-                        "{\\pard\\sb140\\sa80\\f$defaultFontIdx\\fs${baseHalfPt + 4}\\b\\cf2 ${formatInlineMd(trimmed.removePrefix("### "))}\\par}"
-                    trimmed.startsWith("## ") ->
-                        "{\\pard\\sb160\\sa100\\f1\\fs${baseHalfPt + 8}\\b\\cf2 ${formatInlineMd(trimmed.removePrefix("## "))}\\par}"
-                    trimmed.startsWith("# ") ->
-                        "{\\pard\\sb200\\sa120\\f1\\fs${baseHalfPt + 12}\\b\\cf2 ${formatInlineMd(trimmed.removePrefix("# "))}\\par}"
-                    trimmed == "---" || trimmed == "***" ->
-                        "{\\pard\\brdrb\\brdrs\\brdrw10\\brsp20\\sa140\\par}"
-                    trimmed.startsWith("> ") ->
-                        "{\\pard\\li360\\sa100\\i\\cf3 ${formatInlineMd(trimmed.removePrefix("> "))}\\par}"
-                    trimmed.startsWith("- [ ] ") ->
-                        "{\\pard\\li360\\fi-220\\sa60 \\u9744?\\tab ${formatInlineMd(trimmed.removePrefix("- [ ] "))}\\par}"
-                    trimmed.startsWith("- [x] ", true) ->
-                        "{\\pard\\li360\\fi-220\\sa60 \\u9745?\\tab {\\strike\\cf3 ${formatInlineMd(trimmed.drop(6))}}\\par}"
-                    trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") ->
-                        "{\\pard\\li360\\fi-220\\sa60 \\u8226?\\tab ${formatInlineMd(trimmed.drop(2))}\\par}"
-                    Regex("""^\d+\.\s+.*""").matches(trimmed) -> {
-                        val num = trimmed.substringBefore(' ')
-                        val rest = trimmed.substringAfter(' ')
-                        "{\\pard\\li360\\fi-260\\sa60 ${escapeRtf(num)}\\tab ${formatInlineMd(rest)}\\par}"
-                    }
-                    trimmed.isEmpty() -> "{\\pard\\sa100\\par}"
-                    else -> "{\\pard\\sa100\\f$defaultFontIdx\\fs$baseHalfPt\\cf1 ${formatInlineMd(rawLine)}\\par}"
-                }
-            }
-        } else {
-            val spans = RichTextCodec.decodeSpans(note.formattingJson)
-            val normalized = note.content.replace("\r\n", "\n")
-            var index = 0
-            for (line in normalized.split('\n')) {
-                val lineStart = index
-                val lineEnd = lineStart + line.length
-                val imgMatch = InlineNoteMediaHelper.imageMarkerLineRegex.matchEntire(line.trim())
-                if (imgMatch != null) {
-                    val imgPara = emitImageParagraph(imgMatch.groupValues[3])
-                    if (imgPara != null) {
-                        bodyBlocks += imgPara
-                        index = lineEnd + 1
-                        continue
-                    }
-                }
-                if (line.isEmpty()) {
-                    bodyBlocks += "{\\pard\\sa100\\par}"
-                } else {
-                    val lineSpans = spans.filter { it.start < lineEnd && it.end > lineStart }
-                    val cuts = sortedSetOf(lineStart, lineEnd)
-                    for (sp in lineSpans) {
-                        cuts.add(sp.start.coerceIn(lineStart, lineEnd))
-                        cuts.add(sp.end.coerceIn(lineStart, lineEnd))
-                    }
-                    val points = cuts.toList()
-                    val runs = StringBuilder()
-                    for (i in 0 until points.size - 1) {
-                        val segStart = points[i]
-                        val segEnd = points[i + 1]
-                        if (segEnd <= segStart) continue
-                        val active = lineSpans.filter { it.start <= segStart && it.end >= segEnd }
-                        val colorIdx = registerHexColor(active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex) ?: 1
-                        val hlIdx = registerHexColor(active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex)
-                        val maxScale = active.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f
-                        val halfPt = (baseHalfPt * maxScale).toInt().coerceIn(16, 48)
-                        val ctrl = buildString {
-                            append("\\f").append(defaultFontIdx)
-                            append("\\fs").append(halfPt)
-                            append("\\cf").append(colorIdx)
-                            if (active.any { it.bold }) append("\\b")
-                            if (active.any { it.italic }) append("\\i")
-                            if (active.any { it.underline }) append("\\ul")
-                            if (active.any { it.strikethrough }) append("\\strike")
-                            if (hlIdx != null) append("\\highlight").append(hlIdx)
+                is TableBlock -> {
+                    if (block.rows.isNotEmpty()) {
+                        val cols = maxOf(1, block.rows.maxOf { it.cells.size })
+                        val colWidthTwips = 8640 / cols
+                        for ((rIdx, row) in block.rows.withIndex()) {
+                            val rowSb = StringBuilder("{\\trowd\\trgaph108\\trleft0")
+                            for (c in 0 until cols) {
+                                val right = (c + 1) * colWidthTwips
+                                rowSb.append("\\clbrdrt\\brdrs\\brdrw10\\clbrdrl\\brdrs\\brdrw10\\clbrdrb\\brdrs\\brdrw10\\clbrdrr\\brdrs\\brdrw10\\cellx$right")
+                            }
+                            for (c in 0 until cols) {
+                                val cellRuns = row.cells.getOrNull(c)?.runs.orEmpty()
+                                val formatted = formatRuns(cellRuns)
+                                val cellBody = if (row.isHeader || rIdx == 0) "{\\b $formatted}" else formatted
+                                rowSb.append("\\pard\\intbl ").append(cellBody).append("\\cell")
+                            }
+                            rowSb.append("\\row}")
+                            bodyBlocks += rowSb.toString()
                         }
-                        runs.append('{').append(ctrl).append(' ')
-                            .append(escapeRtf(normalized.substring(segStart, segEnd)))
-                            .append('}')
+                        bodyBlocks += "{\\pard\\sa100\\par}"
                     }
-                    bodyBlocks += "{\\pard\\sa100 $runs\\par}"
                 }
-                index = lineEnd + 1
+                is QuoteBlock -> {
+                    val content = formatRuns(block.runs, defaultColorIdx = 3)
+                    bodyBlocks += "{\\pard\\li360\\sa100\\i $content\\par}"
+                }
+                is CalloutBlock -> {
+                    val prefix = when (block.tone) {
+                        CalloutTone.WARNING -> "Attention : "
+                        CalloutTone.TIP -> "Astuce : "
+                        CalloutTone.INFO -> "Note : "
+                    }
+                    val content = formatRuns(block.runs)
+                    bodyBlocks += "{\\pard\\li240\\sa100{\\b\\cf2 ${escapeRtf(prefix)}}$content\\par}"
+                }
+                is CodeBlock -> {
+                    for (codeLine in block.code.replace("\r\n", "\n").split('\n')) {
+                        bodyBlocks += "{\\pard\\li240\\sa40\\f2\\fs${(baseHalfPt - 2).coerceAtLeast(18)}\\highlight5 ${escapeRtf(codeLine)}\\par}"
+                    }
+                }
+                is DividerBlock -> {
+                    bodyBlocks += "{\\pard\\brdrb\\brdrs\\brdrw10\\brsp20\\sa140\\par}"
+                }
+                is ImageBlock -> {
+                    val img = images[block.filename]
+                    if (img != null && img.bytes.isNotEmpty()) {
+                        placed += block.filename
+                        bodyBlocks += "{\\pard\\sa140\\sb60 ${buildRtfPictGroup(img)}\\par}"
+                    } else if (block.caption.isNotBlank()) {
+                        bodyBlocks += "{\\pard\\sa100\\i\\cf3 [Image : ${escapeRtf(block.caption)}]\\par}"
+                    }
+                }
+                is AudioBlock -> {
+                    val label = block.title.ifBlank { block.filename }
+                    bodyBlocks += "{\\pard\\sa100\\i\\cf2 [Audio : ${escapeRtf(label)}]\\par}"
+                }
+                is DrawingBlock -> {
+                    val img = images[block.previewFilename]
+                    if (img != null && img.bytes.isNotEmpty()) {
+                        placed += block.previewFilename
+                        bodyBlocks += "{\\pard\\sa140\\sb60 ${buildRtfPictGroup(img)}\\par}"
+                    } else {
+                        val label = block.title.ifBlank { "Dessin" }
+                        bodyBlocks += "{\\pard\\sa100\\i\\cf2 [Dessin : ${escapeRtf(label)}]\\par}"
+                    }
+                }
             }
         }
 

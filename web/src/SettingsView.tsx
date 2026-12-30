@@ -3,7 +3,7 @@ import { Download, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck,
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
 import { language, local, saveLanguage, tr, type Language } from './locale'
-import { colors, cleanMarkdownExcerpt, type Note, type NoteColor } from './notes'
+import { colors, cleanMarkdownExcerpt, noteMarkdown, type Note, type NoteColor } from './notes'
 import {
   colorDisplayName, sortLabels, type DefaultNoteMode, type EditorFontChoice,
   type LineSpacingChoice, type SortKey, type SyncLogEntry, type Theme, type VaultAutoLock,
@@ -37,6 +37,9 @@ interface SettingsProps {
   showWordCount: boolean
   smartPaste: boolean
   smartAutoColor: boolean
+  drawingEnabled: boolean
+  voiceEnabled: boolean
+  tasksEnabled: boolean
   colorLabels: Partial<Record<NoteColor, string>>
   vaultAutoLock: VaultAutoLock
   vaultSearchCode: string
@@ -66,6 +69,9 @@ interface SettingsProps {
   onSetShowWordCount: (value: boolean) => void
   onSetSmartPaste: (value: boolean) => void
   onSetSmartAutoColor: (value: boolean) => void
+  onSetDrawingEnabled: (value: boolean) => void
+  onSetVoiceEnabled: (value: boolean) => void
+  onSetTasksEnabled: (value: boolean) => void
   onSetColorLabel: (color: NoteColor, value: string) => void
   onResetColorLabels: () => void
   linkedSources: ReactNode
@@ -84,6 +90,7 @@ export function SettingsView(props: SettingsProps) {
     provider, storageKey, syncing, importing, ready, lastSync, notes, issues, trashedCount, archivedCount,
     autoSync, syncOnLaunch, conflictStrategy, locale, theme, sort, pinnedFirst, defaultMode,
     defaultSize, editorFont, lineSpacing, previewLines, showWordCount, smartPaste, smartAutoColor,
+    drawingEnabled, voiceEnabled, tasksEnabled,
     colorLabels, vaultAutoLock, vaultSearchCode, syncLogs, canInstall, importInput, folderInput, backupInput,
   } = props
 
@@ -180,8 +187,7 @@ export function SettingsView(props: SettingsProps) {
           {tr('Mode par défaut (+)')}
           <select value={defaultMode} onChange={event => props.onSetDefaultMode(event.target.value as DefaultNoteMode)}>
             <option value="ask">{tr('Toujours demander')}</option>
-            <option value="SIMPLE">{tr('Note simple')}</option>
-            <option value="MARKDOWN">Markdown</option>
+            <option value="MARKDOWN">{tr('Créer une note')}</option>
             <option value="CHECKLIST">Checklist</option>
           </select>
         </label>
@@ -235,6 +241,38 @@ export function SettingsView(props: SettingsProps) {
         <label className="sort-field">
           <input type="checkbox" checked={smartAutoColor} onChange={event => props.onSetSmartAutoColor(event.target.checked)} />
           {tr('Couleur automatique intelligente')}
+        </label>
+      </section>
+
+      <section className="setting-card" data-testid="settings_features_card">
+        <h2>{tr('Fonctionnalités')}</h2>
+        <p className="subtle">{tr('Active ou masque chaque outil sans jamais supprimer tes données existantes.')}</p>
+        <label className="sort-field">
+          <input
+            type="checkbox"
+            checked={drawingEnabled}
+            onChange={event => props.onSetDrawingEnabled(event.target.checked)}
+            data-testid="toggle_feature_drawing"
+          />
+          {tr('Dessin')}
+        </label>
+        <label className="sort-field">
+          <input
+            type="checkbox"
+            checked={voiceEnabled}
+            onChange={event => props.onSetVoiceEnabled(event.target.checked)}
+            data-testid="toggle_feature_voice"
+          />
+          {tr('Notes vocales')}
+        </label>
+        <label className="sort-field">
+          <input
+            type="checkbox"
+            checked={tasksEnabled}
+            onChange={event => props.onSetTasksEnabled(event.target.checked)}
+            data-testid="toggle_feature_tasks"
+          />
+          {tr('Tâches')}
         </label>
       </section>
 
@@ -427,7 +465,7 @@ export function TrashView({
         <div className="setting-card trash-row" key={note.id}>
           <div className="trash-info">
             <h2>{note.title || tr('Sans titre')}</h2>
-            <p>{cleanMarkdownExcerpt(note.content).slice(0, 120)}</p>
+            <p>{cleanMarkdownExcerpt(noteMarkdown(note)).slice(0, 120)}</p>
           </div>
           <div className="setting-actions">
             <button type="button" className="chip" onClick={() => onRestore(note)}>{tr('Restaurer')}</button>
@@ -463,12 +501,8 @@ export function ArchivesView({
       {archived.map(note => (
         <div className="setting-card trash-row archived-card" key={note.id}>
           <button type="button" className="trash-info archived-open" onClick={() => onOpen(note)}>
-            <div className="card-badges">
-              <span className="format-badge">{note.type === 'MARKDOWN' ? 'MD' : 'TXT'}</span>
-              <span className="color-label-pill">{tr('Archivée')}</span>
-            </div>
             <h2>{note.title || tr('Sans titre')}</h2>
-            <p>{cleanMarkdownExcerpt(note.content).slice(0, 140)}</p>
+            <p>{cleanMarkdownExcerpt(noteMarkdown(note)).slice(0, 140)}</p>
           </button>
           <div className="setting-actions">
             <button type="button" className="chip" onClick={() => onUnarchive(note)}>{tr('Désarchiver')}</button>

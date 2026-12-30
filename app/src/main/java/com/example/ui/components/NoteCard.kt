@@ -18,12 +18,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PushPin
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.MediaKind
 import com.example.data.model.Note
 import com.example.data.model.NoteType
 import com.example.ui.theme.LocalPlumeStrings
@@ -122,7 +125,16 @@ fun NoteCard(
                     }
                 }
 
-                if (note.attachments.isNotEmpty()) {
+                val imageAttachments = remember(note.attachments) {
+                    note.attachments.filter { it.mediaType == MediaKind.IMAGE }
+                }
+                val drawingAttachments = remember(note.attachments) {
+                    note.attachments.filter { it.mediaType == MediaKind.DRAWING }
+                }
+                val audioAttachments = remember(note.attachments) {
+                    note.attachments.filter { it.mediaType == MediaKind.AUDIO }
+                }
+                if (imageAttachments.isNotEmpty()) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Row(
                         modifier = Modifier
@@ -139,7 +151,55 @@ fun NoteCard(
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = note.attachments.size.toString(),
+                            text = imageAttachments.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor
+                        )
+                    }
+                }
+                if (drawingAttachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Brush,
+                            contentDescription = strings.features.drawingLabel,
+                            tint = accentColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = drawingAttachments.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor
+                        )
+                    }
+                }
+                if (audioAttachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = strings.audioBlockLabel,
+                            tint = accentColor,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = audioAttachments.size.toString(),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = accentColor
@@ -192,9 +252,7 @@ fun NoteCard(
                 if (!note.isArchived) {
                     IconButton(
                         onClick = onTogglePin,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("pin_note_${note.id}")
+                        modifier = Modifier.testTag("pin_note_${note.id}")
                     ) {
                         Icon(
                             imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
@@ -209,9 +267,7 @@ fun NoteCard(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("note_card_menu_${note.id}")
+                            modifier = Modifier.testTag("note_card_menu_${note.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
@@ -321,11 +377,14 @@ fun NoteCard(
                 }
             }
 
-            if (note.attachments.isNotEmpty() && (!note.isVaulted || vaultKey != null)) {
+            val imageThumbnails = remember(note.attachments) {
+                note.attachments.filter { it.mediaType == MediaKind.IMAGE }.take(3)
+            }
+            if (imageThumbnails.isNotEmpty() && (!note.isVaulted || vaultKey != null)) {
                 val imageManager = rememberImageAttachmentManager()
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    note.attachments.take(3).forEach { att ->
+                    imageThumbnails.forEach { att ->
                         AttachmentThumbnailImage(
                             attachment = att,
                             imageAttachmentManager = imageManager,

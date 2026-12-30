@@ -13,6 +13,7 @@ data class NoteRevisionEntity(
     val noteId: String,
     val title: String,
     val content: String,
-    val formattingJson: String = "",
+    val documentJson: String = "",
+    val schemaVersion: Int = PLUME_DOCUMENT_SCHEMA_VERSION,
     val createdAt: Long = System.currentTimeMillis()
 )

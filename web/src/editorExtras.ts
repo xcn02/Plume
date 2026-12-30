@@ -1,7 +1,13 @@
+import {
+  extractDocumentHeadings,
+  type PlumeDocument,
+} from './blockDocument'
+
 export interface HeadingAnchor {
   level: number
   text: string
   slug: string
+  blockId?: string
   lineIndex: number
 }
 
@@ -64,8 +70,60 @@ export function extractHeadings(markdown: string): HeadingAnchor[] {
   return result
 }
 
-export function buildInternalPlumeLink(noteId: string, slug?: string): string {
-  return slug ? `plume://note/${noteId}#${slug}` : `plume://note/${noteId}`
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+}
+
+export function extractHeadingsFromHtml(html: string): HeadingAnchor[] {
+  const result: HeadingAnchor[] = []
+  const seen = new Map<string, number>()
+  const tagRegex = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi
+  let match: RegExpExecArray | null
+  let index = 0
+  while ((match = tagRegex.exec(html)) !== null) {
+    const level = Number(match[1])
+    const plain = decodeBasicHtmlEntities(match[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+    if (!plain) continue
+    const base = slugifyHeading(plain)
+    const count = seen.get(base) ?? 0
+    seen.set(base, count + 1)
+    const slug = count === 0 ? base : `${base}-${count + 1}`
+    result.push({ level, text: plain, slug, lineIndex: index++ })
+  }
+  return result
+}
+
+export function extractNoteHeadings(note: {
+  type: 'SIMPLE' | 'MARKDOWN'
+  content: string
+  html?: string | null
+  document?: PlumeDocument
+}): HeadingAnchor[] {
+  if (note.document) {
+    return extractDocumentHeadings(note.document).map((h, idx) => ({
+      level: h.level,
+      text: h.text,
+      slug: h.blockId,
+      blockId: h.blockId,
+      lineIndex: idx,
+    }))
+  }
+  if (note.type === 'MARKDOWN') return extractHeadings(note.content)
+  if (note.html) {
+    const htmlHeadings = extractHeadingsFromHtml(note.html)
+    if (htmlHeadings.length > 0) return htmlHeadings
+  }
+  return extractHeadings(note.content)
+}
+
+export function buildInternalPlumeLink(noteId: string, blockIdOrSlug?: string): string {
+  return blockIdOrSlug ? `plume://note/${noteId}#${blockIdOrSlug}` : `plume://note/${noteId}`
 }
 
 export function parseInternalPlumeLink(href: string): ParsedInternalLink | null {
@@ -181,7 +239,6 @@ export function applyMarkdownListEnter(content: string, caret: number): { text: 
   const beforeCaret = content.slice(lineStart, caret)
   const afterCaret = content.slice(caret, lineEnd)
 
-  // Task list item: "  - [ ] text" or "  - [x] text"
   const taskMatch = /^(\s*)([-+*])\s+\[[ xX]\]\s+(.*)$/.exec(beforeCaret)
   if (taskMatch) {
     const [, indent, bullet, body] = taskMatch
@@ -193,7 +250,6 @@ export function applyMarkdownListEnter(content: string, caret: number): { text: 
     return { text: content.slice(0, caret) + insertion + content.slice(caret), caret: caret + insertion.length }
   }
 
-  // Ordered list item: "  1. text"
   const numMatch = /^(\s*)(\d+)([.)])\s+(.*)$/.exec(beforeCaret)
   if (numMatch) {
     const [, indent, numStr, punct, body] = numMatch
@@ -205,7 +261,6 @@ export function applyMarkdownListEnter(content: string, caret: number): { text: 
     return { text: content.slice(0, caret) + insertion + content.slice(caret), caret: caret + insertion.length }
   }
 
-  // Unordered bullet list item: "  - text"
   const bulletMatch = /^(\s*)([-+*])\s+(.*)$/.exec(beforeCaret)
   if (bulletMatch) {
     const [, indent, bullet, body] = bulletMatch

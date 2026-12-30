@@ -5,20 +5,21 @@ import com.example.data.local.NoteDao
 import com.example.data.local.PreferencesRepository
 import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.Note
-import com.example.data.model.NoteAttachment
 import com.example.data.model.NoteAttachmentCodec
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteRevision
 import com.example.data.model.NoteRevisionEntity
 import com.example.data.model.NoteType
+import com.example.data.model.PLUME_DOCUMENT_SCHEMA_VERSION
 import com.example.data.model.SyncStatus
+import com.example.ui.components.BlockDocumentCodec
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.text.Normalizer
 import java.util.UUID
@@ -52,7 +53,7 @@ class NotesRepository(
                         entity.copy(
                             title = CryptoManager.decryptWithKey(entity.title, key),
                             content = CryptoManager.decryptWithKey(entity.content, key),
-                            formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                            documentJson = decryptOptionalWithKey(entity.documentJson, key),
                             attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
                         ).toDomain()
                     }.getOrNull()
@@ -69,19 +70,20 @@ class NotesRepository(
             entity.copy(
                 title = CryptoManager.decryptWithKey(entity.title, key),
                 content = CryptoManager.decryptWithKey(entity.content, key),
-                formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                documentJson = decryptOptionalWithKey(entity.documentJson, key),
                 attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
             ).toDomain()
         }.getOrNull()
     }
 
     suspend fun createNote(
-        type: NoteType,
+        type: NoteType = NoteType.MARKDOWN,
         color: NoteColor = NoteColor.PAPER,
         isVaulted: Boolean = false
     ): Note {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        val emptyDocJson = BlockDocumentCodec.encode(BlockDocumentCodec.createEmpty())
         val note = Note(
             id = id,
             title = "",
@@ -96,7 +98,9 @@ class NotesRepository(
             updatedAt = now,
             remoteFilename = buildRemoteFilename("", id, type, isVaulted),
             remoteEtag = null,
-            syncStatus = SyncStatus.PENDING
+            syncStatus = SyncStatus.PENDING,
+            documentJson = emptyDocJson,
+            schemaVersion = PLUME_DOCUMENT_SCHEMA_VERSION
         )
         saveNote(note)
         return note
@@ -105,7 +109,20 @@ class NotesRepository(
     suspend fun saveNote(note: Note) {
         val now = System.currentTimeMillis()
         val filename = buildRemoteFilename(note.title, note.id, note.type, note.isVaulted)
+        val resolvedDocJson = if (note.documentJson.isNotBlank()) {
+            note.documentJson
+        } else {
+            BlockDocumentCodec.encode(
+                BlockDocumentCodec.fromMarkdown(note.content, attachments = note.attachments)
+            )
+        }
+        val resolvedDoc = BlockDocumentCodec.decode(resolvedDocJson)
+        val derivedContent = BlockDocumentCodec.toPlainText(resolvedDoc)
+
         val updated = note.copy(
+            content = derivedContent,
+            documentJson = resolvedDocJson,
+            schemaVersion = resolvedDoc.schemaVersion.coerceAtLeast(PLUME_DOCUMENT_SCHEMA_VERSION),
             updatedAt = now,
             remoteFilename = filename,
             syncStatus = SyncStatus.PENDING
@@ -122,6 +139,7 @@ class NotesRepository(
                 color = updated.color,
                 tagsCsv = updated.tags.joinToString(","),
                 isPinned = updated.isPinned,
+                isArchived = updated.isArchived,
                 isVaulted = true,
                 isDeleted = updated.isDeleted,
                 createdAt = updated.createdAt,
@@ -129,11 +147,12 @@ class NotesRepository(
                 remoteFilename = updated.remoteFilename,
                 remoteEtag = updated.remoteEtag,
                 syncStatus = updated.syncStatus,
-                formattingJson = if (updated.formattingJson.isNotBlank()) {
-                    CryptoManager.encryptWithKey(updated.formattingJson, key)
+                documentJson = if (updated.documentJson.isNotBlank()) {
+                    CryptoManager.encryptWithKey(updated.documentJson, key)
                 } else {
                     ""
                 },
+                schemaVersion = updated.schemaVersion,
                 fontStyleOverride = updated.fontStyleOverride,
                 fontSizeOverride = updated.fontSizeOverride,
                 isReadOnly = updated.isReadOnly,
@@ -153,10 +172,12 @@ class NotesRepository(
     private suspend fun recordRevisionIfNeeded(entity: NoteEntity, now: Long) {
         val latest = noteDao.getLatestRevisionForNote(entity.id)
         val shouldRecord = if (latest == null) {
-            entity.content.isNotBlank() || entity.title.isNotBlank()
+            entity.content.isNotBlank() || entity.title.isNotBlank() || entity.documentJson.isNotBlank()
         } else {
             val timeElapsed = now - latest.createdAt
-            val contentChanged = latest.content != entity.content || latest.title != entity.title
+            val contentChanged = latest.content != entity.content ||
+                latest.title != entity.title ||
+                latest.documentJson != entity.documentJson
             val significantDelta = kotlin.math.abs(latest.content.length - entity.content.length) >= 40
             contentChanged && (timeElapsed >= 120_000L || significantDelta)
         }
@@ -166,7 +187,8 @@ class NotesRepository(
                     noteId = entity.id,
                     title = entity.title,
                     content = entity.content,
-                    formattingJson = entity.formattingJson,
+                    documentJson = entity.documentJson,
+                    schemaVersion = entity.schemaVersion,
                     createdAt = now
                 )
             )
@@ -183,7 +205,8 @@ class NotesRepository(
                         noteId = rev.noteId,
                         title = rev.title,
                         content = rev.content,
-                        formattingJson = rev.formattingJson,
+                        documentJson = rev.documentJson,
+                        schemaVersion = rev.schemaVersion,
                         createdAt = rev.createdAt
                     )
                 } else if (key == null) {
@@ -195,7 +218,8 @@ class NotesRepository(
                             noteId = rev.noteId,
                             title = CryptoManager.decryptWithKey(rev.title, key),
                             content = CryptoManager.decryptWithKey(rev.content, key),
-                            formattingJson = decryptOptionalWithKey(rev.formattingJson, key),
+                            documentJson = decryptOptionalWithKey(rev.documentJson, key),
+                            schemaVersion = rev.schemaVersion,
                             createdAt = rev.createdAt
                         )
                     }.getOrNull()
@@ -246,7 +270,7 @@ class NotesRepository(
                 entity.copy(
                     title = CryptoManager.decryptWithKey(entity.title, key),
                     content = CryptoManager.decryptWithKey(entity.content, key),
-                    formattingJson = decryptOptionalWithKey(entity.formattingJson, key),
+                    documentJson = decryptOptionalWithKey(entity.documentJson, key),
                     attachmentsJson = decryptOptionalWithKey(entity.attachmentsJson, key)
                 ).toDomain()
             }.getOrNull() ?: return false
@@ -353,8 +377,8 @@ class NotesRepository(
             vaultedEntities.map { entity ->
                 val title = CryptoManager.decryptWithKey(entity.title, oldKey)
                 val content = CryptoManager.decryptWithKey(entity.content, oldKey)
-                val formatting = if (entity.formattingJson.isBlank()) "" else {
-                    CryptoManager.decryptWithKey(entity.formattingJson, oldKey)
+                val docJson = if (entity.documentJson.isBlank()) "" else {
+                    CryptoManager.decryptWithKey(entity.documentJson, oldKey)
                 }
                 val attachmentsRaw = if (entity.attachmentsJson.isBlank()) "" else {
                     CryptoManager.decryptWithKey(entity.attachmentsJson, oldKey)
@@ -367,8 +391,8 @@ class NotesRepository(
                 entity.copy(
                     title = CryptoManager.encryptWithKey(title, newKey),
                     content = CryptoManager.encryptWithKey(content, newKey),
-                    formattingJson = if (formatting.isBlank()) "" else {
-                        CryptoManager.encryptWithKey(formatting, newKey)
+                    documentJson = if (docJson.isBlank()) "" else {
+                        CryptoManager.encryptWithKey(docJson, newKey)
                     },
                     attachmentsJson = if (attachmentsRaw.isBlank()) "" else {
                         CryptoManager.encryptWithKey(attachmentsRaw, newKey)
@@ -455,7 +479,8 @@ fun NoteEntity.toDomain(): Note = Note(
     remoteFilename = remoteFilename,
     remoteEtag = remoteEtag,
     syncStatus = syncStatus,
-    formattingJson = formattingJson,
+    documentJson = documentJson,
+    schemaVersion = schemaVersion,
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
     isReadOnly = isReadOnly,
@@ -479,7 +504,8 @@ fun Note.toEntity(): NoteEntity = NoteEntity(
     remoteFilename = remoteFilename,
     remoteEtag = remoteEtag,
     syncStatus = syncStatus,
-    formattingJson = formattingJson,
+    documentJson = documentJson,
+    schemaVersion = schemaVersion,
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
     isReadOnly = isReadOnly,

@@ -16,14 +16,21 @@ import com.example.data.model.NoteColor
 import com.example.data.model.NoteSortOrder
 import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
+import com.example.data.model.PLUME_DOCUMENT_SCHEMA_VERSION
 import com.example.data.model.PinnedExternalFile
+import com.example.data.model.PlumeDocument
 import com.example.data.model.SyncSettings
+import com.example.data.model.SyncStatus
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.ExternalWorkspaceFile
 import com.example.data.sync.NoteExportFormat
 import com.example.data.sync.SyncOrchestrator
 import com.example.data.sync.SyncState
+import com.example.features.tasks.PlumeTaskItem
+import com.example.features.tasks.TaskTargetNote
+import com.example.features.tasks.TasksManager
+import com.example.ui.components.BlockDocumentCodec
 import com.example.widget.PlumeWidgetUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +60,9 @@ data class NotesHomeUiState(
     val uiPreferences: AppUiPreferences = AppUiPreferences(),
     val syncState: SyncState = SyncState.Idle,
     val syncSettings: SyncSettings = SyncSettings(),
-    val lastDeletedNote: Note? = null
+    val lastDeletedNote: Note? = null,
+    val tasks: List<PlumeTaskItem> = emptyList(),
+    val taskTargetNotes: List<TaskTargetNote> = emptyList()
 )
 
 class NotesViewModel(
@@ -168,6 +177,17 @@ class NotesViewModel(
             (filtered + extraArchivedMatches).sortedWith(comparator)
         }
 
+        val extractedTasks = if (uiPrefs.tasksEnabled) {
+            TasksManager.extractTasks(notes)
+        } else {
+            emptyList()
+        }
+        val targetNotesForTasks = if (uiPrefs.tasksEnabled) {
+            TasksManager.extractTargetNotes(notes)
+        } else {
+            emptyList()
+        }
+
         NotesHomeUiState(
             isLoading = false,
             pinnedNotes = pinnedList,
@@ -182,7 +202,9 @@ class NotesViewModel(
             uiPreferences = uiPrefs,
             syncState = syncState,
             syncSettings = syncSettings,
-            lastDeletedNote = criteria.deleted
+            lastDeletedNote = criteria.deleted,
+            tasks = extractedTasks,
+            taskTargetNotes = targetNotesForTasks
         )
     }
 
@@ -345,52 +367,54 @@ class NotesViewModel(
             delay(350L)
             val current = notesRepository.getNoteById(noteId) ?: return@launch
             if (current.content != newContent) {
-                notesRepository.saveNote(current.copy(content = newContent))
+                val existingDoc = BlockDocumentCodec.decodeOrFromMarkdown(current.documentJson, current.content)
+                val nextDoc = BlockDocumentCodec.fromMarkdown(newContent, existingDoc = existingDoc)
+                notesRepository.saveNote(
+                    current.copy(
+                        content = newContent,
+                        documentJson = BlockDocumentCodec.encode(nextDoc),
+                        schemaVersion = nextDoc.schemaVersion
+                    )
+                )
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
     }
 
-    fun updateInlineNoteContentAndFormatting(
-        noteId: String,
-        newContent: String,
-        newFormattingJson: String
-    ) {
+    fun updateInlineNoteDocument(noteId: String, doc: PlumeDocument) {
         inlineDbSaveJob?.cancel()
         inlineDbSaveJob = viewModelScope.launch {
             delay(350L)
             val current = notesRepository.getNoteById(noteId) ?: return@launch
-            if (current.content != newContent || current.formattingJson != newFormattingJson) {
+            val nextJson = BlockDocumentCodec.encode(doc)
+            val nextPlain = BlockDocumentCodec.toPlainText(doc)
+            if (current.documentJson != nextJson || current.content != nextPlain) {
                 notesRepository.saveNote(
-                    current.copy(content = newContent, formattingJson = newFormattingJson)
+                    current.copy(
+                        content = nextPlain,
+                        documentJson = nextJson,
+                        schemaVersion = doc.schemaVersion
+                    )
                 )
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
     }
 
-    fun flushInlineNoteContentAndFormatting(
-        noteId: String,
-        newContent: String,
-        newFormattingJson: String
-    ) {
+    fun flushInlineNoteDocument(noteId: String, doc: PlumeDocument) {
         inlineDbSaveJob?.cancel()
         viewModelScope.launch {
             val current = notesRepository.getNoteById(noteId) ?: return@launch
-            if (current.content != newContent || current.formattingJson != newFormattingJson) {
+            val nextJson = BlockDocumentCodec.encode(doc)
+            val nextPlain = BlockDocumentCodec.toPlainText(doc)
+            if (current.documentJson != nextJson || current.content != nextPlain) {
                 notesRepository.saveNote(
-                    current.copy(content = newContent, formattingJson = newFormattingJson)
+                    current.copy(
+                        content = nextPlain,
+                        documentJson = nextJson,
+                        schemaVersion = doc.schemaVersion
+                    )
                 )
-                PlumeWidgetUpdater.refreshAll(appContext)
-            }
-        }
-    }
-
-    fun updateInlineNoteFormatting(noteId: String, newFormattingJson: String) {
-        viewModelScope.launch {
-            val current = notesRepository.getNoteById(noteId) ?: return@launch
-            if (current.formattingJson != newFormattingJson) {
-                notesRepository.saveNote(current.copy(formattingJson = newFormattingJson))
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
@@ -401,7 +425,15 @@ class NotesViewModel(
         viewModelScope.launch {
             val current = notesRepository.getNoteById(noteId) ?: return@launch
             if (current.content != newContent) {
-                notesRepository.saveNote(current.copy(content = newContent))
+                val existingDoc = BlockDocumentCodec.decodeOrFromMarkdown(current.documentJson, current.content)
+                val nextDoc = BlockDocumentCodec.fromMarkdown(newContent, existingDoc = existingDoc)
+                notesRepository.saveNote(
+                    current.copy(
+                        content = newContent,
+                        documentJson = BlockDocumentCodec.encode(nextDoc),
+                        schemaVersion = nextDoc.schemaVersion
+                    )
+                )
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
@@ -419,27 +451,7 @@ class NotesViewModel(
 
     fun setInlineNoteType(noteId: String, type: NoteType) {
         updateInlineNoteProperty(noteId) { note ->
-            when {
-                note.type == type -> note
-                note.type == NoteType.MARKDOWN && type == NoteType.SIMPLE -> {
-                    val (cleanText, spans) = com.example.ui.components.RichTextCodec.markdownToSimpleRich(note.content)
-                    note.copy(
-                        type = NoteType.SIMPLE,
-                        content = cleanText,
-                        formattingJson = com.example.ui.components.RichTextCodec.encodeSpans(spans)
-                    )
-                }
-                note.type == NoteType.SIMPLE && type == NoteType.MARKDOWN -> {
-                    val spans = com.example.ui.components.RichTextCodec.decodeSpans(note.formattingJson)
-                    val mdText = com.example.ui.components.RichTextCodec.simpleRichToMarkdown(note.content, spans)
-                    note.copy(
-                        type = NoteType.MARKDOWN,
-                        content = mdText,
-                        formattingJson = ""
-                    )
-                }
-                else -> note.copy(type = type)
-            }
+            if (note.type == type) note else note.copy(type = type)
         }
     }
 
@@ -540,6 +552,115 @@ class NotesViewModel(
     fun triggerSync(googleAccessToken: String? = null) {
         viewModelScope.launch {
             syncOrchestrator.syncAll(googleAccessToken)
+        }
+    }
+
+    fun addTask(text: String, targetNoteId: String?, defaultTasksTitle: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val target = if (targetNoteId != null) {
+                notesRepository.getNoteById(targetNoteId)
+            } else {
+                val allNotes = uiState.value.pinnedNotes + uiState.value.otherNotes
+                val existingTasksNote = allNotes.firstOrNull {
+                    it.title.equals(defaultTasksTitle, ignoreCase = true)
+                }
+                existingTasksNote
+            }
+            if (target != null && !target.isReadOnly) {
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(target.documentJson, target.content)
+                val updatedDoc = TasksManager.addTaskToDocument(doc, clean)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+                notesRepository.saveNote(
+                    target.copy(
+                        content = nextPlain,
+                        documentJson = nextJson,
+                        schemaVersion = updatedDoc.schemaVersion
+                    )
+                )
+            } else {
+                val emptyDoc = PlumeDocument(schemaVersion = PLUME_DOCUMENT_SCHEMA_VERSION, blocks = emptyList())
+                val updatedDoc = TasksManager.addTaskToDocument(emptyDoc, clean)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+                val now = System.currentTimeMillis()
+                val newId = java.util.UUID.randomUUID().toString()
+                val newNote = Note(
+                    id = newId,
+                    title = defaultTasksTitle,
+                    content = nextPlain,
+                    type = NoteType.MARKDOWN,
+                    color = NoteColor.SAGE,
+                    tags = emptyList(),
+                    isPinned = false,
+                    isVaulted = false,
+                    isDeleted = false,
+                    createdAt = now,
+                    updatedAt = now,
+                    remoteFilename = NotesRepository.buildRemoteFilename(defaultTasksTitle, newId, NoteType.MARKDOWN, false),
+                    remoteEtag = null,
+                    syncStatus = SyncStatus.PENDING,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion
+                )
+                notesRepository.saveNote(newNote)
+            }
+            PlumeWidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    fun toggleTask(task: PlumeTaskItem) {
+        viewModelScope.launch {
+            val note = notesRepository.getNoteById(task.noteId) ?: return@launch
+            if (note.isReadOnly) return@launch
+            val doc = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+            val updatedDoc = TasksManager.toggleTaskInDocument(doc, task.blockId, task.itemId)
+            notesRepository.saveNote(
+                note.copy(
+                    content = BlockDocumentCodec.toPlainText(updatedDoc),
+                    documentJson = BlockDocumentCodec.encode(updatedDoc),
+                    schemaVersion = updatedDoc.schemaVersion
+                )
+            )
+            PlumeWidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    fun renameTask(task: PlumeTaskItem, newText: String) {
+        val clean = newText.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val note = notesRepository.getNoteById(task.noteId) ?: return@launch
+            if (note.isReadOnly) return@launch
+            val doc = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+            val updatedDoc = TasksManager.renameTaskInDocument(doc, task.blockId, task.itemId, clean)
+            notesRepository.saveNote(
+                note.copy(
+                    content = BlockDocumentCodec.toPlainText(updatedDoc),
+                    documentJson = BlockDocumentCodec.encode(updatedDoc),
+                    schemaVersion = updatedDoc.schemaVersion
+                )
+            )
+            PlumeWidgetUpdater.refreshAll(appContext)
+        }
+    }
+
+    fun deleteTask(task: PlumeTaskItem) {
+        viewModelScope.launch {
+            val note = notesRepository.getNoteById(task.noteId) ?: return@launch
+            if (note.isReadOnly) return@launch
+            val doc = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+            val updatedDoc = TasksManager.deleteTaskFromDocument(doc, task.blockId, task.itemId)
+            notesRepository.saveNote(
+                note.copy(
+                    content = BlockDocumentCodec.toPlainText(updatedDoc),
+                    documentJson = BlockDocumentCodec.encode(updatedDoc),
+                    schemaVersion = updatedDoc.schemaVersion
+                )
+            )
+            PlumeWidgetUpdater.refreshAll(appContext)
         }
     }
 

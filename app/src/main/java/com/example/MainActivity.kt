@@ -72,7 +72,8 @@ data class EditorRoute(
     val externalUri: String? = null,
     val initialChecklist: Boolean = false,
     val templateId: String? = null,
-    val requestNonce: Long = 0L
+    val requestNonce: Long = 0L,
+    val sectionSlug: String? = null
 )
 
 class MainActivity : FragmentActivity() {
@@ -277,6 +278,7 @@ private fun PlumeRootNavigation(
             ) {
                         composable<NotesRoute> {
                             val homeState by notesVm.uiState.collectAsStateWithLifecycle()
+                            val homeStrings = com.example.ui.theme.LocalPlumeStrings.current
                             NotesHomeScreen(
                                 uiState = homeState,
                                 linkedStickyNotes = linkedStickyNotes,
@@ -344,10 +346,9 @@ private fun PlumeRootNavigation(
                                 onUnpinExternalFile = notesVm::unpinExternalFile,
                                 onRefreshExternalWorkspace = notesVm::refreshExternalWorkspace,
                                 onInlineNoteContentChange = notesVm::updateInlineNoteContent,
-                                onInlineNoteContentAndFormattingChange = notesVm::updateInlineNoteContentAndFormatting,
-                                onInlineNoteFormattingChange = notesVm::updateInlineNoteFormatting,
+                                onInlineNoteDocumentChange = notesVm::updateInlineNoteDocument,
                                 onFlushInlineNoteContent = notesVm::flushInlineNoteContent,
-                                onFlushInlineNoteContentAndFormatting = notesVm::flushInlineNoteContentAndFormatting,
+                                onFlushInlineNoteDocument = notesVm::flushInlineNoteDocument,
                                 onRenameInlineNote = notesVm::renameInlineNote,
                                 onSetInlineNoteType = notesVm::setInlineNoteType,
                                 onSetInlineNoteColor = notesVm::setInlineNoteColor,
@@ -361,7 +362,13 @@ private fun PlumeRootNavigation(
                                 onInlineExternalContentChange = notesVm::updateInlineExternalContent,
                                 onFlushInlineExternalContent = notesVm::flushInlineExternalContent,
                                 onUndoDelete = notesVm::undoDelete,
-                                onClearDeleted = notesVm::clearLastDeleted
+                                onClearDeleted = notesVm::clearLastDeleted,
+                                onAddTask = { text, targetNoteId ->
+                                    notesVm.addTask(text, targetNoteId, homeStrings.features.tasksDefaultNoteTitle)
+                                },
+                                onToggleTask = notesVm::toggleTask,
+                                onRenameTask = notesVm::renameTask,
+                                onDeleteTask = notesVm::deleteTask
                             )
                         }
 
@@ -458,6 +465,9 @@ private fun PlumeRootNavigation(
                                 onSetDefaultNoteType = syncVm::setDefaultNoteType,
                                 onSetSmartPaste = syncVm::setSmartPasteEnabled,
                                 onSetSmartAutoColor = syncVm::setSmartAutoColorEnabled,
+                                onSetDrawingEnabled = syncVm::setDrawingEnabled,
+                                onSetVoiceEnabled = syncVm::setVoiceEnabled,
+                                onSetTasksEnabled = syncVm::setTasksEnabled,
                                 onSetVaultAutoLock = syncVm::setVaultAutoLock,
                                 onSetVaultSecretTrigger = syncVm::setVaultSecretTrigger,
                                 onChangeVaultPassword = syncVm::changeVaultPassword,
@@ -508,7 +518,8 @@ private fun PlumeRootNavigation(
                                         initialType = type,
                                         initialVaulted = route.initialVaulted,
                                         initialChecklist = route.initialChecklist,
-                                        templateId = route.templateId
+                                        templateId = route.templateId,
+                                        initialSectionSlug = route.sectionSlug
                                     )
                                 }
                             }
@@ -529,8 +540,10 @@ private fun PlumeRootNavigation(
                                 },
                                 onTitleChange = editorVm::updateTitle,
                                 onContentChange = editorVm::updateContent,
-                                onContentAndFormattingChange = editorVm::updateContentAndFormatting,
-                                onFormattingChange = editorVm::updateFormattingJson,
+                                onDocumentChange = { doc -> editorVm.updateDocument(doc) },
+                                onToggleMarkdownSourceMode = editorVm::toggleMarkdownSourceMode,
+                                onMarkdownSourceDraftChange = editorVm::updateMarkdownSourceDraft,
+                                onClearSectionNotFound = editorVm::clearSectionNotFoundNotice,
                                 onUndo = editorVm::undo,
                                 onRedo = editorVm::redo,
                                 onAutoColorCheck = {
@@ -544,7 +557,7 @@ private fun PlumeRootNavigation(
                                 onTogglePin = editorVm::togglePin,
                                 onTogglePreview = editorVm::togglePreviewMode,
                                 onToggleChecklistMode = editorVm::toggleChecklistMode,
-                                onToggleCheckbox = editorVm::toggleCheckboxAtLine,
+                                onToggleChecklistItem = editorVm::toggleChecklistItem,
                                 onAddTag = editorVm::addTag,
                                 onRemoveTag = editorVm::removeTag,
                                 onMoveVault = { moveToVault ->
@@ -587,28 +600,57 @@ private fun PlumeRootNavigation(
                                 onClearStatus = editorVm::clearStatusMessage,
                                 imageAttachmentManager = app.imageAttachmentManager,
                                 vaultKey = activeVaultKey,
-                                onAddImagesFromUris = { uris, cursorOffset ->
+                                onAddImagesFromUris = { uris, insertAfterBlockId ->
                                     editorVm.addImagesFromUris(
                                         uris = uris,
                                         addedMsg = strings.imageAddedToast,
                                         errorMsg = strings.imageImportError,
-                                        insertAtCursor = cursorOffset
+                                        insertAfterBlockId = insertAfterBlockId
                                     )
                                 },
                                 onCreateCameraCaptureTarget = editorVm::createCameraCaptureTarget,
-                                onAddCapturedPhotoFile = { file, cursorOffset ->
+                                onAddCapturedPhotoFile = { file, insertAfterBlockId ->
                                     editorVm.addCapturedPhotoFile(
                                         file = file,
                                         addedMsg = strings.imageAddedToast,
                                         errorMsg = strings.imageImportError,
-                                        insertAtCursor = cursorOffset
+                                        insertAfterBlockId = insertAfterBlockId
                                     )
                                 },
+                                onAddAudioFromUri = { uri, insertAfterBlockId ->
+                                    editorVm.addAudioFromUri(
+                                        uri = uri,
+                                        addedMsg = strings.audioAddedToast,
+                                        errorMsg = strings.audioImportError,
+                                        insertAfterBlockId = insertAfterBlockId
+                                    )
+                                },
+                                onAddRecordedAudioFile = { file, durationMs, insertAfterBlockId ->
+                                    editorVm.addRecordedAudioFile(
+                                        file = file,
+                                        durationMs = durationMs,
+                                        addedMsg = strings.audioAddedToast,
+                                        errorMsg = strings.features.voiceRecordingError,
+                                        insertAfterBlockId = insertAfterBlockId
+                                    )
+                                },
+                                onAddOrUpdateDrawing = { existingBlockId, existingAttId, doc, pngBytes, insertAfterBlockId ->
+                                    editorVm.addOrUpdateDrawing(
+                                        existingBlockId = existingBlockId,
+                                        existingAttachmentId = existingAttId,
+                                        drawingDocument = doc,
+                                        previewPngBytes = pngBytes,
+                                        addedMsg = strings.features.drawingAddedToast,
+                                        savedMsg = strings.features.drawingSavedToast,
+                                        errorMsg = strings.features.drawingErrorToast,
+                                        insertAfterBlockId = insertAfterBlockId
+                                    )
+                                },
+                                onLoadDrawingDocument = editorVm::loadDrawingDocument,
                                 onRemoveAttachment = { attId ->
                                     editorVm.removeAttachment(attId, strings.imageRemovedToast)
                                 },
                                 onResizeAttachment = editorVm::resizeAttachment,
-                                onInsertNewlineBeforeOffset = editorVm::insertNewlineAtOffset,
                                 onShareAttachment = editorVm::prepareShareAttachmentIntent,
                                 onToggleArchive = {
                                     editorVm.toggleArchive(
@@ -619,11 +661,18 @@ private fun PlumeRootNavigation(
                                     }
                                 },
                                 linkableNotes = linkableNotes,
-                                onOpenInternalNote = { targetId ->
+                                onJumpToSection = { target ->
+                                    editorVm.jumpToSection(target, strings.sectionNotFoundNotice)
+                                },
+                                onOpenInternalNote = { targetId, targetSlug ->
                                     val exists = linkableNotes.any { it.id == targetId }
                                     if (exists) {
                                         navController.navigate(
-                                            EditorRoute(noteId = targetId, requestNonce = System.currentTimeMillis())
+                                            EditorRoute(
+                                                noteId = targetId,
+                                                sectionSlug = targetSlug,
+                                                requestNonce = System.currentTimeMillis()
+                                            )
                                         )
                                     }
                                     exists

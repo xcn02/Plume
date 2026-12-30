@@ -25,7 +25,9 @@ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -41,9 +43,11 @@ import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.FormatStrikethrough
 import androidx.compose.material.icons.filled.FormatUnderlined
-import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -54,6 +58,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
+import com.example.R
+import com.example.data.model.BlockListStyle
+import com.example.data.model.HeadingBlock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +75,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
@@ -128,6 +141,7 @@ fun MarkdownToolbar(
     onTableRemoveRow: (() -> Unit)? = null,
     onTableRemoveCol: (() -> Unit)? = null,
     onTableDelete: (() -> Unit)? = null,
+    tasksEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -410,8 +424,10 @@ fun MarkdownToolbar(
                     )
                 }
                 if (noteType == NoteType.SIMPLE) {
-                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "simple_btn_checkbox") {
-                        onValueChange(insertLinePrefix(value, "☐ "))
+                    if (tasksEnabled) {
+                        ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "simple_btn_checkbox") {
+                            onValueChange(insertLinePrefix(value, "☐ "))
+                        }
                     }
                     ToolbarIconButton(
                         icon = Icons.Default.FormatBold,
@@ -462,7 +478,7 @@ fun MarkdownToolbar(
                         }
                     )
                     ToolbarIconButton(
-                        icon = Icons.Default.Highlight,
+                        painter = painterResource(R.drawable.ic_highlighter),
                         description = strings.highlightColorLabel,
                         tag = "simple_btn_highlight",
                         selected = openPanel == ToolbarSubPanel.HIGHLIGHT_COLOR || activeSimpleStyle.highlightHex != null,
@@ -547,8 +563,10 @@ fun MarkdownToolbar(
                         )
                     }
                 } else {
-                    ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "md_btn_checkbox") {
-                        onValueChange(insertLinePrefix(value, "- [ ] "))
+                    if (tasksEnabled) {
+                        ToolbarIconButton(Icons.Default.CheckBox, "Case à cocher", "md_btn_checkbox") {
+                            onValueChange(insertLinePrefix(value, "- [ ] "))
+                        }
                     }
                     ToolbarIconButton(Icons.Default.FormatBold, "Gras", "md_btn_bold") {
                         onValueChange(wrapSelection(value, "**", "**", "texte"))
@@ -579,7 +597,7 @@ fun MarkdownToolbar(
                         }
                     )
                     ToolbarIconButton(
-                        icon = Icons.Default.Highlight,
+                        painter = painterResource(R.drawable.ic_highlighter),
                         description = strings.highlightColorLabel,
                         tag = "md_btn_highlight",
                         selected = openPanel == ToolbarSubPanel.HIGHLIGHT_COLOR,
@@ -676,6 +694,444 @@ fun MarkdownToolbar(
 }
 
 @Composable
+fun BlockToolbar(
+    controller: BlockEditorController,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSmartPaste: () -> Unit,
+    onOpenInsertMenu: (() -> Unit)? = null,
+    onAddImage: (() -> Unit)? = null,
+    onAddDrawing: (() -> Unit)? = null,
+    onRecordVoice: (() -> Unit)? = null,
+    onAddAudio: (() -> Unit)? = null,
+    tasksEnabled: Boolean = true,
+    onOpenLinkEditor: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalPlumeStrings.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    var openPanel by remember { mutableStateOf(ToolbarSubPanel.NONE) }
+    val rowScrollState = rememberScrollState()
+    val activeStyle = controller.activeStyle
+    val isInTable = controller.isInTable()
+    var wasInTable by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(isInTable) {
+        if (isInTable && !wasInTable) {
+            rowScrollState.animateScrollTo(rowScrollState.maxValue)
+        }
+        wasInTable = isInTable
+    }
+    val focusedBlock = remember(controller.document, controller.focusTarget) {
+        val bid = controller.focusTarget?.blockId ?: return@remember null
+        controller.document.blocks.firstOrNull { it.id == bid }
+    }
+    val focusedHeadingLevel = (focusedBlock as? HeadingBlock)?.level
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        tonalElevation = 3.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AnimatedVisibility(visible = openPanel != ToolbarSubPanel.NONE) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    when (openPanel) {
+                        ToolbarSubPanel.TEXT_SIZE -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.textSizeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FilterChip(
+                                    selected = focusedHeadingLevel == null && activeStyle.fontScale == null,
+                                    onClick = {
+                                        controller.convertFocusedBlockToParagraph()
+                                        controller.setFontScale(null)
+                                        openPanel = ToolbarSubPanel.NONE
+                                    },
+                                    label = { Text(strings.sizeNormalLabel) },
+                                    modifier = Modifier.testTag("block_btn_normal")
+                                )
+                                (1..6).forEach { lvl ->
+                                    FilterChip(
+                                        selected = focusedHeadingLevel == lvl,
+                                        onClick = {
+                                            controller.convertFocusedBlockOrInsertHeading(lvl)
+                                            openPanel = ToolbarSubPanel.NONE
+                                        },
+                                        label = { Text("${strings.sizeTitleLabel} $lvl") },
+                                        modifier = Modifier.testTag("block_btn_h$lvl")
+                                    )
+                                }
+                                FilterChip(
+                                    selected = activeStyle.fontScale == 0.85f,
+                                    onClick = { controller.setFontScale(0.85f); openPanel = ToolbarSubPanel.NONE },
+                                    label = { Text(strings.sizeSmallLabel) }
+                                )
+                            }
+                        }
+
+                        ToolbarSubPanel.TEXT_COLOR -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.textColorLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                RichPalette.textColors.forEach { preset ->
+                                    val isSelected = activeStyle.textColorHex == preset.hex
+                                    val displayColor = if (preset.hex == null) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        RichTextCodec.parseHexColor(preset.hex, isDark) ?: preset.swatchColor
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(displayColor)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                controller.setTextColor(preset.hex)
+                                                openPanel = ToolbarSubPanel.NONE
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (preset.hex == null) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = preset.labelFr,
+                                                tint = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ToolbarSubPanel.HIGHLIGHT_COLOR -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.highlightColorLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                RichPalette.highlightColors.forEach { preset ->
+                                    val isSelected = activeStyle.highlightHex == preset.hex
+                                    val displayBg = if (preset.hex == null) {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    } else {
+                                        preset.swatchColor
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(displayBg)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 1.dp,
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                controller.setHighlightColor(preset.hex)
+                                                openPanel = ToolbarSubPanel.NONE
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (preset.hex == null) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = preset.labelFr,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ToolbarSubPanel.NONE -> Unit
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rowScrollState)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onOpenInsertMenu != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.AddBox,
+                        description = strings.features.insertMenuAction,
+                        tag = "block_btn_insert_menu",
+                        onClick = onOpenInsertMenu
+                    )
+                }
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    description = strings.undoAction,
+                    tag = "editor_btn_undo",
+                    enabled = canUndo,
+                    onClick = onUndo
+                )
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Filled.Redo,
+                    description = strings.redoAction,
+                    tag = "editor_btn_redo",
+                    enabled = canRedo,
+                    onClick = onRedo
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.ContentPaste,
+                    description = strings.smartPasteActionLabel,
+                    tag = "editor_btn_smart_paste",
+                    onClick = onSmartPaste
+                )
+                if (onAddImage != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.AddPhotoAlternate,
+                        description = strings.addImageAction,
+                        tag = "editor_btn_add_image",
+                        onClick = onAddImage
+                    )
+                }
+                if (onAddDrawing != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.Brush,
+                        description = strings.features.addDrawingAction,
+                        tag = "block_btn_drawing",
+                        onClick = onAddDrawing
+                    )
+                }
+                if (onRecordVoice != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.Mic,
+                        description = strings.features.recordVoiceNoteAction,
+                        tag = "block_btn_voice",
+                        onClick = onRecordVoice
+                    )
+                } else if (onAddAudio != null) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.GraphicEq,
+                        description = strings.addAudioAction,
+                        tag = "block_btn_audio",
+                        onClick = onAddAudio
+                    )
+                }
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatSize,
+                    description = strings.textSizeLabel,
+                    tag = "block_btn_size",
+                    selected = openPanel == ToolbarSubPanel.TEXT_SIZE ||
+                        focusedHeadingLevel != null ||
+                        (activeStyle.fontScale != null && activeStyle.fontScale != 1.0f),
+                    onClick = {
+                        openPanel = if (openPanel == ToolbarSubPanel.TEXT_SIZE) ToolbarSubPanel.NONE else ToolbarSubPanel.TEXT_SIZE
+                    }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatBold,
+                    description = "Gras",
+                    tag = "block_btn_bold",
+                    selected = activeStyle.bold,
+                    onClick = controller::toggleBold
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatItalic,
+                    description = "Italique",
+                    tag = "block_btn_italic",
+                    selected = activeStyle.italic,
+                    onClick = controller::toggleItalic
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatUnderlined,
+                    description = "Souligné",
+                    tag = "block_btn_underline",
+                    selected = activeStyle.underline,
+                    onClick = controller::toggleUnderline
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatStrikethrough,
+                    description = "Barré",
+                    tag = "block_btn_strike",
+                    selected = activeStyle.strikethrough,
+                    onClick = controller::toggleStrike
+                )
+                ToolbarColorButton(
+                    accentHex = activeStyle.textColorHex,
+                    isDark = isDark,
+                    description = strings.textColorLabel,
+                    tag = "block_btn_textcolor",
+                    selected = openPanel == ToolbarSubPanel.TEXT_COLOR,
+                    onClick = {
+                        openPanel = if (openPanel == ToolbarSubPanel.TEXT_COLOR) ToolbarSubPanel.NONE else ToolbarSubPanel.TEXT_COLOR
+                    }
+                )
+                ToolbarIconButton(
+                    painter = painterResource(R.drawable.ic_highlighter),
+                    description = strings.highlightColorLabel,
+                    tag = "block_btn_highlight",
+                    selected = openPanel == ToolbarSubPanel.HIGHLIGHT_COLOR || activeStyle.highlightHex != null,
+                    onClick = {
+                        openPanel = if (openPanel == ToolbarSubPanel.HIGHLIGHT_COLOR) ToolbarSubPanel.NONE else ToolbarSubPanel.HIGHLIGHT_COLOR
+                    }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatClear,
+                    description = strings.clearFormattingLabel,
+                    tag = "block_btn_clear",
+                    onClick = controller::clearFormatting
+                )
+                if (tasksEnabled) {
+                    ToolbarIconButton(
+                        icon = Icons.Default.CheckBox,
+                        description = strings.checklistModeLabel,
+                        tag = "block_btn_checkbox",
+                        onClick = { controller.toggleListBlock(BlockListStyle.CHECKLIST) }
+                    )
+                }
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                    description = "Liste",
+                    tag = "block_btn_list",
+                    onClick = { controller.toggleListBlock(BlockListStyle.BULLET) }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatListNumbered,
+                    description = "Liste numérotée",
+                    tag = "block_btn_numlist",
+                    onClick = { controller.toggleListBlock(BlockListStyle.ORDERED) }
+                )
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Filled.FormatIndentIncrease,
+                    description = "Indenter",
+                    tag = "block_btn_indent",
+                    onClick = { controller.adjustFocusedListIndent(1) }
+                )
+                ToolbarIconButton(
+                    icon = Icons.AutoMirrored.Filled.FormatIndentDecrease,
+                    description = "Désindenter",
+                    tag = "block_btn_outdent",
+                    onClick = { controller.adjustFocusedListIndent(-1) }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.FormatQuote,
+                    description = "Citation",
+                    tag = "block_btn_quote",
+                    onClick = controller::toggleQuoteBlock
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.Lightbulb,
+                    description = strings.calloutInfoLabel,
+                    tag = "block_btn_callout",
+                    onClick = { controller.toggleCalloutBlock() }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.Code,
+                    description = "Code en ligne",
+                    tag = "block_btn_code",
+                    selected = activeStyle.code,
+                    onClick = controller::toggleCode
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.DataObject,
+                    description = strings.codeBlockLabel,
+                    tag = "block_btn_codeblock",
+                    onClick = controller::insertCodeBlock
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.TableChart,
+                    description = if (isInTable) "Tableau actif" else "Insérer un tableau",
+                    tag = "block_btn_table",
+                    selected = isInTable,
+                    onClick = {
+                        if (!isInTable) {
+                            controller.insertDefaultTable()
+                        }
+                    }
+                )
+                if (isInTable) {
+                    val activeTableId = controller.activeTableBlock()?.id
+                    ContextualTableButtons(
+                        canRemoveRow = controller.canRemoveTableRow(),
+                        canRemoveCol = controller.canRemoveTableCol(),
+                        onAddRow = { controller.addTableRow(activeTableId) },
+                        onAddCol = { controller.addTableCol(activeTableId) },
+                        onRemoveRow = { controller.removeLastTableRow(activeTableId) },
+                        onRemoveCol = { controller.removeLastTableCol(activeTableId) },
+                        onDeleteTable = if (activeTableId != null) {
+                            { controller.deleteBlock(activeTableId) }
+                        } else null
+                    )
+                }
+                ToolbarIconButton(
+                    icon = Icons.Default.HorizontalRule,
+                    description = strings.dividerLabel,
+                    tag = "block_btn_divider",
+                    onClick = controller::insertDividerBlock
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.AccessTime,
+                    description = "Date/Heure",
+                    tag = "block_btn_time",
+                    onClick = {
+                        val stamp = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+                        controller.insertTimestamp(stamp)
+                    }
+                )
+                ToolbarIconButton(
+                    icon = Icons.Default.Link,
+                    description = if (controller.activeLink != null) strings.editLinkAction else strings.insertLinkAction,
+                    tag = "block_btn_link",
+                    selected = controller.activeLink != null,
+                    onClick = onOpenLinkEditor
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ToolbarTextButton(
     label: String,
     tag: String,
@@ -723,6 +1179,35 @@ private fun ToolbarIconButton(
             .testTag(tag)
     ) {
         Icon(imageVector = icon, contentDescription = description)
+    }
+}
+
+@Composable
+private fun ToolbarIconButton(
+    painter: Painter,
+    description: String,
+    tag: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        colors = if (selected) {
+            IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        } else {
+            IconButtonDefaults.filledTonalIconButtonColors()
+        },
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(tag)
+    ) {
+        Icon(painter = painter, contentDescription = description, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -988,11 +1473,15 @@ fun DetectedLinkBar(
     onOpenUrl: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
     onEditLink: ((DetectedLink) -> Unit)? = null,
+    resolveLinkDisplay: ((String) -> String?)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
     AnimatedVisibility(visible = link != null, modifier = modifier) {
         if (link != null) {
+            val resolvedSubtitle = remember(link.url, resolveLinkDisplay) {
+                resolveLinkDisplay?.invoke(link.url) ?: link.url
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1018,7 +1507,7 @@ fun DetectedLinkBar(
                         modifier = Modifier.size(18.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        if (link.label.isNotBlank() && link.label != link.url) {
+                        if (link.label.isNotBlank() && link.label != resolvedSubtitle) {
                             Text(
                                 text = link.label,
                                 style = MaterialTheme.typography.labelMedium,
@@ -1029,7 +1518,7 @@ fun DetectedLinkBar(
                             )
                         }
                         Text(
-                            text = link.url,
+                            text = resolvedSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -1095,15 +1584,48 @@ fun InsertEditLinkDialog(
     onConfirm: (label: String, url: String) -> Unit,
     onRemove: (() -> Unit)? = null,
     linkableNotes: List<Note> = emptyList(),
+    currentNote: Note? = null,
     currentNoteId: String? = null,
     isFrench: Boolean = true
 ) {
     val strings = LocalPlumeStrings.current
     var label by remember(initialLabel) { mutableStateOf(initialLabel) }
     var url by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var pickInternalTab by remember { mutableStateOf(false) }
+    var labelManuallyEdited by remember(initialLabel) { mutableStateOf(initialLabel.isNotBlank()) }
+    var pickInternalTab by remember(initialUrl) {
+        mutableStateOf(InternalLinkHelper.isInternalLink(initialUrl))
+    }
     var pickerQuery by remember { mutableStateOf("") }
+    var expandedNotes by remember(currentNoteId) {
+        mutableStateOf(if (currentNoteId != null) setOf(currentNoteId) else emptySet())
+    }
     val validUrl = remember(url) { LinkDetectorHelper.normalizeUserLinkInput(url) }
+
+    val orderedCandidates = remember(linkableNotes, currentNote, currentNoteId) {
+        val list = mutableListOf<Note>()
+        val resolvedCurrent = currentNote?.takeIf { !it.id.startsWith("ext_") }
+            ?: linkableNotes.firstOrNull { it.id == currentNoteId }
+        if (resolvedCurrent != null) {
+            list.add(resolvedCurrent)
+        }
+        linkableNotes.forEach { n ->
+            if (n.id != resolvedCurrent?.id) list.add(n)
+        }
+        list
+    }
+
+    val selectedInternal = remember(url) { InternalLinkHelper.parseLink(url) }
+    val selectedTargetSummary = remember(selectedInternal, orderedCandidates, isFrench) {
+        val parsed = selectedInternal ?: return@remember null
+        val targetNote = orderedCandidates.firstOrNull { it.id == parsed.noteId }
+            ?: return@remember if (isFrench) "Note interne" else "Internal note"
+        val noteTitle = targetNote.title.ifBlank { if (isFrench) "Sans titre" else "Untitled" }
+        val sectionTitle = parsed.targetId?.let { targetId ->
+            val headings = InternalLinkHelper.extractHeadings(targetNote)
+            headings.firstOrNull { it.blockId == targetId || it.slug == targetId }?.text ?: targetId
+        }
+        if (sectionTitle != null) "$noteTitle › $sectionTitle" else noteTitle
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1112,7 +1634,7 @@ fun InsertEditLinkDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (linkableNotes.isNotEmpty()) {
+                if (orderedCandidates.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !pickInternalTab,
@@ -1131,7 +1653,10 @@ fun InsertEditLinkDialog(
                 if (!pickInternalTab) {
                     OutlinedTextField(
                         value = label,
-                        onValueChange = { label = it },
+                        onValueChange = {
+                            label = it
+                            labelManuallyEdited = it.isNotBlank()
+                        },
                         label = { Text(strings.linkLabelHint) },
                         singleLine = true,
                         modifier = Modifier
@@ -1151,7 +1676,7 @@ fun InsertEditLinkDialog(
                     OutlinedTextField(
                         value = pickerQuery,
                         onValueChange = { pickerQuery = it },
-                        label = { Text(strings.searchHint) },
+                        label = { Text(if (isFrench) "Chercher une note ou section…" else "Search a note or section…") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1162,58 +1687,202 @@ fun InsertEditLinkDialog(
                             .fillMaxWidth()
                             .heightIn(max = 220.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val q = pickerQuery.trim()
-                        val filtered = linkableNotes.filter { n ->
-                            q.isEmpty() || n.title.contains(q, ignoreCase = true) || n.content.contains(q, ignoreCase = true)
-                        }.take(25)
-                        filtered.forEach { candidate ->
+                        val candidatePairs = remember(orderedCandidates, q) {
+                            orderedCandidates.mapNotNull { candidate ->
+                                val headings = InternalLinkHelper.extractHeadings(candidate)
+                                if (q.isEmpty()) {
+                                    candidate to headings
+                                } else {
+                                    val matchesNote = candidate.title.contains(q, ignoreCase = true) ||
+                                        candidate.content.contains(q, ignoreCase = true)
+                                    val matchingHeadings = headings.filter { it.text.contains(q, ignoreCase = true) }
+                                    when {
+                                        matchingHeadings.isNotEmpty() -> candidate to matchingHeadings
+                                        matchesNote -> candidate to headings
+                                        else -> null
+                                    }
+                                }
+                            }.take(25)
+                        }
+                        if (candidatePairs.isEmpty()) {
+                            Text(
+                                text = if (isFrench) "Aucune note correspondante." else "No matching notes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        candidatePairs.forEach { (candidate, headings) ->
+                            val isCurrent = candidate.id == currentNoteId
                             val titleLabel = candidate.title.ifBlank { if (isFrench) "Sans titre" else "Untitled" }
-                            val headings = remember(candidate.content) { InternalLinkHelper.extractHeadings(candidate.content) }
+                            val isNoteSelected = selectedInternal?.noteId == candidate.id && selectedInternal.targetId == null
+                            val isExpanded = q.isNotEmpty() || isCurrent || expandedNotes.contains(candidate.id) ||
+                                selectedInternal?.noteId == candidate.id
+
                             Surface(
-                                onClick = {
-                                    label = titleLabel
-                                    url = InternalLinkHelper.buildLink(candidate.id)
-                                    pickInternalTab = false
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isNoteSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                 },
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                border = if (isNoteSelected) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                } else null,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = if (candidate.id == currentNoteId) {
-                                        "$titleLabel (${if (isFrench) "cette note" else "this note"})"
-                                    } else titleLabel,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                )
-                            }
-                            headings.forEach { heading ->
-                                Surface(
-                                    onClick = {
-                                        label = "$titleLabel § ${heading.text}"
-                                        url = InternalLinkHelper.buildLink(candidate.id, heading.slug)
-                                        pickInternalTab = false
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.Transparent,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 14.dp)
+                                        .clickable {
+                                            val nextUrl = InternalLinkHelper.buildLink(candidate.id)
+                                            url = nextUrl
+                                            if (!labelManuallyEdited) {
+                                                label = titleLabel
+                                            }
+                                        }
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${"#".repeat(heading.level.coerceAtMost(3))} ${heading.text}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    Icon(
+                                        imageVector = Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isCurrent) {
+                                                "$titleLabel • ${if (isFrench) "Cette note" else "This note"}"
+                                            } else titleLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (headings.isNotEmpty() && !isExpanded) {
+                                            Text(
+                                                text = if (isFrench) "${headings.size} section(s)" else "${headings.size} section(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    if (headings.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                expandedNotes = if (expandedNotes.contains(candidate.id)) {
+                                                    expandedNotes - candidate.id
+                                                } else {
+                                                    expandedNotes + candidate.id
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                contentDescription = if (isFrench) "Afficher les sections" else "Show sections",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+
+                            if (isExpanded && headings.isNotEmpty()) {
+                                headings.forEach { heading ->
+                                    val isSectionSelected = selectedInternal?.noteId == candidate.id &&
+                                        (selectedInternal.targetId == heading.blockId || selectedInternal.targetId == heading.slug)
+                                    val indentDp = ((heading.level - 1).coerceIn(0, 3) * 8 + 12).dp
+                                    Surface(
+                                        onClick = {
+                                            url = InternalLinkHelper.buildLink(candidate.id, heading.blockId)
+                                            if (!labelManuallyEdited) {
+                                                label = if (isCurrent) heading.text else "$titleLabel › ${heading.text}"
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSectionSelected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                        },
+                                        border = if (isSectionSelected) {
+                                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                        } else null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = indentDp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = "H${heading.level}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = heading.text,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (isSectionSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isSectionSelected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedTargetSummary != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isFrench) "Cible : $selectedTargetSummary" else "Target: $selectedTargetSummary",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                OutlinedTextField(
+                                    value = label,
+                                    onValueChange = {
+                                        label = it
+                                        labelManuallyEdited = it.isNotBlank()
+                                    },
+                                    label = { Text(strings.linkLabelHint) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("link_dialog_internal_label_input")
+                                )
                             }
                         }
                     }
@@ -1241,7 +1910,7 @@ fun InsertEditLinkDialog(
         confirmButton = {
             Button(
                 onClick = { if (validUrl != null) onConfirm(label, validUrl) },
-                enabled = !pickInternalTab && validUrl != null,
+                enabled = validUrl != null,
                 modifier = Modifier.testTag("link_dialog_confirm_btn")
             ) {
                 Text(strings.applyAction)

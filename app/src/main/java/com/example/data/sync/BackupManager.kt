@@ -15,7 +15,7 @@ import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
 import com.example.data.model.PinnedExternalFile
 import com.example.data.model.SyncStatus
-import com.example.ui.components.RichTextCodec
+import com.example.ui.components.BlockDocumentCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -75,12 +75,14 @@ class BackupManager(
                         if (!note.isVaulted && imageAttachmentManager != null && note.attachmentsJson.isNotBlank()) {
                             val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
                             for (att in attachments) {
-                                val entryName = "${ImageAttachmentManager.ASSETS_SUBFOLDER}/${att.storageFilename()}"
-                                val bytes = imageAttachmentManager.readStoredBytes(att) ?: continue
-                                if (writtenZipEntries.add(entryName)) {
-                                    zip.putNextEntry(ZipEntry(entryName))
-                                    zip.write(bytes)
-                                    zip.closeEntry()
+                                for (storageName in att.storageFilenames()) {
+                                    val entryName = "${ImageAttachmentManager.ASSETS_SUBFOLDER}/$storageName"
+                                    val bytes = imageAttachmentManager.readStoredBytesForStorageName(storageName) ?: continue
+                                    if (writtenZipEntries.add(entryName)) {
+                                        zip.putNextEntry(ZipEntry(entryName))
+                                        zip.write(bytes)
+                                        zip.closeEntry()
+                                    }
                                 }
                             }
                         }
@@ -270,6 +272,7 @@ class BackupManager(
         if (note.attachments.isEmpty()) return emptyMap()
         val result = linkedMapOf<String, NoteExportFormatter.RtfImagePayload>()
         for (att in note.attachments) {
+            if (att.mediaType == com.example.data.model.MediaKind.AUDIO) continue
             val bytes = manager.loadPlainBytes(att, vaultKey) ?: continue
             var width = att.width
             var height = att.height
@@ -372,114 +375,148 @@ class BackupManager(
         canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
         y += 16f
 
-        val richSpans = if (note.type == NoteType.SIMPLE) {
-            RichTextCodec.decodeSpans(note.formattingJson)
-        } else {
-            emptyList()
+        val doc = NoteExportFormatter.resolveDocument(note)
+        val hlPaint = android.graphics.Paint()
+
+        fun drawStyledRuns(runs: List<com.example.data.model.TextRun>, baseFontSize: Float = 12f, indentPx: Float = 0f, baseColor: Int = bodyPaint.color) {
+            if (runs.isEmpty()) {
+                y += baseFontSize * 1.15f
+                return
+            }
+            val lineStep = (baseFontSize * 1.42f).coerceAtLeast(16f)
+            var x = margin + indentPx
+            ensureSpace(lineStep)
+            for (run in runs) {
+                if (run.text.isEmpty()) continue
+                val m = run.marks
+                val segPaint = android.graphics.Paint(bodyPaint).apply {
+                    color = baseColor
+                    isFakeBoldText = m.bold
+                    textSkewX = if (m.italic) -0.22f else 0f
+                    isUnderlineText = m.underline || m.link != null
+                    isStrikeThruText = m.strikethrough
+                    textSize = baseFontSize * (m.fontScale ?: 1.0f).coerceIn(0.8f, 1.8f)
+                    if (!m.textColor.isNullOrBlank()) {
+                        runCatching { color = android.graphics.Color.parseColor(m.textColor) }
+                    } else if (m.link != null) {
+                        color = android.graphics.Color.rgb(193, 78, 34)
+                    }
+                }
+                val subLines = run.text.split('\n')
+                subLines.forEachIndexed { lineIdx, partText ->
+                    if (lineIdx > 0) {
+                        x = margin + indentPx
+                        y += lineStep
+                        ensureSpace(lineStep)
+                    }
+                    var idx = 0
+                    while (idx < partText.length) {
+                        val avail = (pageWidth - margin - x).coerceAtLeast(30f)
+                        var count = segPaint.breakText(partText, idx, partText.length, true, avail, null)
+                        if (count <= 0 && x > margin + indentPx) {
+                            x = margin + indentPx
+                            y += lineStep
+                            ensureSpace(lineStep)
+                            count = segPaint.breakText(partText, idx, partText.length, true, (maxWidth - indentPx).coerceAtLeast(40f), null)
+                        }
+                        count = count.coerceAtLeast(1)
+                        val chunk = partText.substring(idx, idx + count)
+                        val w = segPaint.measureText(chunk)
+                        if (!m.highlightColor.isNullOrBlank()) {
+                            runCatching {
+                                hlPaint.color = android.graphics.Color.parseColor(m.highlightColor)
+                                hlPaint.alpha = 135
+                                canvas.drawRect(x, y - segPaint.textSize, x + w, y + 3f, hlPaint)
+                            }
+                        }
+                        canvas.drawText(chunk, x, y, segPaint)
+                        x += w
+                        idx += count
+                        if (idx < partText.length) {
+                            x = margin + indentPx
+                            y += lineStep
+                            ensureSpace(lineStep)
+                        }
+                    }
+                }
+            }
+            y += lineStep
         }
 
-        if (note.type == NoteType.SIMPLE && richSpans.isNotEmpty()) {
-            val hlPaint = android.graphics.Paint()
-            var charOffset = 0
-            for (rawLine in note.content.split('\n')) {
-                val lineStart = charOffset
-                val lineEnd = lineStart + rawLine.length
-                val lineSpans = richSpans.filter { it.start < lineEnd && it.end > lineStart }
-                val lineScale = (lineSpans.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f).coerceIn(0.8f, 1.8f)
-                val lineStep = 17f * lineScale
-                if (rawLine.isEmpty()) {
-                    y += lineStep * 0.6f
-                } else {
-                    ensureSpace(lineStep)
-                    var x = margin
-                    val cuts = sortedSetOf(lineStart, lineEnd)
-                    for (sp in lineSpans) {
-                        cuts.add(sp.start.coerceIn(lineStart, lineEnd))
-                        cuts.add(sp.end.coerceIn(lineStart, lineEnd))
+        for (block in doc.blocks) {
+            when (block) {
+                is com.example.data.model.ParagraphBlock -> drawStyledRuns(block.runs)
+                is com.example.data.model.HeadingBlock -> {
+                    y += 4f
+                    val size = when (block.level.coerceIn(1, 6)) {
+                        1 -> 17f
+                        2 -> 15f
+                        3 -> 13.5f
+                        else -> 12.5f
                     }
-                    val pts = cuts.toList()
-                    for (i in 0 until pts.size - 1) {
-                        val s = pts[i]
-                        val e = pts[i + 1]
-                        if (e <= s) continue
-                        val chunk = note.content.substring(s, e)
-                        val active = lineSpans.filter { it.start <= s && it.end >= e }
-                        val segPaint = android.graphics.Paint(bodyPaint).apply {
-                            isFakeBoldText = active.any { it.bold }
-                            textSkewX = if (active.any { it.italic }) -0.22f else 0f
-                            isUnderlineText = active.any { it.underline }
-                            isStrikeThruText = active.any { it.strikethrough }
-                            val scale = active.mapNotNull { it.fontScale }.maxOrNull() ?: 1.0f
-                            textSize = 12f * scale.coerceIn(0.8f, 1.8f)
-                            val hex = active.lastOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
-                            if (!hex.isNullOrBlank()) {
-                                runCatching { color = android.graphics.Color.parseColor(hex) }
-                            }
-                        }
-                        val hlHex = active.lastOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
-                        var idx = 0
-                        while (idx < chunk.length) {
-                            val avail = (pageWidth - margin - x).coerceAtLeast(30f)
-                            var count = segPaint.breakText(chunk, idx, chunk.length, true, avail, null)
-                            if (count <= 0 && x > margin) {
-                                x = margin
-                                y += lineStep
-                                ensureSpace(lineStep)
-                                count = segPaint.breakText(chunk, idx, chunk.length, true, maxWidth, null)
-                            }
-                            count = count.coerceAtLeast(1)
-                            val part = chunk.substring(idx, idx + count)
-                            val w = segPaint.measureText(part)
-                            if (!hlHex.isNullOrBlank()) {
-                                runCatching {
-                                    hlPaint.color = android.graphics.Color.parseColor(hlHex)
-                                    hlPaint.alpha = 135
-                                    canvas.drawRect(x, y - segPaint.textSize, x + w, y + 3f, hlPaint)
-                                }
-                            }
-                            canvas.drawText(part, x, y, segPaint)
-                            x += w
-                            idx += count
-                            if (idx < chunk.length) {
-                                x = margin
-                                y += lineStep
-                                ensureSpace(lineStep)
-                            }
-                        }
-                    }
-                    y += lineStep
+                    drawStyledRuns(
+                        block.runs.map { it.copy(marks = it.marks.copy(bold = true)) },
+                        baseFontSize = size,
+                        baseColor = android.graphics.Color.rgb(193, 78, 34)
+                    )
                 }
-                charOffset = lineEnd + 1
-            }
-        } else {
-            for (rawLine in note.content.lines()) {
-                val trimmed = rawLine.trimStart()
-                when {
-                    trimmed.startsWith("# ") -> {
-                        y += 4f
-                        drawWrapped(trimmed.removePrefix("# "), headingPaint.apply { textSize = 16f }, 22f)
+                is com.example.data.model.ListBlock -> {
+                    block.items.forEachIndexed { idx, item ->
+                        val indentPx = item.indent.coerceIn(0, 4) * 14f
+                        val prefix = when (block.style) {
+                            com.example.data.model.BlockListStyle.CHECKLIST -> if (item.checked) "☑ " else "☐ "
+                            com.example.data.model.BlockListStyle.ORDERED -> "${idx + 1}. "
+                            com.example.data.model.BlockListStyle.BULLET -> "• "
+                        }
+                        drawStyledRuns(
+                            listOf(com.example.data.model.TextRun(text = prefix)) + item.runs,
+                            indentPx = indentPx
+                        )
                     }
-                    trimmed.startsWith("## ") -> {
-                        y += 3f
-                        drawWrapped(trimmed.removePrefix("## "), headingPaint.apply { textSize = 14.5f }, 20f)
+                }
+                is com.example.data.model.TableBlock -> {
+                    for (row in block.rows) {
+                        val rowText = row.cells.joinToString(" | ") { BlockDocumentCodec.runsPlainText(it.runs).trim() }
+                        drawWrapped(rowText, if (row.isHeader) android.graphics.Paint(bodyPaint).apply { isFakeBoldText = true } else bodyPaint, 17f)
                     }
-                    trimmed.startsWith("### ") -> {
-                        y += 2f
-                        drawWrapped(trimmed.removePrefix("### "), headingPaint.apply { textSize = 13f }, 18f)
+                    y += 4f
+                }
+                is com.example.data.model.QuoteBlock -> {
+                    drawStyledRuns(block.runs, indentPx = 14f, baseColor = android.graphics.Color.rgb(95, 90, 82))
+                }
+                is com.example.data.model.CalloutBlock -> {
+                    val tag = when (block.tone) {
+                        com.example.data.model.CalloutTone.WARNING -> "⚠ "
+                        com.example.data.model.CalloutTone.TIP -> "💡 "
+                        com.example.data.model.CalloutTone.INFO -> "ℹ "
                     }
-                    trimmed == "---" || trimmed == "***" || trimmed == "──────────" -> {
-                        ensureSpace(14f)
-                        canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
-                        y += 14f
+                    drawStyledRuns(
+                        listOf(com.example.data.model.TextRun(text = tag)) + block.runs,
+                        indentPx = 12f
+                    )
+                }
+                is com.example.data.model.CodeBlock -> {
+                    val codePaint = android.graphics.Paint(bodyPaint).apply {
+                        typeface = android.graphics.Typeface.MONOSPACE
+                        textSize = 10.5f
                     }
-                    else -> {
-                        val cleaned = rawLine
-                            .replace(Regex("""</?(?:u|small|big|span[^>]*|mark[^>]*)>"""), "")
-                            .replace("**", "")
-                            .replace("~~", "")
-                            .replace("==", "")
-                        drawWrapped(cleaned, bodyPaint, 17f)
+                    for (line in block.code.lines()) {
+                        drawWrapped(line, codePaint, 15f)
                     }
+                }
+                is com.example.data.model.DividerBlock -> {
+                    ensureSpace(14f)
+                    canvas.drawLine(margin, y, pageWidth - margin, y, dividerPaint)
+                    y += 14f
+                }
+                is com.example.data.model.ImageBlock -> {
+                    drawWrapped("[Image: ${block.caption.ifBlank { block.filename }}]", metaPaint, 15f)
+                }
+                is com.example.data.model.AudioBlock -> {
+                    drawWrapped("🎵 ${block.title.ifBlank { block.filename }}", metaPaint, 15f)
+                }
+                is com.example.data.model.DrawingBlock -> {
+                    drawWrapped("✏️ ${block.title.ifBlank { "Dessin" }}", metaPaint, 15f)
                 }
             }
         }

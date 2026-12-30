@@ -373,24 +373,30 @@ class SyncOrchestrator(
                 if (note.isVaulted) continue
                 val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
                 for (att in attachments) {
-                    val storageName = att.storageFilename()
-                    add(storageName)
-                    if (storageName !in remoteAssetNames && manager.hasLocalFile(att)) {
-                        val bytes = manager.readStoredBytes(att) ?: continue
-                        webDavClient.uploadBinaryFile(
-                            config,
-                            ImageAttachmentManager.ASSETS_SUBFOLDER,
-                            storageName,
-                            bytes,
+                    for (storageName in att.storageFilenames()) {
+                        add(storageName)
+                        val mime = if (storageName.contains(".plumedraw")) {
+                            "application/json"
+                        } else {
                             att.mimeType.ifBlank { "image/jpeg" }
-                        ).onSuccess { remoteAssetNames.add(storageName) }
-                    } else if (storageName in remoteAssetNames && !manager.hasLocalFile(att)) {
-                        webDavClient.downloadBinaryFile(
-                            config,
-                            ImageAttachmentManager.ASSETS_SUBFOLDER,
-                            storageName
-                        ).onSuccess { bytes ->
-                            manager.writeSyncedBytes(storageName, bytes)
+                        }
+                        if (storageName !in remoteAssetNames && manager.hasLocalStorageFile(storageName)) {
+                            val bytes = manager.readStoredBytesForStorageName(storageName) ?: continue
+                            webDavClient.uploadBinaryFile(
+                                config,
+                                ImageAttachmentManager.ASSETS_SUBFOLDER,
+                                storageName,
+                                bytes,
+                                mime
+                            ).onSuccess { remoteAssetNames.add(storageName) }
+                        } else if (storageName in remoteAssetNames && !manager.hasLocalStorageFile(storageName)) {
+                            webDavClient.downloadBinaryFile(
+                                config,
+                                ImageAttachmentManager.ASSETS_SUBFOLDER,
+                                storageName
+                            ).onSuccess { bytes ->
+                                manager.writeSyncedBytes(storageName, bytes)
+                            }
                         }
                     }
                 }
@@ -579,22 +585,28 @@ class SyncOrchestrator(
                 if (note.isVaulted) continue
                 val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
                 for (att in attachments) {
-                    val storageName = att.storageFilename()
-                    add(storageName)
-                    val remoteItem = remoteByName[storageName]
-                    if (remoteItem == null && manager.hasLocalFile(att)) {
-                        val bytes = manager.readStoredBytes(att) ?: continue
-                        driveClient.uploadOrUpdateBinaryFile(
-                            accessToken = accessToken,
-                            folderId = assetsFolderId,
-                            existingFileId = null,
-                            filename = storageName,
-                            bytes = bytes,
-                            mimeType = att.mimeType.ifBlank { "image/jpeg" }
-                        )
-                    } else if (remoteItem != null && !manager.hasLocalFile(att)) {
-                        driveClient.downloadBinaryFile(accessToken, remoteItem.id).onSuccess { bytes ->
-                            manager.writeSyncedBytes(storageName, bytes)
+                    for (storageName in att.storageFilenames()) {
+                        add(storageName)
+                        val remoteItem = remoteByName[storageName]
+                        val mime = if (storageName.contains(".plumedraw")) {
+                            "application/json"
+                        } else {
+                            att.mimeType.ifBlank { "image/jpeg" }
+                        }
+                        if (remoteItem == null && manager.hasLocalStorageFile(storageName)) {
+                            val bytes = manager.readStoredBytesForStorageName(storageName) ?: continue
+                            driveClient.uploadOrUpdateBinaryFile(
+                                accessToken = accessToken,
+                                folderId = assetsFolderId,
+                                existingFileId = null,
+                                filename = storageName,
+                                bytes = bytes,
+                                mimeType = mime
+                            )
+                        } else if (remoteItem != null && !manager.hasLocalStorageFile(storageName)) {
+                            driveClient.downloadBinaryFile(accessToken, remoteItem.id).onSuccess { bytes ->
+                                manager.writeSyncedBytes(storageName, bytes)
+                            }
                         }
                     }
                 }

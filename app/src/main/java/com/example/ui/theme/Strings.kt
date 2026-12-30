@@ -270,7 +270,23 @@ data class EditorRichStrings(
     val removeLinkAction: String = "Retirer le lien",
     val linkLabelHint: String = "Texte affiché",
     val linkUrlHint: String = "Adresse (ex. google.com)",
-    val applyAction: String = "Appliquer"
+    val applyAction: String = "Appliquer",
+    val markdownSourceModeLabel: String = "Convertir en source Markdown",
+    val visualEditorModeLabel: String = "Revenir à l'éditeur visuel",
+    val addAudioAction: String = "Ajouter un audio",
+    val audioAddedToast: String = "Audio ajouté",
+    val audioRemovedToast: String = "Audio supprimé",
+    val audioImportError: String = "Impossible d'importer l'audio",
+    val audioBlockLabel: String = "Audio",
+    val calloutInfoLabel: String = "Info",
+    val calloutWarningLabel: String = "Attention",
+    val calloutTipLabel: String = "Astuce",
+    val codeBlockLabel: String = "Bloc de code",
+    val dividerLabel: String = "Séparateur",
+    val moveBlockUp: String = "Monter le bloc",
+    val moveBlockDown: String = "Descendre le bloc",
+    val deleteBlock: String = "Supprimer le bloc",
+    val sectionNotFoundNotice: String = "Section cible introuvable ou supprimée"
 )
 
 @Immutable
@@ -346,6 +362,68 @@ data class WidgetTemplateStrings(
 )
 
 @Immutable
+data class FeaturesStrings(
+    val featuresTitle: String,
+    val featuresSubtitle: String,
+    val featureDrawingTitle: String,
+    val featureDrawingDesc: String,
+    val featureVoiceTitle: String,
+    val featureVoiceDesc: String,
+    val featureTasksTitle: String,
+    val featureTasksDesc: String,
+    val insertMenuAction: String,
+    val addDrawingAction: String,
+    val editDrawingAction: String,
+    val deleteDrawingAction: String,
+    val drawingEditorTitle: String,
+    val drawingPenLabel: String,
+    val drawingPencilLabel: String,
+    val drawingHighlighterLabel: String,
+    val drawingEraserLabel: String,
+    val drawingGridLabel: String,
+    val drawingClearAction: String,
+    val drawingClearConfirmTitle: String,
+    val drawingClearConfirmMessage: String,
+    val drawingDoneAction: String,
+    val drawingColorLabel: String,
+    val drawingStrokeLabel: String,
+    val drawingAddedToast: String,
+    val drawingSavedToast: String,
+    val drawingRemovedToast: String,
+    val drawingErrorToast: String,
+    val drawingLabel: String,
+    val recordVoiceNoteAction: String,
+    val addAudioFileInsteadAction: String,
+    val voiceRecordingLabel: String,
+    val voicePausedLabel: String,
+    val voicePauseAction: String,
+    val voiceResumeAction: String,
+    val voiceDiscardAction: String,
+    val voiceStopAndSaveAction: String,
+    val voiceMicPermissionDenied: String,
+    val voiceRecordingError: String,
+    val voiceOfflineHint: String,
+    val voiceRenameAction: String,
+    val voiceTitleHint: String,
+    val voiceSpeedLabel: String,
+    val homeTabNotes: String,
+    val homeTabTasks: String,
+    val addTaskHint: String,
+    val tasksEmptyTitle: String,
+    val tasksEmptySubtitle: String,
+    val tasksAllTab: String,
+    val tasksActiveTab: String,
+    val tasksCompletedTab: String,
+    val tasksByNoteToggle: String,
+    val tasksTargetNoteLabel: String,
+    val tasksDefaultNoteTitle: String,
+    val tasksOpenNoteAction: String,
+    val tasksRenameAction: String,
+    val tasksDeleteAction: String,
+    val tasksDoneSection: String
+)
+
+@Immutable
 class PlumeStrings(
     val general: GeneralStrings,
     val vault: VaultSecurityStrings,
@@ -353,7 +431,8 @@ class PlumeStrings(
     val appearance: AppearanceOrgStrings,
     val editor: EditorRichStrings,
     val workspace: WorkspaceExportStrings,
-    val extras: WidgetTemplateStrings
+    val extras: WidgetTemplateStrings,
+    val features: FeaturesStrings
 ) {
     val appName: String get() = general.appName
     val notesTitle: String get() = general.notesTitle
@@ -666,6 +745,22 @@ class PlumeStrings(
     val linkLabelHint: String get() = editor.linkLabelHint
     val linkUrlHint: String get() = editor.linkUrlHint
     val applyAction: String get() = editor.applyAction
+    val markdownSourceModeLabel: String get() = editor.markdownSourceModeLabel
+    val visualEditorModeLabel: String get() = editor.visualEditorModeLabel
+    val addAudioAction: String get() = editor.addAudioAction
+    val audioAddedToast: String get() = editor.audioAddedToast
+    val audioRemovedToast: String get() = editor.audioRemovedToast
+    val audioImportError: String get() = editor.audioImportError
+    val audioBlockLabel: String get() = editor.audioBlockLabel
+    val calloutInfoLabel: String get() = editor.calloutInfoLabel
+    val calloutWarningLabel: String get() = editor.calloutWarningLabel
+    val calloutTipLabel: String get() = editor.calloutTipLabel
+    val codeBlockLabel: String get() = editor.codeBlockLabel
+    val dividerLabel: String get() = editor.dividerLabel
+    val moveBlockUp: String get() = editor.moveBlockUp
+    val moveBlockDown: String get() = editor.moveBlockDown
+    val deleteBlock: String get() = editor.deleteBlock
+    val sectionNotFoundNotice: String get() = editor.sectionNotFoundNotice
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -676,7 +771,8 @@ class PlumeStrings(
             appearance == other.appearance &&
             editor == other.editor &&
             workspace == other.workspace &&
-            extras == other.extras
+            extras == other.extras &&
+            features == other.features
     }
 
     override fun hashCode(): Int {
@@ -687,6 +783,7 @@ class PlumeStrings(
         result = 31 * result + editor.hashCode()
         result = 31 * result + workspace.hashCode()
         result = 31 * result + extras.hashCode()
+        result = 31 * result + features.hashCode()
         return result
     }
 }
@@ -886,7 +983,7 @@ val FrenchStrings = PlumeStrings(
         highlightColorLabel = "Surlignage",
         textSizeLabel = "Taille du texte",
         sizeSmallLabel = "Petit",
-        sizeNormalLabel = "Normal",
+        sizeNormalLabel = "Texte normal",
         sizeSubtitleLabel = "Sous-titre",
         sizeTitleLabel = "Titre",
         clearFormattingLabel = "Effacer le style",
@@ -947,7 +1044,23 @@ val FrenchStrings = PlumeStrings(
         removeLinkAction = "Retirer le lien",
         linkLabelHint = "Texte affiché",
         linkUrlHint = "Adresse (ex. google.com)",
-        applyAction = "Appliquer"
+        applyAction = "Appliquer",
+        markdownSourceModeLabel = "Convertir en source Markdown",
+        visualEditorModeLabel = "Revenir à l'éditeur visuel",
+        addAudioAction = "Ajouter un audio",
+        audioAddedToast = "Audio ajouté",
+        audioRemovedToast = "Audio supprimé",
+        audioImportError = "Impossible d'importer l'audio",
+        audioBlockLabel = "Audio",
+        calloutInfoLabel = "Info",
+        calloutWarningLabel = "Attention",
+        calloutTipLabel = "Astuce",
+        codeBlockLabel = "Bloc de code",
+        dividerLabel = "Séparateur",
+        moveBlockUp = "Monter le bloc",
+        moveBlockDown = "Descendre le bloc",
+        deleteBlock = "Supprimer le bloc",
+        sectionNotFoundNotice = "Section cible introuvable ou supprimée"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Ouvrir un fichier .md / .txt",
@@ -1016,6 +1129,66 @@ val FrenchStrings = PlumeStrings(
         templatePlaceholderHint = "Astuce : {{date}} et {{time}} sont remplis automatiquement.",
         templateSavedToast = "Modèle enregistré",
         templateDeletedToast = "Modèle supprimé"
+    ),
+    features = FeaturesStrings(
+        featuresTitle = "Fonctionnalités",
+        featuresSubtitle = "Masquez ou affichez ces modules sans jamais supprimer vos données existantes.",
+        featureDrawingTitle = "Dessin",
+        featureDrawingDesc = "Toile de dessin et croquis dans les notes",
+        featureVoiceTitle = "Notes vocales",
+        featureVoiceDesc = "Enregistreur audio hors ligne et lecteur enrichi",
+        featureTasksTitle = "Tâches",
+        featureTasksDesc = "Onglet Tâches dédié et listes à cocher",
+        insertMenuAction = "Insérer",
+        addDrawingAction = "Dessin",
+        editDrawingAction = "Modifier le dessin",
+        deleteDrawingAction = "Supprimer le dessin",
+        drawingEditorTitle = "Dessin",
+        drawingPenLabel = "Stylo",
+        drawingPencilLabel = "Crayon",
+        drawingHighlighterLabel = "Surligneur",
+        drawingEraserLabel = "Gomme",
+        drawingGridLabel = "Grille",
+        drawingClearAction = "Tout effacer",
+        drawingClearConfirmTitle = "Effacer le dessin ?",
+        drawingClearConfirmMessage = "Tous les traits seront effacés de cette toile.",
+        drawingDoneAction = "Terminer",
+        drawingColorLabel = "Couleur",
+        drawingStrokeLabel = "Épaisseur",
+        drawingAddedToast = "Dessin ajouté",
+        drawingSavedToast = "Dessin mis à jour",
+        drawingRemovedToast = "Dessin supprimé",
+        drawingErrorToast = "Impossible d'enregistrer le dessin",
+        drawingLabel = "Dessin",
+        recordVoiceNoteAction = "Enregistrer une note vocale",
+        addAudioFileInsteadAction = "Ajouter un fichier audio",
+        voiceRecordingLabel = "Enregistrement",
+        voicePausedLabel = "En pause",
+        voicePauseAction = "Pause",
+        voiceResumeAction = "Reprendre",
+        voiceDiscardAction = "Annuler",
+        voiceStopAndSaveAction = "Arrêter et enregistrer",
+        voiceMicPermissionDenied = "Autorisation microphone refusée",
+        voiceRecordingError = "Impossible de démarrer l'enregistrement audio",
+        voiceOfflineHint = "Enregistrement local hors ligne (M4A)",
+        voiceRenameAction = "Renommer l'audio",
+        voiceTitleHint = "Titre de la note vocale",
+        voiceSpeedLabel = "Vitesse",
+        homeTabNotes = "Notes",
+        homeTabTasks = "Tâches",
+        addTaskHint = "Ajouter une tâche…",
+        tasksEmptyTitle = "Rien à faire",
+        tasksEmptySubtitle = "Ajoutez une tâche ci-dessus ou utilisez des cases à cocher dans n'importe quelle note.",
+        tasksAllTab = "Toutes",
+        tasksActiveTab = "À faire",
+        tasksCompletedTab = "Terminées",
+        tasksByNoteToggle = "Par note",
+        tasksTargetNoteLabel = "Note cible",
+        tasksDefaultNoteTitle = "Tâches",
+        tasksOpenNoteAction = "Ouvrir la note",
+        tasksRenameAction = "Modifier la tâche",
+        tasksDeleteAction = "Supprimer la tâche",
+        tasksDoneSection = "Terminées"
     )
 )
 
@@ -1214,7 +1387,7 @@ val EnglishStrings = PlumeStrings(
         highlightColorLabel = "Highlight",
         textSizeLabel = "Text size",
         sizeSmallLabel = "Small",
-        sizeNormalLabel = "Normal",
+        sizeNormalLabel = "Normal text",
         sizeSubtitleLabel = "Subtitle",
         sizeTitleLabel = "Heading",
         clearFormattingLabel = "Clear formatting",
@@ -1275,7 +1448,23 @@ val EnglishStrings = PlumeStrings(
         removeLinkAction = "Remove link",
         linkLabelHint = "Display text",
         linkUrlHint = "Address (e.g. google.com)",
-        applyAction = "Apply"
+        applyAction = "Apply",
+        markdownSourceModeLabel = "Convert to Markdown source",
+        visualEditorModeLabel = "Return to visual editor",
+        addAudioAction = "Add audio",
+        audioAddedToast = "Audio added",
+        audioRemovedToast = "Audio removed",
+        audioImportError = "Failed to import audio",
+        audioBlockLabel = "Audio",
+        calloutInfoLabel = "Info",
+        calloutWarningLabel = "Warning",
+        calloutTipLabel = "Tip",
+        codeBlockLabel = "Code block",
+        dividerLabel = "Divider",
+        moveBlockUp = "Move block up",
+        moveBlockDown = "Move block down",
+        deleteBlock = "Delete block",
+        sectionNotFoundNotice = "Target section not found or deleted"
     ),
     workspace = WorkspaceExportStrings(
         openExternalFile = "Open .md / .txt file",
@@ -1344,6 +1533,66 @@ val EnglishStrings = PlumeStrings(
         templatePlaceholderHint = "Tip: {{date}} and {{time}} are filled automatically.",
         templateSavedToast = "Template saved",
         templateDeletedToast = "Template deleted"
+    ),
+    features = FeaturesStrings(
+        featuresTitle = "Features",
+        featuresSubtitle = "Show or hide these modules anytime without deleting any existing notes, drawings, audio, or tasks.",
+        featureDrawingTitle = "Drawing",
+        featureDrawingDesc = "Freehand drawing canvas and sketches inside notes",
+        featureVoiceTitle = "Voice Notes",
+        featureVoiceDesc = "Offline audio recorder and rich inline audio player",
+        featureTasksTitle = "Tasks",
+        featureTasksDesc = "Dedicated Tasks tab and checklist creation",
+        insertMenuAction = "Insert",
+        addDrawingAction = "Drawing",
+        editDrawingAction = "Edit drawing",
+        deleteDrawingAction = "Delete drawing",
+        drawingEditorTitle = "Drawing",
+        drawingPenLabel = "Pen",
+        drawingPencilLabel = "Pencil",
+        drawingHighlighterLabel = "Highlighter",
+        drawingEraserLabel = "Eraser",
+        drawingGridLabel = "Grid",
+        drawingClearAction = "Clear",
+        drawingClearConfirmTitle = "Clear drawing?",
+        drawingClearConfirmMessage = "All strokes will be cleared from this canvas.",
+        drawingDoneAction = "Done",
+        drawingColorLabel = "Color",
+        drawingStrokeLabel = "Stroke width",
+        drawingAddedToast = "Drawing added",
+        drawingSavedToast = "Drawing updated",
+        drawingRemovedToast = "Drawing removed",
+        drawingErrorToast = "Could not save drawing",
+        drawingLabel = "Drawing",
+        recordVoiceNoteAction = "Record voice note",
+        addAudioFileInsteadAction = "Add an audio file",
+        voiceRecordingLabel = "Recording",
+        voicePausedLabel = "Paused",
+        voicePauseAction = "Pause",
+        voiceResumeAction = "Resume",
+        voiceDiscardAction = "Discard",
+        voiceStopAndSaveAction = "Stop and Save",
+        voiceMicPermissionDenied = "Microphone permission denied",
+        voiceRecordingError = "Could not start audio recording",
+        voiceOfflineHint = "Recorded locally offline (M4A)",
+        voiceRenameAction = "Rename audio",
+        voiceTitleHint = "Voice note title",
+        voiceSpeedLabel = "Speed",
+        homeTabNotes = "Notes",
+        homeTabTasks = "Tasks",
+        addTaskHint = "Add a task…",
+        tasksEmptyTitle = "Nothing to do",
+        tasksEmptySubtitle = "Add a task above or add checklist items inside any note.",
+        tasksAllTab = "All",
+        tasksActiveTab = "Active",
+        tasksCompletedTab = "Completed",
+        tasksByNoteToggle = "By note",
+        tasksTargetNoteLabel = "Target note",
+        tasksDefaultNoteTitle = "Tasks",
+        tasksOpenNoteAction = "Open note",
+        tasksRenameAction = "Edit task",
+        tasksDeleteAction = "Delete task",
+        tasksDoneSection = "Completed"
     )
 )
 

@@ -8,26 +8,44 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.PreferencesRepository
 import com.example.data.media.ImageAttachmentManager
+import com.example.data.model.AppLanguage
+import com.example.data.model.AudioBlock
+import com.example.data.model.BlockListStyle
 import com.example.data.model.BuiltInTemplates
+import com.example.data.model.CalloutBlock
+import com.example.data.model.CodeBlock
+import com.example.data.model.DrawingBlock
 import com.example.data.model.EditorFontSize
 import com.example.data.model.EditorFontStyle
+import com.example.data.model.HeadingBlock
+import com.example.data.model.ImageBlock
+import com.example.data.model.ListBlock
+import com.example.data.model.ListItemData
 import com.example.data.model.Note
 import com.example.data.model.NoteAttachment
 import com.example.data.model.NoteColor
 import com.example.data.model.NoteRevision
 import com.example.data.model.NoteTemplate
 import com.example.data.model.NoteType
+import com.example.data.model.PLUME_DOCUMENT_SCHEMA_VERSION
+import com.example.data.model.ParagraphBlock
 import com.example.data.model.PinnedExternalFile
+import com.example.data.model.PlumeBlock
+import com.example.data.model.PlumeDocument
+import com.example.data.model.QuoteBlock
 import com.example.data.model.SyncStatus
+import com.example.data.model.TableBlock
+import com.example.data.model.TextRun
 import com.example.data.repository.NotesRepository
 import com.example.data.sync.BackupManager
 import com.example.data.sync.NoteExportFormat
-import com.example.ui.components.InlineNoteMediaHelper
-import com.example.ui.components.RichSpanEngine
-import com.example.ui.components.RichTextCodec
-import com.example.ui.components.RichTextStyleState
+import com.example.features.drawing.DrawingCodec
+import com.example.features.drawing.DrawingDocument
+import com.example.ui.components.BlockDocumentCodec
+import com.example.ui.components.ChecklistHelper
+import com.example.ui.components.InternalLinkHelper
+import com.example.ui.components.SmartColorAdvisor
 import com.example.widget.PlumeWidgetUpdater
-import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 sealed interface EditorUiState {
@@ -42,6 +61,8 @@ sealed interface EditorUiState {
     data class Ready(
         val note: Note,
         val isPreviewMode: Boolean = false,
+        val isMarkdownSourceMode: Boolean = false,
+        val markdownSourceDraft: String = "",
         val isChecklistMode: Boolean = false,
         val hasVaultPassword: Boolean = false,
         val isVaultUnlocked: Boolean = false,
@@ -52,7 +73,10 @@ sealed interface EditorUiState {
         val externalFileUri: String? = null,
         val externalFileName: String? = null,
         val isExternalWriteProtected: Boolean = false,
-        val isExternalKeptOpen: Boolean = false
+        val isExternalKeptOpen: Boolean = false,
+        val targetBlockId: String? = null,
+        val targetBlockNonce: Long = 0L,
+        val sectionNotFoundNotice: Boolean = false
     ) : EditorUiState {
         val isExternalFile: Boolean get() = externalFileUri != null
     }
@@ -61,7 +85,8 @@ sealed interface EditorUiState {
 
 private data class EditorSnapshot(
     val content: String,
-    val formattingJson: String,
+    val documentJson: String,
+    val schemaVersion: Int,
     val type: NoteType? = null
 )
 
@@ -84,6 +109,7 @@ class EditorViewModel(
     private var lastSnapshotTimeMs: Long = 0L
     private var hasManualColorOverride: Boolean = false
     private var externalWriteWarningShown: Boolean = false
+    private var parsedMarkdownSourceDraft: String? = null
 
     fun loadExternalFile(uriString: String) {
         viewModelScope.launch {
@@ -96,6 +122,8 @@ class EditorViewModel(
                 lastSnapshotTimeMs = 0L
                 hasManualColorOverride = true
                 val now = System.currentTimeMillis()
+                val doc = BlockDocumentCodec.fromMarkdown(payload.content)
+                val docJson = BlockDocumentCodec.encode(doc)
                 val note = Note(
                     id = "ext_${uriString.hashCode()}",
                     title = payload.displayName.substringBeforeLast('.').ifBlank { payload.displayName },
@@ -110,7 +138,9 @@ class EditorViewModel(
                     updatedAt = now,
                     remoteFilename = payload.displayName,
                     remoteEtag = null,
-                    syncStatus = SyncStatus.SYNCED
+                    syncStatus = SyncStatus.SYNCED,
+                    documentJson = docJson,
+                    schemaVersion = doc.schemaVersion
                 )
                 val isKept = prefsRepository.uiPreferences.first()
                     .pinnedExternalFiles
@@ -118,6 +148,8 @@ class EditorViewModel(
                 _uiState.value = EditorUiState.Ready(
                     note = note,
                     isPreviewMode = false,
+                    isMarkdownSourceMode = false,
+                    markdownSourceDraft = payload.content,
                     hasVaultPassword = false,
                     isVaultUnlocked = false,
                     externalFileUri = payload.uriString,
@@ -136,15 +168,26 @@ class EditorViewModel(
         initialType: NoteType,
         initialVaulted: Boolean,
         initialChecklist: Boolean = false,
-        templateId: String? = null
+        templateId: String? = null,
+        initialSectionSlug: String? = null
     ) {
         viewModelScope.launch {
             val hasPwd = notesRepository.hasVaultPassword()
             val unlocked = notesRepository.vaultUnlocked.value
             val prefs = prefsRepository.uiPreferences.first()
 
-            val note = if (noteId != null) {
-                notesRepository.getNoteById(noteId)
+            val loadedNote = if (noteId != null) {
+                notesRepository.getNoteById(noteId)?.let { existing ->
+                    val doc = BlockDocumentCodec.decodeOrFromMarkdown(existing.documentJson, existing.content)
+                    if (existing.documentJson.isBlank()) {
+                        existing.copy(
+                            documentJson = BlockDocumentCodec.encode(doc),
+                            schemaVersion = doc.schemaVersion
+                        )
+                    } else {
+                        existing
+                    }
+                }
             } else {
                 val now = System.currentTimeMillis()
                 val newId = UUID.randomUUID().toString()
@@ -157,23 +200,18 @@ class EditorViewModel(
                         now,
                         prefs.language
                     )
-                    val resolvedContent = BuiltInTemplates.resolvePlaceholders(
-                        tpl.content,
-                        now,
-                        prefs.language
-                    )
-                    val resolvedFormatting = if (tpl.type == NoteType.SIMPLE && tpl.formattingJson.isNotBlank()) {
-                        val initialSpans = RichTextCodec.decodeSpans(tpl.formattingJson)
-                        val adjusted = com.example.ui.components.RichSpanEngine.adjustSpansForTextChange(
-                            spans = initialSpans,
-                            oldText = tpl.content,
-                            newText = resolvedContent,
-                            activeStyle = com.example.ui.components.RichTextStyleState()
+                    val doc = if (tpl.documentJson.isNotBlank()) {
+                        resolveDocumentPlaceholders(
+                            BlockDocumentCodec.decode(tpl.documentJson),
+                            now,
+                            prefs.language
                         )
-                        RichTextCodec.encodeSpans(adjusted)
                     } else {
-                        ""
+                        val resolvedContent = BuiltInTemplates.resolvePlaceholders(tpl.content, now, prefs.language)
+                        BlockDocumentCodec.fromMarkdown(resolvedContent)
                     }
+                    val docJson = BlockDocumentCodec.encode(doc)
+                    val resolvedContent = BlockDocumentCodec.toPlainText(doc)
                     val isVault = initialVaulted && unlocked
                     Note(
                         id = newId,
@@ -190,14 +228,28 @@ class EditorViewModel(
                         remoteFilename = NotesRepository.buildRemoteFilename(resolvedTitle, newId, tpl.type, isVault),
                         remoteEtag = null,
                         syncStatus = SyncStatus.PENDING,
-                        formattingJson = resolvedFormatting
+                        documentJson = docJson,
+                        schemaVersion = doc.schemaVersion
                     )
                 } else {
-                    val seedContent = if (initialChecklist) {
-                        if (initialType == NoteType.MARKDOWN) "- [ ] " else "☐ "
+                    val doc = if (initialChecklist) {
+                        PlumeDocument(
+                            schemaVersion = PLUME_DOCUMENT_SCHEMA_VERSION,
+                            blocks = listOf(
+                                ListBlock(
+                                    style = BlockListStyle.CHECKLIST,
+                                    items = listOf(ListItemData())
+                                )
+                            )
+                        )
                     } else {
-                        ""
+                        PlumeDocument(
+                            schemaVersion = PLUME_DOCUMENT_SCHEMA_VERSION,
+                            blocks = listOf(ParagraphBlock())
+                        )
                     }
+                    val seedContent = if (initialChecklist) "- [ ] " else ""
+                    val docJson = BlockDocumentCodec.encode(doc)
                     Note(
                         id = newId,
                         title = "",
@@ -212,35 +264,77 @@ class EditorViewModel(
                         updatedAt = now,
                         remoteFilename = NotesRepository.buildRemoteFilename("", newId, initialType, initialVaulted && unlocked),
                         remoteEtag = null,
-                        syncStatus = SyncStatus.PENDING
+                        syncStatus = SyncStatus.PENDING,
+                        documentJson = docJson,
+                        schemaVersion = doc.schemaVersion
                     )
                 }
             }
 
-            if (note == null) {
+            if (loadedNote == null) {
                 _uiState.value = EditorUiState.Error("Note introuvable ou coffre verrouillé")
             } else {
                 undoStack.clear()
                 redoStack.clear()
                 lastSnapshotTimeMs = 0L
-                hasManualColorOverride = note.color != NoteColor.PAPER
-                val nonBlankLines = note.content.lines().filter { it.isNotBlank() }
-                val isPureChecklist = initialChecklist || (
-                    nonBlankLines.isNotEmpty() &&
-                        nonBlankLines.all { com.example.ui.components.ChecklistHelper.isChecklistLine(it) }
+                hasManualColorOverride = loadedNote.color != NoteColor.PAPER
+
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(loadedNote.documentJson, loadedNote.content)
+                val hasTargetSection = !initialSectionSlug.isNullOrBlank()
+                val resolvedTargetBlockId = InternalLinkHelper.resolveTargetBlockId(doc, initialSectionSlug)
+                val targetMissing = hasTargetSection && resolvedTargetBlockId == null
+
+                val isPureChecklist = !hasTargetSection && (
+                    initialChecklist || (
+                        doc.blocks.isNotEmpty() &&
+                            doc.blocks.all { it is ListBlock && it.style == BlockListStyle.CHECKLIST }
+                        )
                     )
+
                 _uiState.value = EditorUiState.Ready(
-                    note = note,
+                    note = loadedNote,
                     isPreviewMode = false,
+                    isMarkdownSourceMode = false,
+                    markdownSourceDraft = BlockDocumentCodec.toMarkdown(doc),
                     isChecklistMode = isPureChecklist,
                     hasVaultPassword = hasPwd,
                     isVaultUnlocked = unlocked,
                     canUndo = false,
-                    canRedo = false
+                    canRedo = false,
+                    targetBlockId = resolvedTargetBlockId,
+                    targetBlockNonce = if (resolvedTargetBlockId != null) System.currentTimeMillis() else 0L,
+                    sectionNotFoundNotice = targetMissing
                 )
-                observeNoteRevisions(note.id, note.isVaulted)
+                observeNoteRevisions(loadedNote.id, loadedNote.isVaulted)
             }
         }
+    }
+
+    private fun resolveDocumentPlaceholders(
+        doc: PlumeDocument,
+        now: Long,
+        lang: AppLanguage
+    ): PlumeDocument {
+        fun resolveRuns(runs: List<TextRun>): List<TextRun> = runs.map { run ->
+            run.copy(text = BuiltInTemplates.resolvePlaceholders(run.text, now, lang))
+        }
+        val nextBlocks = doc.blocks.map { blk ->
+            when (blk) {
+                is ParagraphBlock -> blk.copy(runs = resolveRuns(blk.runs))
+                is HeadingBlock -> blk.copy(runs = resolveRuns(blk.runs))
+                is QuoteBlock -> blk.copy(runs = resolveRuns(blk.runs))
+                is CalloutBlock -> blk.copy(runs = resolveRuns(blk.runs))
+                is CodeBlock -> blk.copy(code = BuiltInTemplates.resolvePlaceholders(blk.code, now, lang))
+                is ListBlock -> blk.copy(items = blk.items.map { it.copy(runs = resolveRuns(it.runs)) })
+                is TableBlock -> blk.copy(
+                    rows = blk.rows.map { row ->
+                        row.copy(cells = row.cells.map { cell -> cell.copy(runs = resolveRuns(cell.runs)) })
+                    }
+                )
+                else -> blk
+            }
+        }
+        return doc.copy(blocks = nextBlocks)
     }
 
     private fun observeNoteRevisions(noteId: String, isVaulted: Boolean) {
@@ -259,22 +353,106 @@ class EditorViewModel(
         updateCurrentNote { it.copy(title = newTitle) }
     }
 
+    fun updateDocument(doc: PlumeDocument, forceSnapshot: Boolean = false) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        val nextJson = BlockDocumentCodec.encode(doc)
+        val nextPlain = BlockDocumentCodec.toPlainText(doc)
+        if (nextJson == current.note.documentJson && nextPlain == current.note.content) return
+        recordUndoSnapshotIfNeeded(current.note, force = forceSnapshot, nextContent = nextPlain)
+        updateCurrentNote {
+            it.copy(
+                content = nextPlain,
+                documentJson = nextJson,
+                schemaVersion = doc.schemaVersion
+            )
+        }
+    }
+
     fun updateContent(newContent: String) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        recordUndoSnapshotIfNeeded(current.note, force = false, nextContent = newContent)
-        updateCurrentNote { it.copy(content = newContent) }
+        val existingDoc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val parsed = BlockDocumentCodec.fromMarkdown(newContent, existingDoc = existingDoc)
+        val nextJson = BlockDocumentCodec.encode(parsed)
+        val nextPlain = BlockDocumentCodec.toPlainText(parsed)
+        recordUndoSnapshotIfNeeded(current.note, force = false, nextContent = nextPlain)
+        updateCurrentNote {
+            it.copy(
+                content = nextPlain,
+                documentJson = nextJson,
+                schemaVersion = parsed.schemaVersion
+            )
+        }
     }
 
-    fun updateContentAndFormatting(newContent: String, newFormattingJson: String) {
+    fun toggleMarkdownSourceMode() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        recordUndoSnapshotIfNeeded(current.note, force = false, nextContent = newContent)
-        updateCurrentNote { it.copy(content = newContent, formattingJson = newFormattingJson) }
+        val existingDoc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        if (!current.isMarkdownSourceMode) {
+            val md = BlockDocumentCodec.toMarkdown(existingDoc)
+            parsedMarkdownSourceDraft = md
+            _uiState.value = current.copy(
+                isMarkdownSourceMode = true,
+                isPreviewMode = false,
+                isChecklistMode = false,
+                markdownSourceDraft = md
+            )
+        } else {
+            if (current.markdownSourceDraft == parsedMarkdownSourceDraft) {
+                _uiState.value = current.copy(
+                    isMarkdownSourceMode = false,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+                return
+            }
+            val reparsed = BlockDocumentCodec.fromMarkdown(
+                markdown = current.markdownSourceDraft,
+                existingDoc = existingDoc,
+                attachments = current.note.attachments
+            )
+            val nextJson = BlockDocumentCodec.encode(reparsed)
+            val nextPlain = BlockDocumentCodec.toPlainText(reparsed)
+            if (nextPlain != current.note.content) {
+                recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = nextPlain)
+            }
+            parsedMarkdownSourceDraft = current.markdownSourceDraft
+            _uiState.value = current.copy(
+                note = current.note.copy(
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = reparsed.schemaVersion
+                ),
+                isMarkdownSourceMode = false,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+            scheduleAutosave()
+        }
     }
 
-    fun updateFormattingJson(newFormattingJson: String) {
+    fun updateMarkdownSourceDraft(draft: String) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = current.note.content)
-        updateCurrentNote { it.copy(formattingJson = newFormattingJson) }
+        val existingDoc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val reparsed = BlockDocumentCodec.fromMarkdown(
+            markdown = draft,
+            existingDoc = existingDoc,
+            attachments = current.note.attachments
+        )
+        val nextJson = BlockDocumentCodec.encode(reparsed)
+        val nextPlain = BlockDocumentCodec.toPlainText(reparsed)
+        recordUndoSnapshotIfNeeded(current.note, force = false, nextContent = nextPlain)
+        parsedMarkdownSourceDraft = draft
+        _uiState.value = current.copy(
+            note = current.note.copy(
+                content = nextPlain,
+                documentJson = nextJson,
+                schemaVersion = reparsed.schemaVersion
+            ),
+            markdownSourceDraft = draft,
+            canUndo = undoStack.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty()
+        )
+        scheduleAutosave()
     }
 
     private fun recordUndoSnapshotIfNeeded(note: Note, force: Boolean, nextContent: String) {
@@ -287,7 +465,7 @@ class EditorViewModel(
             nextContent.endsWith('\n') ||
             nextContent.endsWith(' ')
         if (shouldPush) {
-            val snap = EditorSnapshot(note.content, note.formattingJson, note.type)
+            val snap = EditorSnapshot(note.content, note.documentJson, note.schemaVersion, note.type)
             if (undoStack.lastOrNull() != snap) {
                 undoStack.addLast(snap)
                 if (undoStack.size > 35) undoStack.removeFirst()
@@ -300,14 +478,22 @@ class EditorViewModel(
     fun undo() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         val prev = undoStack.removeLastOrNull() ?: return
-        redoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson, current.note.type))
+        redoStack.addLast(
+            EditorSnapshot(current.note.content, current.note.documentJson, current.note.schemaVersion, current.note.type)
+        )
         if (redoStack.size > 35) redoStack.removeFirst()
+        val restoredNote = current.note.copy(
+            content = prev.content,
+            documentJson = prev.documentJson,
+            schemaVersion = prev.schemaVersion,
+            type = prev.type ?: current.note.type
+        )
+        val draft = if (current.isMarkdownSourceMode) {
+            BlockDocumentCodec.toMarkdown(BlockDocumentCodec.decodeOrFromMarkdown(prev.documentJson, prev.content))
+        } else current.markdownSourceDraft
         _uiState.value = current.copy(
-            note = current.note.copy(
-                content = prev.content,
-                formattingJson = prev.formattingJson,
-                type = prev.type ?: current.note.type
-            ),
+            note = restoredNote,
+            markdownSourceDraft = draft,
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -317,14 +503,22 @@ class EditorViewModel(
     fun redo() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         val next = redoStack.removeLastOrNull() ?: return
-        undoStack.addLast(EditorSnapshot(current.note.content, current.note.formattingJson, current.note.type))
+        undoStack.addLast(
+            EditorSnapshot(current.note.content, current.note.documentJson, current.note.schemaVersion, current.note.type)
+        )
         if (undoStack.size > 35) undoStack.removeFirst()
+        val restoredNote = current.note.copy(
+            content = next.content,
+            documentJson = next.documentJson,
+            schemaVersion = next.schemaVersion,
+            type = next.type ?: current.note.type
+        )
+        val draft = if (current.isMarkdownSourceMode) {
+            BlockDocumentCodec.toMarkdown(BlockDocumentCodec.decodeOrFromMarkdown(next.documentJson, next.content))
+        } else current.markdownSourceDraft
         _uiState.value = current.copy(
-            note = current.note.copy(
-                content = next.content,
-                formattingJson = next.formattingJson,
-                type = next.type ?: current.note.type
-            ),
+            note = restoredNote,
+            markdownSourceDraft = draft,
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -333,13 +527,20 @@ class EditorViewModel(
 
     fun restoreRevision(revision: NoteRevision, statusMessage: String) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = revision.content)
+        val restoredDoc = BlockDocumentCodec.decodeOrFromMarkdown(revision.documentJson, revision.content)
+        val restoredJson = BlockDocumentCodec.encode(restoredDoc)
+        val restoredContent = BlockDocumentCodec.toPlainText(restoredDoc)
+        recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = restoredContent)
         _uiState.value = current.copy(
             note = current.note.copy(
                 title = revision.title,
-                content = revision.content,
-                formattingJson = revision.formattingJson
+                content = restoredContent,
+                documentJson = restoredJson,
+                schemaVersion = restoredDoc.schemaVersion
             ),
+            markdownSourceDraft = if (current.isMarkdownSourceMode) {
+                BlockDocumentCodec.toMarkdown(restoredDoc)
+            } else current.markdownSourceDraft,
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty(),
             statusMessage = statusMessage
@@ -351,31 +552,9 @@ class EditorViewModel(
         val current = (_uiState.value as? EditorUiState.Ready) ?: return
         val note = current.note
         if (note.type == newType) return
-
         recordUndoSnapshotIfNeeded(note, force = true, nextContent = note.content)
-        val updatedNote = when {
-            note.type == NoteType.MARKDOWN && newType == NoteType.SIMPLE -> {
-                val (cleanText, richSpans) = RichTextCodec.markdownToSimpleRich(note.content)
-                note.copy(
-                    type = NoteType.SIMPLE,
-                    content = cleanText,
-                    formattingJson = RichTextCodec.encodeSpans(richSpans)
-                )
-            }
-            note.type == NoteType.SIMPLE && newType == NoteType.MARKDOWN -> {
-                val spans = RichTextCodec.decodeSpans(note.formattingJson)
-                val mdText = RichTextCodec.simpleRichToMarkdown(note.content, spans)
-                note.copy(
-                    type = NoteType.MARKDOWN,
-                    content = mdText,
-                    formattingJson = ""
-                )
-            }
-            else -> note.copy(type = newType)
-        }
         _uiState.value = current.copy(
-            note = updatedNote,
-            isPreviewMode = if (newType == NoteType.SIMPLE) false else current.isPreviewMode,
+            note = note.copy(type = newType),
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty()
         )
@@ -391,7 +570,7 @@ class EditorViewModel(
         if (!enabled || hasManualColorOverride) return
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.note.color != NoteColor.PAPER) return
-        val suggested = com.example.ui.components.SmartColorAdvisor.suggestColor(current.note) ?: return
+        val suggested = SmartColorAdvisor.suggestColor(current.note) ?: return
         updateCurrentNote { it.copy(color = suggested) }
     }
 
@@ -448,43 +627,96 @@ class EditorViewModel(
 
     fun togglePreviewMode() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        _uiState.value = current.copy(isPreviewMode = !current.isPreviewMode)
+        _uiState.value = current.copy(
+            isPreviewMode = !current.isPreviewMode,
+            isMarkdownSourceMode = if (!current.isPreviewMode) false else current.isMarkdownSourceMode
+        )
+    }
+
+    fun jumpToSection(targetIdOrSlug: String, missingMsg: String? = null) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (targetIdOrSlug.isBlank()) return
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val resolved = InternalLinkHelper.resolveTargetBlockId(doc, targetIdOrSlug)
+        if (resolved == null) {
+            _uiState.value = current.copy(
+                statusMessage = missingMsg ?: current.statusMessage,
+                sectionNotFoundNotice = missingMsg == null
+            )
+            return
+        }
+        _uiState.value = current.copy(
+            isChecklistMode = false,
+            isMarkdownSourceMode = false,
+            targetBlockId = resolved,
+            targetBlockNonce = System.currentTimeMillis(),
+            sectionNotFoundNotice = false
+        )
+    }
+
+    fun clearSectionNotFoundNotice() {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.sectionNotFoundNotice) {
+            _uiState.value = current.copy(sectionNotFoundNotice = false)
+        }
     }
 
     fun toggleChecklistMode() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         val nextChecklistMode = !current.isChecklistMode
         if (nextChecklistMode) {
-            val converted = com.example.ui.components.ChecklistHelper.ensureChecklistContent(
-                content = current.note.content,
-                noteType = current.note.type
-            )
-            if (converted != current.note.content) {
-                recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = converted)
-            }
-            val updatedNote = if (converted != current.note.content) {
-                current.note.copy(content = converted)
-            } else {
-                current.note
+            val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+            val hasChecklist = doc.blocks.any { it is ListBlock && it.style == BlockListStyle.CHECKLIST }
+            if (!hasChecklist) {
+                val md = BlockDocumentCodec.toMarkdown(doc)
+                val converted = ChecklistHelper.ensureChecklistContent(md, NoteType.MARKDOWN)
+                val nextDoc = BlockDocumentCodec.fromMarkdown(converted, existingDoc = doc)
+                val nextJson = BlockDocumentCodec.encode(nextDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(nextDoc)
+                recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = nextPlain)
+                _uiState.value = current.copy(
+                    note = current.note.copy(
+                        content = nextPlain,
+                        documentJson = nextJson,
+                        schemaVersion = nextDoc.schemaVersion
+                    ),
+                    isChecklistMode = true,
+                    isPreviewMode = false,
+                    isMarkdownSourceMode = false,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+                scheduleAutosave()
+                return
             }
             _uiState.value = current.copy(
-                note = updatedNote,
                 isChecklistMode = true,
                 isPreviewMode = false,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty()
+                isMarkdownSourceMode = false
             )
-            if (converted != current.note.content) {
-                scheduleAutosave()
-            }
         } else {
             _uiState.value = current.copy(isChecklistMode = false)
         }
     }
 
+    fun toggleChecklistItem(blockId: String, itemId: String) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val nextBlocks = doc.blocks.map { blk ->
+            if (blk is ListBlock && blk.id == blockId) {
+                blk.copy(items = blk.items.map { item ->
+                    if (item.id == itemId) item.copy(checked = !item.checked) else item
+                })
+            } else blk
+        }
+        updateDocument(doc.copy(blocks = nextBlocks), forceSnapshot = true)
+    }
+
     fun toggleCheckboxAtLine(lineIndex: Int) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
-        val lines = current.note.content.lines().toMutableList()
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val md = BlockDocumentCodec.toMarkdown(doc)
+        val lines = md.lines().toMutableList()
         if (lineIndex !in lines.indices) return
         val line = lines[lineIndex]
         lines[lineIndex] = when {
@@ -495,7 +727,8 @@ class EditorViewModel(
             line.trimStart().startsWith("☑ ") -> line.replaceFirst("☑ ", "☐ ")
             else -> line
         }
-        updateContent(lines.joinToString("\n"))
+        val nextDoc = BlockDocumentCodec.fromMarkdown(lines.joinToString("\n"), existingDoc = doc)
+        updateDocument(nextDoc, forceSnapshot = true)
     }
 
     fun moveToOrFromVault(moveToVault: Boolean, onRequiresUnlock: () -> Unit) {
@@ -536,7 +769,7 @@ class EditorViewModel(
         uris: List<Uri>,
         addedMsg: String,
         errorMsg: String,
-        insertAtCursor: Int? = null
+        insertAfterBlockId: String? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly || uris.isEmpty()) return
@@ -557,25 +790,31 @@ class EditorViewModel(
             if (imported.isEmpty()) {
                 _uiState.value = latest.copy(statusMessage = errorMsg)
             } else {
-                val cursor = (insertAtCursor ?: latest.note.content.length).coerceIn(0, latest.note.content.length)
-                val (newContent, _) = InlineNoteMediaHelper.insertImageMarkersAtCursor(
-                    content = latest.note.content,
-                    cursorOffset = cursor,
-                    filenames = imported.map { it.filename }
-                )
-                val newFormattingJson = adjustSimpleFormattingIfNeeded(
-                    noteType = latest.note.type,
-                    oldContent = latest.note.content,
-                    newContent = newContent,
-                    formattingJson = latest.note.formattingJson
-                )
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(latest.note.documentJson, latest.note.content)
+                val newBlocks = imported.map { att ->
+                    ImageBlock(
+                        attachmentId = att.id,
+                        filename = att.filename,
+                        displayWidthPercent = att.displayWidthPercent
+                    )
+                }
+                val updatedDoc = insertBlocksInDoc(doc, newBlocks, insertAfterBlockId)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
-                    content = newContent,
-                    formattingJson = newFormattingJson,
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion,
                     attachments = latest.note.attachments + imported,
                     updatedAt = System.currentTimeMillis()
                 )
-                _uiState.value = latest.copy(note = updatedNote, statusMessage = addedMsg)
+                _uiState.value = latest.copy(
+                    note = updatedNote,
+                    markdownSourceDraft = if (latest.isMarkdownSourceMode) {
+                        BlockDocumentCodec.toMarkdown(updatedDoc)
+                    } else latest.markdownSourceDraft,
+                    statusMessage = addedMsg
+                )
                 runCatching {
                     notesRepository.saveNote(updatedNote)
                     PlumeWidgetUpdater.refreshAll(appContext)
@@ -588,7 +827,7 @@ class EditorViewModel(
         file: File,
         addedMsg: String,
         errorMsg: String,
-        insertAtCursor: Int? = null
+        insertAfterBlockId: String? = null
     ) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.isExternalFile || current.note.isReadOnly) return
@@ -602,25 +841,29 @@ class EditorViewModel(
             val res = imageAttachmentManager.importImageFromFile(file, vaultKey)
             val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
             res.onSuccess { att ->
-                val cursor = (insertAtCursor ?: latest.note.content.length).coerceIn(0, latest.note.content.length)
-                val (newContent, _) = InlineNoteMediaHelper.insertImageMarkersAtCursor(
-                    content = latest.note.content,
-                    cursorOffset = cursor,
-                    filenames = listOf(att.filename)
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(latest.note.documentJson, latest.note.content)
+                val imgBlock = ImageBlock(
+                    attachmentId = att.id,
+                    filename = att.filename,
+                    displayWidthPercent = att.displayWidthPercent
                 )
-                val newFormattingJson = adjustSimpleFormattingIfNeeded(
-                    noteType = latest.note.type,
-                    oldContent = latest.note.content,
-                    newContent = newContent,
-                    formattingJson = latest.note.formattingJson
-                )
+                val updatedDoc = insertBlocksInDoc(doc, listOf(imgBlock), insertAfterBlockId)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
                 val updatedNote = latest.note.copy(
-                    content = newContent,
-                    formattingJson = newFormattingJson,
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion,
                     attachments = latest.note.attachments + att,
                     updatedAt = System.currentTimeMillis()
                 )
-                _uiState.value = latest.copy(note = updatedNote, statusMessage = addedMsg)
+                _uiState.value = latest.copy(
+                    note = updatedNote,
+                    markdownSourceDraft = if (latest.isMarkdownSourceMode) {
+                        BlockDocumentCodec.toMarkdown(updatedDoc)
+                    } else latest.markdownSourceDraft,
+                    statusMessage = addedMsg
+                )
                 runCatching {
                     notesRepository.saveNote(updatedNote)
                     PlumeWidgetUpdater.refreshAll(appContext)
@@ -631,27 +874,266 @@ class EditorViewModel(
         }
     }
 
+    fun addAudioFromUri(
+        uri: Uri,
+        addedMsg: String,
+        errorMsg: String,
+        insertAfterBlockId: String? = null
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isReadOnly) return
+        viewModelScope.launch {
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            if (current.note.isVaulted && vaultKey == null) {
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+                return@launch
+            }
+            val res = imageAttachmentManager.importAudioFromUri(uri, vaultKey)
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            res.onSuccess { att ->
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(latest.note.documentJson, latest.note.content)
+                val audioBlock = AudioBlock(
+                    attachmentId = att.id,
+                    filename = att.filename,
+                    title = att.filename.substringBeforeLast('.').ifBlank { att.filename },
+                    durationMs = att.durationMs
+                )
+                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+                val updatedNote = latest.note.copy(
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion,
+                    attachments = latest.note.attachments + att,
+                    updatedAt = System.currentTimeMillis()
+                )
+                _uiState.value = latest.copy(
+                    note = updatedNote,
+                    markdownSourceDraft = if (latest.isMarkdownSourceMode) {
+                        BlockDocumentCodec.toMarkdown(updatedDoc)
+                    } else latest.markdownSourceDraft,
+                    statusMessage = addedMsg
+                )
+                runCatching {
+                    notesRepository.saveNote(updatedNote)
+                    PlumeWidgetUpdater.refreshAll(appContext)
+                }
+            }.onFailure {
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+            }
+        }
+    }
+
+    fun addRecordedAudioFile(
+        file: File,
+        durationMs: Long,
+        addedMsg: String,
+        errorMsg: String,
+        insertAfterBlockId: String? = null
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isReadOnly) {
+            runCatching { file.delete() }
+            return
+        }
+        viewModelScope.launch {
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            if (current.note.isVaulted && vaultKey == null) {
+                runCatching { file.delete() }
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+                return@launch
+            }
+            val res = imageAttachmentManager.importRecordedAudioFile(file, durationMs, vaultKey)
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            res.onSuccess { att ->
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(latest.note.documentJson, latest.note.content)
+                val audioBlock = AudioBlock(
+                    attachmentId = att.id,
+                    filename = att.filename,
+                    title = att.filename.substringBeforeLast('.').ifBlank { att.filename },
+                    durationMs = att.durationMs
+                )
+                val updatedDoc = insertBlocksInDoc(doc, listOf(audioBlock), insertAfterBlockId)
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+                val updatedNote = latest.note.copy(
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion,
+                    attachments = latest.note.attachments + att,
+                    updatedAt = System.currentTimeMillis()
+                )
+                _uiState.value = latest.copy(
+                    note = updatedNote,
+                    markdownSourceDraft = if (latest.isMarkdownSourceMode) {
+                        BlockDocumentCodec.toMarkdown(updatedDoc)
+                    } else latest.markdownSourceDraft,
+                    statusMessage = addedMsg
+                )
+                runCatching {
+                    notesRepository.saveNote(updatedNote)
+                    PlumeWidgetUpdater.refreshAll(appContext)
+                }
+            }.onFailure {
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+            }
+        }
+    }
+
+    suspend fun loadDrawingDocument(attachmentId: String): DrawingDocument? {
+        val current = _uiState.value as? EditorUiState.Ready ?: return null
+        val att = current.note.attachments.firstOrNull { it.id == attachmentId } ?: return null
+        val vaultKey = if (att.isEncrypted || current.note.isVaulted) {
+            notesRepository.getActiveVaultKey()
+        } else {
+            null
+        }
+        val raw = imageAttachmentManager.loadDrawingJson(att, vaultKey) ?: return null
+        return DrawingCodec.decode(raw)
+    }
+
+    fun addOrUpdateDrawing(
+        existingBlockId: String?,
+        existingAttachmentId: String?,
+        drawingDocument: DrawingDocument,
+        previewPngBytes: ByteArray,
+        addedMsg: String,
+        savedMsg: String,
+        errorMsg: String,
+        insertAfterBlockId: String? = null
+    ) {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isReadOnly) return
+        viewModelScope.launch {
+            val vaultKey = if (current.note.isVaulted) notesRepository.getActiveVaultKey() else null
+            if (current.note.isVaulted && vaultKey == null) {
+                val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+                return@launch
+            }
+            val existingAtt = existingAttachmentId?.let { id ->
+                current.note.attachments.firstOrNull { it.id == id }
+            }
+            val drawingJson = DrawingCodec.encode(drawingDocument)
+            val res = imageAttachmentManager.saveDrawing(
+                drawingJson = drawingJson,
+                previewPngBytes = previewPngBytes,
+                width = drawingDocument.width,
+                height = drawingDocument.height,
+                existingAttachment = existingAtt,
+                vaultKey = vaultKey
+            )
+            val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
+            res.onSuccess { att ->
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(latest.note.documentJson, latest.note.content)
+                val updatedDoc = if (existingBlockId != null && doc.blocks.any { it.id == existingBlockId && it is DrawingBlock }) {
+                    val nextBlocks = doc.blocks.map { blk ->
+                        if (blk is DrawingBlock && blk.id == existingBlockId) {
+                            blk.copy(
+                                attachmentId = att.id,
+                                previewFilename = att.filename,
+                                drawingFilename = att.companionFilename,
+                                width = att.width,
+                                height = att.height
+                            )
+                        } else {
+                            blk
+                        }
+                    }
+                    doc.copy(blocks = nextBlocks)
+                } else {
+                    val drawBlock = DrawingBlock(
+                        attachmentId = att.id,
+                        previewFilename = att.filename,
+                        drawingFilename = att.companionFilename,
+                        width = att.width,
+                        height = att.height
+                    )
+                    insertBlocksInDoc(doc, listOf(drawBlock), insertAfterBlockId)
+                }
+                val updatedAttachments = if (existingAtt != null) {
+                    latest.note.attachments.map { if (it.id == existingAtt.id) att else it }
+                } else {
+                    latest.note.attachments + att
+                }
+                val nextJson = BlockDocumentCodec.encode(updatedDoc)
+                val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+                val updatedNote = latest.note.copy(
+                    content = nextPlain,
+                    documentJson = nextJson,
+                    schemaVersion = updatedDoc.schemaVersion,
+                    attachments = updatedAttachments,
+                    updatedAt = System.currentTimeMillis()
+                )
+                _uiState.value = latest.copy(
+                    note = updatedNote,
+                    markdownSourceDraft = if (latest.isMarkdownSourceMode) {
+                        BlockDocumentCodec.toMarkdown(updatedDoc)
+                    } else latest.markdownSourceDraft,
+                    statusMessage = if (existingAtt != null || existingBlockId != null) savedMsg else addedMsg
+                )
+                runCatching {
+                    notesRepository.saveNote(updatedNote)
+                    PlumeWidgetUpdater.refreshAll(appContext)
+                }
+            }.onFailure {
+                _uiState.value = latest.copy(statusMessage = errorMsg)
+            }
+        }
+    }
+
+    private fun insertBlocksInDoc(
+        doc: PlumeDocument,
+        newBlocks: List<PlumeBlock>,
+        insertAfterBlockId: String?
+    ): PlumeDocument {
+        val mutable = doc.blocks.toMutableList()
+        val idx = if (insertAfterBlockId != null) mutable.indexOfFirst { it.id == insertAfterBlockId } else -1
+        if (idx >= 0) {
+            val cur = mutable[idx]
+            val isEmptyPara = cur is ParagraphBlock && BlockDocumentCodec.runsPlainText(cur.runs).isBlank()
+            if (isEmptyPara && newBlocks.size == 1) {
+                mutable[idx] = newBlocks.first()
+            } else {
+                mutable.addAll(idx + 1, newBlocks)
+            }
+        } else {
+            mutable.addAll(newBlocks)
+        }
+        return doc.copy(blocks = mutable)
+    }
+
     fun removeAttachment(attachmentId: String, removedMsg: String) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         if (current.note.isReadOnly) return
         val target = current.note.attachments.firstOrNull { it.id == attachmentId } ?: return
-        val cleanedContent = InlineNoteMediaHelper.removeAttachmentMarkers(
-            content = current.note.content,
-            filename = target.filename
-        )
-        val newFormattingJson = adjustSimpleFormattingIfNeeded(
-            noteType = current.note.type,
-            oldContent = current.note.content,
-            newContent = cleanedContent,
-            formattingJson = current.note.formattingJson
-        )
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val filteredBlocks = doc.blocks.filterNot { blk ->
+            (blk is ImageBlock && (blk.attachmentId == target.id || blk.filename == target.filename)) ||
+                (blk is AudioBlock && (blk.attachmentId == target.id || blk.filename == target.filename)) ||
+                (blk is DrawingBlock && (blk.attachmentId == target.id || blk.previewFilename == target.filename))
+        }.ifEmpty { listOf(ParagraphBlock()) }
+        val updatedDoc = doc.copy(blocks = filteredBlocks)
+        val nextJson = BlockDocumentCodec.encode(updatedDoc)
+        val nextPlain = BlockDocumentCodec.toPlainText(updatedDoc)
+
         val updatedNote = current.note.copy(
-            content = cleanedContent,
-            formattingJson = newFormattingJson,
+            content = nextPlain,
+            documentJson = nextJson,
+            schemaVersion = updatedDoc.schemaVersion,
             attachments = current.note.attachments.filterNot { it.id == attachmentId },
             updatedAt = System.currentTimeMillis()
         )
-        _uiState.value = current.copy(note = updatedNote, statusMessage = removedMsg)
+        _uiState.value = current.copy(
+            note = updatedNote,
+            markdownSourceDraft = if (current.isMarkdownSourceMode) {
+                BlockDocumentCodec.toMarkdown(updatedDoc)
+            } else current.markdownSourceDraft,
+            statusMessage = removedMsg
+        )
         viewModelScope.launch {
             imageAttachmentManager.deleteAttachmentFile(target)
             runCatching {
@@ -659,24 +1141,6 @@ class EditorViewModel(
                 PlumeWidgetUpdater.refreshAll(appContext)
             }
         }
-    }
-
-    private fun adjustSimpleFormattingIfNeeded(
-        noteType: NoteType,
-        oldContent: String,
-        newContent: String,
-        formattingJson: String
-    ): String {
-        if (noteType != NoteType.SIMPLE || formattingJson.isBlank() || oldContent == newContent) {
-            return formattingJson
-        }
-        val adjusted = RichSpanEngine.adjustSpansForTextChange(
-            spans = RichTextCodec.decodeSpans(formattingJson),
-            oldText = oldContent,
-            newText = newContent,
-            activeStyle = RichTextStyleState()
-        )
-        return RichTextCodec.encodeSpans(adjusted)
     }
 
     fun resizeAttachment(attachmentId: String, widthPercent: Int) {
@@ -692,32 +1156,22 @@ class EditorViewModel(
                 att
             }
         }
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(current.note.documentJson, current.note.content)
+        val updatedBlocks = doc.blocks.map { blk ->
+            if (blk is ImageBlock && blk.attachmentId == attachmentId && blk.displayWidthPercent != clamped) {
+                changed = true
+                blk.copy(displayWidthPercent = clamped)
+            } else blk
+        }
         if (!changed) return
-        updateCurrentNote { it.copy(attachments = updatedList) }
-    }
-
-    fun insertNewlineAtOffset(offset: Int) {
-        val current = _uiState.value as? EditorUiState.Ready ?: return
-        if (current.note.isReadOnly) return
-        val pos = offset.coerceIn(0, current.note.content.length)
-        val newContent = current.note.content.substring(0, pos) + "\n" + current.note.content.substring(pos)
-        val newFmt = adjustSimpleFormattingIfNeeded(
-            noteType = current.note.type,
-            oldContent = current.note.content,
-            newContent = newContent,
-            formattingJson = current.note.formattingJson
-        )
-        recordUndoSnapshotIfNeeded(current.note, force = true, nextContent = newContent)
-        _uiState.value = current.copy(
-            note = current.note.copy(
-                content = newContent,
-                formattingJson = newFmt,
-                updatedAt = System.currentTimeMillis()
-            ),
-            canUndo = undoStack.isNotEmpty(),
-            canRedo = redoStack.isNotEmpty()
-        )
-        scheduleAutosave()
+        val nextDoc = doc.copy(blocks = updatedBlocks)
+        updateCurrentNote {
+            it.copy(
+                attachments = updatedList,
+                documentJson = BlockDocumentCodec.encode(nextDoc),
+                schemaVersion = nextDoc.schemaVersion
+            )
+        }
     }
 
     suspend fun prepareShareAttachmentIntent(attachment: NoteAttachment): Intent? {
@@ -833,10 +1287,21 @@ class EditorViewModel(
         }
     }
 
+    private fun serializeExternalNoteText(state: EditorUiState.Ready): String {
+        if (state.isMarkdownSourceMode) return state.markdownSourceDraft
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(state.note.documentJson, state.note.content)
+        return if (state.note.type == NoteType.MARKDOWN) {
+            BlockDocumentCodec.toMarkdown(doc)
+        } else {
+            BlockDocumentCodec.toPlainText(doc)
+        }
+    }
+
     fun saveExternalFileAs(destUri: Uri, successMsg: String, errorMsg: String) {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         viewModelScope.launch {
-            val res = backupManager.writeExternalTextFile(destUri, current.note.content)
+            val text = serializeExternalNoteText(current)
+            val res = backupManager.writeExternalTextFile(destUri, text)
             val latest = _uiState.value as? EditorUiState.Ready ?: return@launch
             if (res.isSuccess) {
                 externalWriteWarningShown = false
@@ -858,7 +1323,8 @@ class EditorViewModel(
         val note = current.note
         if (current.isExternalFile) {
             val uriStr = current.externalFileUri ?: return
-            val res = backupManager.writeExternalTextFile(Uri.parse(uriStr), note.content)
+            val text = serializeExternalNoteText(current)
+            val res = backupManager.writeExternalTextFile(Uri.parse(uriStr), text)
             val latest = _uiState.value as? EditorUiState.Ready ?: return
             if (res.isFailure) {
                 val warnMsg = if (!externalWriteWarningShown) {
@@ -876,7 +1342,16 @@ class EditorViewModel(
             }
             return
         }
-        if (note.title.isBlank() && note.content.isBlank() && note.attachments.isEmpty()) return
+        val doc = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+        val hasStructuredContent = doc.blocks.any { blk ->
+            when (blk) {
+                is ParagraphBlock -> BlockDocumentCodec.runsPlainText(blk.runs).isNotBlank()
+                is HeadingBlock -> BlockDocumentCodec.runsPlainText(blk.runs).isNotBlank()
+                is ListBlock -> blk.items.any { BlockDocumentCodec.runsPlainText(it.runs).isNotBlank() }
+                else -> true
+            }
+        }
+        if (note.title.isBlank() && note.content.isBlank() && !hasStructuredContent && note.attachments.isEmpty()) return
         runCatching {
             notesRepository.saveNote(note)
             PlumeWidgetUpdater.refreshAll(appContext)

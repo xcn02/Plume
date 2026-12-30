@@ -1,3 +1,4 @@
+import { documentToPlainText } from './blockDocument'
 import { tr } from './locale'
 import { stripImageLines } from './images'
 import { colors, type FontStyle, type Note, type NoteColor } from './notes'
@@ -85,7 +86,8 @@ export function loadConflictStrategy(): ConflictStrategy {
 }
 
 export function noteStats(note: Note): { words: number; chars: number; lines: number } {
-  const clean = stripImageLines(note.content).trim()
+  const raw = note.document ? documentToPlainText(note.document) : note.content
+  const clean = stripImageLines(raw).trim()
   const words = clean ? clean.split(/\s+/).filter(Boolean).length : 0
   const chars = clean.length
   const lines = clean ? clean.split('\n').length : 0
@@ -103,7 +105,8 @@ const colorKeywords: { color: NoteColor; pattern: RegExp }[] = [
 
 export function suggestAutoColor(note: Note): NoteColor | null {
   if (note.color !== 'PAPER') return null
-  const text = `${note.title} ${note.tags.join(' ')} ${note.content.slice(0, 400)}`
+  const body = note.document ? documentToPlainText(note.document) : note.content
+  const text = `${note.title} ${note.tags.join(' ')} ${body.slice(0, 400)}`
   const match = colorKeywords.find(entry => entry.pattern.test(text))
   return match ? match.color : null
 }

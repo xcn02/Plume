@@ -294,15 +294,19 @@ internal class SafFileSync(
                     } else {
                         val base = note ?: incoming.copy(id = id)
                         val body = publicBody(base, raw, oldEntry?.title ?: note?.title ?: "", file.name)
-                        val (content, formatting) = if (isVisualMarkdown(base, file.name)) {
-                            if (oldEntry?.formattedMarkdownHash == remoteHash && oldEntry.formattedMarkdownPlainText != null) {
-                                oldEntry.formattedMarkdownPlainText to oldEntry.formattingJson
-                            } else SafMarkdown.parse(body)
-                        } else body to if (body == base.content) base.formattingJson else ""
+                        val (content, docJson) = if (oldEntry?.formattedMarkdownHash == remoteHash && oldEntry.documentJson.isNotBlank()) {
+                            (oldEntry.formattedMarkdownPlainText
+                                ?: com.example.ui.components.BlockDocumentCodec.toPlainText(
+                                    com.example.ui.components.BlockDocumentCodec.decode(oldEntry.documentJson)
+                                )) to oldEntry.documentJson
+                        } else {
+                            SafMarkdown.parse(body, oldEntry?.attachmentsJson ?: base.attachmentsJson)
+                        }
                         base.copy(
                             content = content,
                             updatedAt = System.currentTimeMillis(),
-                            formattingJson = formatting,
+                            documentJson = docJson,
+                            schemaVersion = oldEntry?.schemaVersion ?: com.example.data.model.PLUME_DOCUMENT_SCHEMA_VERSION,
                             attachmentsJson = oldEntry?.attachmentsJson ?: base.attachmentsJson,
                             isDeleted = false
                         )
@@ -312,9 +316,19 @@ internal class SafFileSync(
                     val current = checkNotNull(note)
                     check(dao.getNoteById(id) == current) { "Une note a changé pendant la synchronisation SAF" }
                     val chosen = if (resolution?.choice == SafConflictChoice.MERGE) {
+                        val mergedDocJson = if (resolution.mergedContent == current.content && current.documentJson.isNotBlank()) {
+                            current.documentJson
+                        } else {
+                            com.example.ui.components.BlockDocumentCodec.encode(
+                                com.example.ui.components.BlockDocumentCodec.fromMarkdown(
+                                    resolution.mergedContent,
+                                    attachments = NoteAttachmentCodec.decode(current.attachmentsJson)
+                                )
+                            )
+                        }
                         current.copy(
                             content = resolution.mergedContent,
-                            formattingJson = if (resolution.mergedContent == current.content) current.formattingJson else "",
+                            documentJson = mergedDocJson,
                             updatedAt = System.currentTimeMillis()
                         )
                     } else current
@@ -381,21 +395,27 @@ internal class SafFileSync(
                 if (note.isVaulted) continue
                 val attachments = NoteAttachmentCodec.decode(note.attachmentsJson)
                 for (att in attachments) {
-                    val storageName = att.storageFilename()
-                    add(storageName)
-                    val remoteEntry = remoteByName[storageName]
-                    if (remoteEntry == null && manager.hasLocalFile(att)) {
-                        val bytes = manager.readStoredBytes(att) ?: continue
-                        files.writeBinary(
-                            folder,
-                            ImageAttachmentManager.ASSETS_SUBFOLDER,
-                            storageName,
-                            bytes,
+                    for (storageName in att.storageFilenames()) {
+                        add(storageName)
+                        val remoteEntry = remoteByName[storageName]
+                        val mime = if (storageName.contains(".plumedraw")) {
+                            "application/json"
+                        } else {
                             att.mimeType.ifBlank { "image/jpeg" }
-                        )
-                    } else if (remoteEntry != null && !manager.hasLocalFile(att)) {
-                        files.readBinary(remoteEntry.uri).onSuccess { bytes ->
-                            manager.writeSyncedBytes(storageName, bytes)
+                        }
+                        if (remoteEntry == null && manager.hasLocalStorageFile(storageName)) {
+                            val bytes = manager.readStoredBytesForStorageName(storageName) ?: continue
+                            files.writeBinary(
+                                folder,
+                                ImageAttachmentManager.ASSETS_SUBFOLDER,
+                                storageName,
+                                bytes,
+                                mime
+                            )
+                        } else if (remoteEntry != null && !manager.hasLocalStorageFile(storageName)) {
+                            files.readBinary(remoteEntry.uri).onSuccess { bytes ->
+                                manager.writeSyncedBytes(storageName, bytes)
+                            }
                         }
                     }
                 }
@@ -464,7 +484,7 @@ internal class SafFileSync(
     }
 
     private fun isVisualMarkdown(note: NoteEntity, name: String): Boolean =
-        !note.isVaulted && note.type == NoteType.SIMPLE && name.endsWith(".md", ignoreCase = true)
+        !note.isVaulted && note.documentJson.isNotBlank() && name.endsWith(".md", ignoreCase = true)
 
     private fun payload(note: NoteEntity, name: String = ""): String = when {
         note.isVaulted -> NoteFileCodec.serializeVaultNote(note)

@@ -1,3 +1,4 @@
+import { documentToMarkdown, type PlumeDocument } from './blockDocument'
 import type { Note, NoteColor } from './notes'
 
 export interface RtfImageInput {
@@ -109,7 +110,7 @@ function decodeHtmlEntities(raw: string): string {
 }
 
 export function noteToRtf(
-  note: Pick<Note, 'title' | 'content' | 'html' | 'type' | 'color' | 'tags' | 'paperSize' | 'fontStyle'>,
+  note: Pick<Note, 'title' | 'content' | 'html' | 'type' | 'color' | 'tags' | 'paperSize' | 'fontStyle'> & { document?: PlumeDocument },
   images: RtfImageInput[] = [],
 ): string {
   const accentHex = ACCENT_BY_COLOR[note.color] ?? '#c14e22'
@@ -157,7 +158,7 @@ export function noteToRtf(
   }
 
   const formatInlineMarkdown = (raw: string): string => {
-    const pattern = /`([^`]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|==([^=\n]+)==|<u>([\s\S]*?)<\/u>|\[([^\]]+)\]\((?:<([^>]+)>|([^)\s]+))\)/gi
+    const pattern = /`([^`]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|~~([^~\n]+)~~|==([^=\n]+)==|<u>([\s\S]*?)<\/u>|<mark\b[^>]*style=["']background-color:\s*([^;"']+)["'][^>]*>([\s\S]*?)<\/mark>|<span\b[^>]*style=["']color:\s*([^;"']+)["'][^>]*>([\s\S]*?)<\/span>|\[([^\]]+)\]\((?:<([^>]+)>|([^)\s]+))\)/gi
     let out = ''
     let cursor = 0
     for (const match of raw.matchAll(pattern)) {
@@ -175,9 +176,15 @@ export function noteToRtf(
         out += `{\\highlight4 ${formatInlineMarkdown(match[5])}}`
       } else if (match[6] !== undefined) {
         out += `{\\ul ${formatInlineMarkdown(match[6])}}`
-      } else if (match[7] !== undefined) {
-        const href = match[8] ?? match[9] ?? ''
-        const label = match[7]
+      } else if (match[7] !== undefined && match[8] !== undefined) {
+        const hi = registerColor(match[7]) ?? 4
+        out += `{\\highlight${hi} ${formatInlineMarkdown(match[8])}}`
+      } else if (match[9] !== undefined && match[10] !== undefined) {
+        const cf = registerColor(match[9]) ?? 1
+        out += `{\\cf${cf} ${formatInlineMarkdown(match[10])}}`
+      } else if (match[11] !== undefined) {
+        const href = match[12] ?? match[13] ?? ''
+        const label = match[11]
         const display = label === href ? label : `${label} (${href})`
         out += `{\\cf2\\ul ${escapeRtf(display)}}`
       }
@@ -194,8 +201,9 @@ export function noteToRtf(
     return `{\\pard\\sa140\\sb60 ${pictGroup(img)}\\par}`
   }
 
-  if (note.type === 'MARKDOWN') {
-    const lines = note.content.replaceAll('\r\n', '\n').split('\n')
+  const markdownSource = note.document ? documentToMarkdown(note.document) : note.type === 'MARKDOWN' ? note.content : null
+  if (markdownSource !== null) {
+    const lines = markdownSource.replaceAll('\r\n', '\n').split('\n')
     let inCode = false
     for (const rawLine of lines) {
       const trimmed = rawLine.trim()
@@ -207,13 +215,18 @@ export function noteToRtf(
         bodyBlocks.push(`{\\pard\\li240\\sa40\\f2\\fs${Math.max(18, baseHalfPt - 2)}\\highlight5 ${escapeRtf(rawLine)}\\par}`)
         continue
       }
-      const imgMatch = trimmed.match(/^!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\)$/)
+      const imgMatch = trimmed.match(/^!\[[^\]\n]*\]\(\.?plume-assets\/([\w.-]+)\)(?:<!--plume-draw:[\w.-]*-->)?$/)
       if (imgMatch) {
         const imgPara = emitImageParagraph(imgMatch[1])
         if (imgPara) {
           bodyBlocks.push(imgPara)
           continue
         }
+      }
+      const audMatch = trimmed.match(/^\[🎵\s*([^\]]*)\]\(\.?plume-assets\/([\w.-]+)\)$/)
+      if (audMatch) {
+        bodyBlocks.push(`{\\pard\\li240\\sa100\\f${defaultFontIdx}\\fs${baseHalfPt}\\cf2 \\b 🎵 ${escapeRtf(audMatch[1] || audMatch[2])}\\par}`)
+        continue
       }
       if (trimmed.startsWith('### ')) {
         bodyBlocks.push(`{\\pard\\sb140\\sa80\\f${defaultFontIdx}\\fs${baseHalfPt + 4}\\b\\cf2 ${formatInlineMarkdown(trimmed.slice(4))}\\par}`)

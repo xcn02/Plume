@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
@@ -157,6 +158,9 @@ fun SyncSettingsScreen(
     onSetDefaultNoteType: (NoteType?) -> Unit,
     onSetSmartPaste: (Boolean) -> Unit = {},
     onSetSmartAutoColor: (Boolean) -> Unit = {},
+    onSetDrawingEnabled: (Boolean) -> Unit = {},
+    onSetVoiceEnabled: (Boolean) -> Unit = {},
+    onSetTasksEnabled: (Boolean) -> Unit = {},
     onSetVaultAutoLock: (VaultAutoLock) -> Unit,
     onSetVaultSecretTrigger: (String) -> Unit = {},
     onChangeVaultPassword: (String, String) -> Unit,
@@ -604,6 +608,48 @@ fun SyncSettingsScreen(
                                 Text(strings.connectGoogleDrive)
                             }
                         }
+                    }
+                }
+
+                // 4b. Fonctionnalités (Drawing, Voice, Tasks)
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(strings.features.featuresTitle, style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            text = strings.features.featuresSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FeatureToggleRow(
+                            title = strings.features.featureDrawingTitle,
+                            subtitle = strings.features.featureDrawingDesc,
+                            checked = uiState.uiPreferences.drawingEnabled,
+                            onCheckedChange = onSetDrawingEnabled,
+                            switchTag = "feature_toggle_drawing"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        FeatureToggleRow(
+                            title = strings.features.featureVoiceTitle,
+                            subtitle = strings.features.featureVoiceDesc,
+                            checked = uiState.uiPreferences.voiceEnabled,
+                            onCheckedChange = onSetVoiceEnabled,
+                            switchTag = "feature_toggle_voice"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                        FeatureToggleRow(
+                            title = strings.features.featureTasksTitle,
+                            subtitle = strings.features.featureTasksDesc,
+                            checked = uiState.uiPreferences.tasksEnabled,
+                            onCheckedChange = onSetTasksEnabled,
+                            switchTag = "feature_toggle_tasks"
+                        )
                     }
                 }
 
@@ -1246,6 +1292,39 @@ fun SyncSettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showChangePwdDialog = false }) { Text(strings.cancel) }
             }
+        )
+    }
+}
+
+@Composable
+private fun FeatureToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(switchTag)
         )
     }
 }

@@ -7,13 +7,16 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import com.example.data.crypto.CryptoManager
+import com.example.data.model.MediaKind
 import com.example.data.model.NoteAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,14 +34,26 @@ class ImageAttachmentManager(private val context: Context) {
     private val cameraCapturesDir: File
         get() = File(context.cacheDir, "camera_captures").apply { mkdirs() }
 
+    private val audioPlaybackDir: File
+        get() = File(context.cacheDir, "audio_playback").apply { mkdirs() }
+
     fun fileFor(attachment: NoteAttachment): File =
         File(imagesDir, attachment.storageFilename())
+
+    fun fileForCompanion(attachment: NoteAttachment): File? =
+        attachment.companionStorageFilename()
+            .takeIf { it.isNotBlank() }
+            ?.let { File(imagesDir, it) }
 
     fun fileForStorageName(storageFilename: String): File =
         File(imagesDir, storageFilename)
 
-    fun hasLocalFile(attachment: NoteAttachment): Boolean =
-        fileFor(attachment).let { it.exists() && it.length() > 0L }
+    fun hasLocalFile(attachment: NoteAttachment): Boolean {
+        val primaryOk = fileFor(attachment).let { it.exists() && it.length() > 0L }
+        if (!primaryOk) return false
+        val comp = fileForCompanion(attachment) ?: return true
+        return comp.exists() && comp.length() > 0L
+    }
 
     fun hasLocalStorageFile(storageFilename: String): Boolean =
         fileForStorageName(storageFilename).let { it.exists() && it.length() > 0L }
@@ -50,6 +65,233 @@ class ImageAttachmentManager(private val context: Context) {
         val file = File(cameraCapturesDir, "capture_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         return file to uri
+    }
+
+    suspend fun importAudioFromUri(
+        sourceUri: Uri,
+        vaultKey: SecretKey?
+    ): Result<NoteAttachment> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = context.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() }
+                ?: error("Impossible de lire le fichier audio sélectionné")
+            require(rawBytes.isNotEmpty()) { "Fichier audio vide" }
+
+            val mime = context.contentResolver.getType(sourceUri).orEmpty()
+                .ifBlank { "audio/mp4" }
+            val displayName = resolveAudioDisplayName(sourceUri)
+            val ext = resolveAudioExtension(displayName, mime)
+            val id = UUID.randomUUID().toString()
+            val shortId = id.take(8)
+            val filename = "aud_${System.currentTimeMillis()}_$shortId.$ext"
+
+            val tempFile = File(audioPlaybackDir, "probe_$shortId.$ext")
+            val durationMs = try {
+                tempFile.writeBytes(rawBytes)
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(tempFile.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                        ?.coerceAtLeast(0L)
+                        ?: 0L
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            } catch (_: Throwable) {
+                0L
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+
+            val isEncrypted = vaultKey != null
+            val attachment = NoteAttachment(
+                id = id,
+                filename = filename,
+                mimeType = mime,
+                mediaType = MediaKind.AUDIO,
+                width = 0,
+                height = 0,
+                durationMs = durationMs,
+                byteSize = rawBytes.size.toLong(),
+                createdAt = System.currentTimeMillis(),
+                isEncrypted = isEncrypted,
+                displayWidthPercent = 100
+            )
+            val payloadBytes = if (vaultKey != null) {
+                CryptoManager.encryptBytesWithKey(rawBytes, vaultKey)
+            } else {
+                rawBytes
+            }
+            fileFor(attachment).writeBytes(payloadBytes)
+            attachment
+        }
+    }
+
+    suspend fun importRecordedAudioFile(
+        sourceFile: File,
+        durationMs: Long,
+        vaultKey: SecretKey?
+    ): Result<NoteAttachment> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceFile.exists() && sourceFile.length() > 0L) { "Enregistrement audio vide ou introuvable" }
+            val rawBytes = sourceFile.readBytes()
+            val resolvedDuration = if (durationMs > 0L) durationMs else run {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(sourceFile.absolutePath)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                        ?.coerceAtLeast(0L)
+                        ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            val id = UUID.randomUUID().toString()
+            val shortId = id.take(8)
+            val filename = "aud_${System.currentTimeMillis()}_$shortId.m4a"
+            val isEncrypted = vaultKey != null
+            val attachment = NoteAttachment(
+                id = id,
+                filename = filename,
+                mimeType = "audio/mp4",
+                mediaType = MediaKind.AUDIO,
+                width = 0,
+                height = 0,
+                durationMs = resolvedDuration,
+                byteSize = rawBytes.size.toLong(),
+                createdAt = System.currentTimeMillis(),
+                isEncrypted = isEncrypted,
+                displayWidthPercent = 100
+            )
+            val payloadBytes = if (vaultKey != null) {
+                CryptoManager.encryptBytesWithKey(rawBytes, vaultKey)
+            } else {
+                rawBytes
+            }
+            fileFor(attachment).writeBytes(payloadBytes)
+            runCatching { sourceFile.delete() }
+            attachment
+        }
+    }
+
+    suspend fun saveDrawing(
+        drawingJson: String,
+        previewPngBytes: ByteArray,
+        width: Int,
+        height: Int,
+        existingAttachment: NoteAttachment? = null,
+        vaultKey: SecretKey?
+    ): Result<NoteAttachment> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(previewPngBytes.isNotEmpty()) { "Aperçu du dessin vide" }
+            val id = existingAttachment?.id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            val shortId = id.take(8)
+            val stamp = System.currentTimeMillis()
+            val previewFilename = "draw_${stamp}_$shortId.png"
+            val drawingFilename = "draw_${stamp}_$shortId.plumedraw"
+            val isEncrypted = vaultKey != null
+            val jsonBytes = drawingJson.toByteArray(Charsets.UTF_8)
+
+            val newAttachment = NoteAttachment(
+                id = id,
+                filename = previewFilename,
+                companionFilename = drawingFilename,
+                mimeType = "image/png",
+                mediaType = MediaKind.DRAWING,
+                width = width,
+                height = height,
+                durationMs = 0L,
+                byteSize = previewPngBytes.size.toLong() + jsonBytes.size.toLong(),
+                createdAt = existingAttachment?.createdAt ?: stamp,
+                isEncrypted = isEncrypted,
+                displayWidthPercent = existingAttachment?.displayWidthPercent ?: 100
+            )
+
+            val previewPayload = if (vaultKey != null) {
+                CryptoManager.encryptBytesWithKey(previewPngBytes, vaultKey)
+            } else {
+                previewPngBytes
+            }
+            val jsonPayload = if (vaultKey != null) {
+                CryptoManager.encryptBytesWithKey(jsonBytes, vaultKey)
+            } else {
+                jsonBytes
+            }
+
+            fileFor(newAttachment).writeBytes(previewPayload)
+            fileForCompanion(newAttachment)?.writeBytes(jsonPayload)
+
+            if (existingAttachment != null) {
+                deleteAttachmentFile(existingAttachment)
+            }
+            newAttachment
+        }
+    }
+
+    suspend fun loadDrawingJson(
+        attachment: NoteAttachment,
+        vaultKey: SecretKey?
+    ): String? = withContext(Dispatchers.IO) {
+        if (attachment.mediaType != MediaKind.DRAWING || attachment.companionFilename.isBlank()) {
+            return@withContext null
+        }
+        runCatching {
+            val file = fileForCompanion(attachment) ?: return@runCatching null
+            if (!file.exists()) return@runCatching null
+            val storedBytes = file.readBytes()
+            val plainBytes = if (attachment.isEncrypted) {
+                val key = vaultKey ?: return@runCatching null
+                CryptoManager.decryptBytesWithKey(storedBytes, key)
+            } else {
+                storedBytes
+            }
+            plainBytes.toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    suspend fun prepareAudioPlaybackFile(
+        attachment: NoteAttachment,
+        vaultKey: SecretKey?
+    ): File? = withContext(Dispatchers.IO) {
+        val localFile = fileFor(attachment)
+        if (!localFile.exists()) return@withContext null
+        if (!attachment.isEncrypted) return@withContext localFile
+        val plain = loadPlainBytes(attachment, vaultKey) ?: return@withContext null
+        val out = File(audioPlaybackDir, "${attachment.id.take(8)}_${attachment.filename}")
+        out.writeBytes(plain)
+        out
+    }
+
+    private fun resolveAudioDisplayName(uri: Uri): String? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) return cursor.getString(idx)
+                    }
+                }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    private fun resolveAudioExtension(displayName: String?, mimeType: String): String {
+        val fromName = displayName?.substringAfterLast('.', "")?.lowercase()?.takeIf {
+            it in setOf("m4a", "mp3", "wav", "ogg", "aac", "flac", "opus", "webm")
+        }
+        if (fromName != null) return fromName
+        return when {
+            mimeType.contains("mpeg") -> "mp3"
+            mimeType.contains("wav") -> "wav"
+            mimeType.contains("ogg") -> "ogg"
+            mimeType.contains("flac") -> "flac"
+            mimeType.contains("webm") -> "webm"
+            mimeType.contains("aac") -> "aac"
+            else -> "m4a"
+        }
     }
 
     suspend fun importImageFromUri(
@@ -135,6 +377,7 @@ class ImageAttachmentManager(private val context: Context) {
             id = id,
             filename = filename,
             mimeType = "image/jpeg",
+            mediaType = MediaKind.IMAGE,
             width = finalW,
             height = finalH,
             byteSize = outBytes.size.toLong(),
@@ -156,6 +399,7 @@ class ImageAttachmentManager(private val context: Context) {
         vaultKey: SecretKey?,
         maxDimensionPx: Int = 1200
     ): Bitmap? = withContext(Dispatchers.IO) {
+        if (attachment.mediaType == MediaKind.AUDIO) return@withContext null
         runCatching {
             val file = fileFor(attachment)
             if (!file.exists()) return@runCatching null
@@ -193,6 +437,12 @@ class ImageAttachmentManager(private val context: Context) {
         return runCatching { file.readBytes() }.getOrNull()
     }
 
+    fun readStoredBytesForStorageName(storageFilename: String): ByteArray? {
+        val file = fileForStorageName(storageFilename)
+        if (!file.exists()) return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
     fun writeSyncedBytes(storageFilename: String, bytes: ByteArray) {
         val safeName = storageFilename.substringAfterLast('/').substringAfterLast('\\')
         if (safeName.isBlank()) return
@@ -202,6 +452,7 @@ class ImageAttachmentManager(private val context: Context) {
     fun encryptAttachmentForVault(attachment: NoteAttachment, vaultKey: SecretKey): NoteAttachment {
         if (attachment.isEncrypted) return attachment
         val plainFile = fileFor(attachment)
+        val plainCompFile = fileForCompanion(attachment)
         val encrypted = attachment.copy(isEncrypted = true)
         if (plainFile.exists()) {
             val plainBytes = plainFile.readBytes()
@@ -209,18 +460,31 @@ class ImageAttachmentManager(private val context: Context) {
             fileFor(encrypted).writeBytes(encBytes)
             plainFile.delete()
         }
+        if (plainCompFile != null && plainCompFile.exists()) {
+            val plainCompBytes = plainCompFile.readBytes()
+            val encCompBytes = CryptoManager.encryptBytesWithKey(plainCompBytes, vaultKey)
+            fileForCompanion(encrypted)?.writeBytes(encCompBytes)
+            plainCompFile.delete()
+        }
         return encrypted
     }
 
     fun decryptAttachmentFromVault(attachment: NoteAttachment, vaultKey: SecretKey): NoteAttachment {
         if (!attachment.isEncrypted) return attachment
         val encFile = fileFor(attachment)
+        val encCompFile = fileForCompanion(attachment)
         val decrypted = attachment.copy(isEncrypted = false)
         if (encFile.exists()) {
             val encBytes = encFile.readBytes()
             val plainBytes = CryptoManager.decryptBytesWithKey(encBytes, vaultKey)
             fileFor(decrypted).writeBytes(plainBytes)
             encFile.delete()
+        }
+        if (encCompFile != null && encCompFile.exists()) {
+            val encCompBytes = encCompFile.readBytes()
+            val plainCompBytes = CryptoManager.decryptBytesWithKey(encCompBytes, vaultKey)
+            fileForCompanion(decrypted)?.writeBytes(plainCompBytes)
+            encCompFile.delete()
         }
         return decrypted
     }
@@ -236,6 +500,12 @@ class ImageAttachmentManager(private val context: Context) {
             val plainBytes = CryptoManager.decryptBytesWithKey(file.readBytes(), oldKey)
             val reEncrypted = CryptoManager.encryptBytesWithKey(plainBytes, newKey)
             file.writeBytes(reEncrypted)
+        }
+        val compFile = fileForCompanion(attachment)
+        if (compFile != null && compFile.exists()) {
+            val plainCompBytes = CryptoManager.decryptBytesWithKey(compFile.readBytes(), oldKey)
+            val reEncryptedComp = CryptoManager.encryptBytesWithKey(plainCompBytes, newKey)
+            compFile.writeBytes(reEncryptedComp)
         }
         return attachment
     }
@@ -260,8 +530,9 @@ class ImageAttachmentManager(private val context: Context) {
         val outFile = File(exportDir, attachment.filename)
         outFile.writeBytes(plainBytes)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val defaultMime = if (attachment.mediaType == MediaKind.AUDIO) "audio/*" else "image/jpeg"
         Intent(Intent.ACTION_SEND).apply {
-            type = attachment.mimeType.ifBlank { "image/jpeg" }
+            type = attachment.mimeType.ifBlank { defaultMime }
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -321,10 +592,20 @@ class ImageAttachmentManager(private val context: Context) {
         runCatching { fileFor(attachment).delete() }
         runCatching { fileForStorageName(attachment.filename).delete() }
         runCatching { fileForStorageName("${attachment.filename}.enc").delete() }
+        if (attachment.companionFilename.isNotBlank()) {
+            runCatching { fileForCompanion(attachment)?.delete() }
+            runCatching { fileForStorageName(attachment.companionFilename).delete() }
+            runCatching { fileForStorageName("${attachment.companionFilename}.enc").delete() }
+        }
+        if (attachment.mediaType == MediaKind.AUDIO) {
+            runCatching {
+                File(audioPlaybackDir, "${attachment.id.take(8)}_${attachment.filename}").delete()
+            }
+        }
     }
 
     fun pruneUnreferencedFiles(activeAttachments: Collection<NoteAttachment>) {
-        val keepNames = activeAttachments.map { it.storageFilename() }.toSet()
+        val keepNames = activeAttachments.flatMap { it.storageFilenames() }.toSet()
         imagesDir.listFiles()?.forEach { file ->
             if (file.isFile && file.name !in keepNames) {
                 runCatching { file.delete() }
@@ -398,3 +679,5 @@ internal fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
     }
     return sample.coerceAtLeast(1)
 }
+
+typealias AttachmentsManager = ImageAttachmentManager

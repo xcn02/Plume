@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import com.example.data.media.ImageAttachmentManager
 import com.example.data.model.NoteAttachment
 import javax.crypto.SecretKey
@@ -57,8 +61,541 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.AudioBlock
+import com.example.data.model.BlockListStyle
+import com.example.data.model.CalloutBlock
+import com.example.data.model.CalloutTone
+import com.example.data.model.CodeBlock
+import com.example.data.model.DividerBlock
+import com.example.data.model.DrawingBlock
+import com.example.data.model.HeadingBlock
+import com.example.data.model.ImageBlock
+import com.example.data.model.ListBlock
+import com.example.data.model.ParagraphBlock
+import com.example.data.model.PlumeDocument
+import com.example.data.model.QuoteBlock
+import com.example.data.model.TableBlock
+import com.example.data.model.TextRun
+import com.example.features.drawing.DrawingBlockCard
 import com.example.ui.theme.FrauncesFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Surface
+
+@Composable
+fun PlumeDocumentRenderer(
+    document: PlumeDocument,
+    onToggleChecklistItem: (blockId: String, itemId: String) -> Unit,
+    modifier: Modifier = Modifier,
+    baseFontSizeSp: Float = 16f,
+    isDark: Boolean = false,
+    searchQuery: String = "",
+    attachments: List<NoteAttachment> = emptyList(),
+    imageAttachmentManager: ImageAttachmentManager? = null,
+    vaultKey: SecretKey? = null,
+    onClickAttachment: ((Int) -> Unit)? = null,
+    knownNoteIds: Set<String>? = null,
+    onOpenInternalLink: ((ParsedInternalLink) -> Unit)? = null,
+    highlightedBlockId: String? = null,
+    onHeadingPositioned: ((blockId: String, yInRenderer: Float) -> Unit)? = null,
+    onCopySectionLink: ((HeadingAnchor) -> Unit)? = null
+) {
+    val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
+    val bodyColor = MaterialTheme.colorScheme.onSurface
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    val handleUrl: (String) -> Unit = { url ->
+        val internal = InternalLinkHelper.parseLink(url)
+        if (internal != null && onOpenInternalLink != null) {
+            onOpenInternalLink(internal)
+        } else {
+            runCatching { uriHandler.openUri(url) }
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        document.blocks.forEachIndexed { idx, block ->
+            when (block) {
+                is ParagraphBlock -> {
+                    val text = BlockDocumentCodec.runsPlainText(block.runs)
+                    if (text.isNotBlank()) {
+                        val (plain, spans) = BlockDocumentCodec.runsToRichSpans(block.runs)
+                        InlineRichSimpleText(
+                            line = plain,
+                            spans = spans,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = baseFontSizeSp.sp,
+                                lineHeight = (baseFontSizeSp + 8f).sp,
+                                color = bodyColor
+                            ),
+                            baseFontSizeSp = baseFontSizeSp,
+                            isDark = isDark,
+                            linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
+                            knownNoteIds = knownNoteIds,
+                            searchQuery = searchQuery,
+                            onOpenUrl = handleUrl
+                        )
+                    }
+                }
+
+                is HeadingBlock -> {
+                    val text = BlockDocumentCodec.runsPlainText(block.runs)
+                    val (plain, spans) = BlockDocumentCodec.runsToRichSpans(block.runs)
+                    val lvl = block.level.coerceIn(1, 6)
+                    val style = when (lvl) {
+                        1 -> MaterialTheme.typography.headlineMedium.copy(fontFamily = FrauncesFontFamily, fontWeight = FontWeight.Bold)
+                        2 -> MaterialTheme.typography.headlineSmall.copy(fontFamily = FrauncesFontFamily, fontWeight = FontWeight.Bold)
+                        3 -> MaterialTheme.typography.titleLarge.copy(fontFamily = FrauncesFontFamily, fontWeight = FontWeight.Bold)
+                        else -> MaterialTheme.typography.titleMedium.copy(fontFamily = FrauncesFontFamily, fontWeight = FontWeight.SemiBold)
+                    }
+                    val isTarget = highlightedBlockId == block.id
+                    val sectionBg by animateColorAsState(
+                        targetValue = if (isTarget) primaryColor.copy(alpha = 0.16f) else Color.Transparent,
+                        label = "doc_heading_flash_${block.id}"
+                    )
+                    val anchor = HeadingAnchor(
+                        blockId = block.id,
+                        level = lvl,
+                        text = text,
+                        slug = InternalLinkHelper.slugify(text),
+                        blockIndex = idx
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(sectionBg)
+                            .onGloballyPositioned { coords ->
+                                onHeadingPositioned?.invoke(block.id, coords.positionInParent().y)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InlineRichSimpleText(
+                            line = plain,
+                            spans = spans,
+                            style = style.copy(color = bodyColor),
+                            baseFontSizeSp = style.fontSize.value.takeIf { it > 0f } ?: baseFontSizeSp,
+                            isDark = isDark,
+                            linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
+                            knownNoteIds = knownNoteIds,
+                            searchQuery = searchQuery,
+                            onOpenUrl = handleUrl,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onCopySectionLink != null) {
+                            IconButton(onClick = { onCopySectionLink(anchor) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Link,
+                                    contentDescription = "Copier le lien de section",
+                                    tint = mutedColor.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is ListBlock -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        block.items.forEachIndexed { itemIdx, item ->
+                            val (plain, spans) = BlockDocumentCodec.runsToRichSpans(item.runs)
+                            val indentDp = (item.indent.coerceIn(0, 4) * 18).dp
+                            when (block.style) {
+                                BlockListStyle.CHECKLIST -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = indentDp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onToggleChecklistItem(block.id, item.id) }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.checked) Icons.Filled.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                                            contentDescription = if (item.checked) "Coché" else "À faire",
+                                            tint = if (item.checked) primaryColor else mutedColor,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        InlineRichSimpleText(
+                                            line = plain,
+                                            spans = spans,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = baseFontSizeSp.sp,
+                                                color = if (item.checked) mutedColor else bodyColor,
+                                                textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None
+                                            ),
+                                            baseFontSizeSp = baseFontSizeSp,
+                                            isDark = isDark,
+                                            linkColor = primaryColor,
+                                            brokenLinkColor = errorColor,
+                                            knownNoteIds = knownNoteIds,
+                                            searchQuery = searchQuery,
+                                            onOpenUrl = handleUrl
+                                        )
+                                    }
+                                }
+                                BlockListStyle.ORDERED -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(start = (6 + indentDp.value.toInt()).dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "${itemIdx + 1}.",
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = baseFontSizeSp.sp,
+                                                color = primaryColor,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            modifier = Modifier.padding(end = 8.dp)
+                                        )
+                                        InlineRichSimpleText(
+                                            line = plain,
+                                            spans = spans,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = baseFontSizeSp.sp,
+                                                color = bodyColor
+                                            ),
+                                            baseFontSizeSp = baseFontSizeSp,
+                                            isDark = isDark,
+                                            linkColor = primaryColor,
+                                            brokenLinkColor = errorColor,
+                                            knownNoteIds = knownNoteIds,
+                                            searchQuery = searchQuery,
+                                            onOpenUrl = handleUrl
+                                        )
+                                    }
+                                }
+                                BlockListStyle.BULLET -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(start = (6 + indentDp.value.toInt()).dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = if (item.indent > 0) "◦" else "•",
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = baseFontSizeSp.sp,
+                                                color = primaryColor,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(end = 10.dp)
+                                        )
+                                        InlineRichSimpleText(
+                                            line = plain,
+                                            spans = spans,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = baseFontSizeSp.sp,
+                                                color = bodyColor
+                                            ),
+                                            baseFontSizeSp = baseFontSizeSp,
+                                            isDark = isDark,
+                                            linkColor = primaryColor,
+                                            brokenLinkColor = errorColor,
+                                            knownNoteIds = knownNoteIds,
+                                            searchQuery = searchQuery,
+                                            onOpenUrl = handleUrl
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is TableBlock -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    ) {
+                        block.rows.forEachIndexed { rowIndex, row ->
+                            val isHeader = row.isHeader || rowIndex == 0
+                            Row(
+                                modifier = Modifier
+                                    .height(IntrinsicSize.Min)
+                                    .background(
+                                        if (isHeader) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                        else Color.Transparent
+                                    )
+                            ) {
+                                row.cells.forEachIndexed { cellIdx, cell ->
+                                    val (plain, spans) = BlockDocumentCodec.runsToRichSpans(cell.runs)
+                                    Box(
+                                        modifier = Modifier
+                                            .width(128.dp)
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        InlineRichSimpleText(
+                                            line = plain,
+                                            spans = spans,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
+                                                color = bodyColor
+                                            ),
+                                            baseFontSizeSp = (baseFontSizeSp - 2f).coerceAtLeast(12f),
+                                            isDark = isDark,
+                                            linkColor = primaryColor,
+                                            brokenLinkColor = errorColor,
+                                            knownNoteIds = knownNoteIds,
+                                            searchQuery = searchQuery,
+                                            onOpenUrl = handleUrl
+                                        )
+                                    }
+                                    if (cellIdx < row.cells.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .fillMaxHeight()
+                                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                        )
+                                    }
+                                }
+                            }
+                            if (rowIndex < block.rows.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            }
+                        }
+                    }
+                }
+
+                is QuoteBlock -> {
+                    val (plain, spans) = BlockDocumentCodec.runsToRichSpans(block.runs)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .fillMaxHeight()
+                                .background(primaryColor)
+                        )
+                        InlineRichSimpleText(
+                            line = plain,
+                            spans = spans,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = baseFontSizeSp.sp,
+                                color = mutedColor,
+                                fontStyle = FontStyle.Italic
+                            ),
+                            baseFontSizeSp = baseFontSizeSp,
+                            isDark = isDark,
+                            linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
+                            knownNoteIds = knownNoteIds,
+                            searchQuery = searchQuery,
+                            onOpenUrl = handleUrl,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                is CalloutBlock -> {
+                    val (plain, spans) = BlockDocumentCodec.runsToRichSpans(block.runs)
+                    val (toneColor, toneIcon) = when (block.tone) {
+                        CalloutTone.INFO -> MaterialTheme.colorScheme.primary to Icons.Default.Info
+                        CalloutTone.WARNING -> MaterialTheme.colorScheme.error to Icons.Default.WarningAmber
+                        CalloutTone.TIP -> MaterialTheme.colorScheme.tertiary to Icons.Default.Lightbulb
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = toneColor.copy(alpha = if (isDark) 0.16f else 0.10f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, toneColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = toneIcon,
+                                contentDescription = null,
+                                tint = toneColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            InlineRichSimpleText(
+                                line = plain,
+                                spans = spans,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = baseFontSizeSp.sp,
+                                    color = bodyColor
+                                ),
+                                baseFontSizeSp = baseFontSizeSp,
+                                isDark = isDark,
+                                linkColor = primaryColor,
+                                brokenLinkColor = errorColor,
+                                knownNoteIds = knownNoteIds,
+                                searchQuery = searchQuery,
+                                onOpenUrl = handleUrl,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                is CodeBlock -> {
+                    var copied by remember(block.code) { mutableStateOf(false) }
+                    LaunchedEffect(copied) {
+                        if (copied) {
+                            delay(1500)
+                            copied = false
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                                .padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = block.language.ifBlank { "code" },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = mutedColor
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(block.code))
+                                    copied = true
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                    contentDescription = if (copied) "Code copié" else "Copier le code",
+                                    tint = if (copied) primaryColor else mutedColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = highlightSearchInPlainText(block.code, searchQuery, isDark),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = bodyColor
+                            )
+                        }
+                    }
+                }
+
+                is DividerBlock -> {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    )
+                }
+
+                is ImageBlock -> {
+                    val matchIdx = attachments.indexOfFirst {
+                        it.id == block.attachmentId || it.filename == block.filename || it.storageFilename() == block.filename
+                    }
+                    if (matchIdx >= 0 && imageAttachmentManager != null) {
+                        val att = attachments[matchIdx]
+                        val widthFrac = (block.displayWidthPercent.coerceIn(25, 100) / 100f)
+                        val aspect = if (att.width > 0 && att.height > 0) {
+                            (att.width.toFloat() / att.height.toFloat()).coerceIn(0.55f, 2.4f)
+                        } else 1.33f
+                        AttachmentThumbnailImage(
+                            attachment = att,
+                            imageAttachmentManager = imageAttachmentManager,
+                            vaultKey = vaultKey,
+                            maxDecodePx = 1400,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth(widthFrac)
+                                .heightIn(min = 64.dp, max = 400.dp)
+                                .aspectRatio(aspect)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = onClickAttachment != null) {
+                                    onClickAttachment?.invoke(matchIdx)
+                                }
+                        )
+                    } else if (block.caption.isNotBlank()) {
+                        Text(
+                            text = "[${block.caption}]",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = mutedColor
+                        )
+                    }
+                }
+
+                is AudioBlock -> {
+                    val att = attachments.firstOrNull {
+                        it.id == block.attachmentId || it.filename == block.filename || it.storageFilename() == block.filename
+                    }
+                    AudioBlockCard(
+                        audioBlock = block,
+                        attachment = att,
+                        imageAttachmentManager = imageAttachmentManager,
+                        vaultKey = vaultKey,
+                        readOnly = true
+                    )
+                }
+
+                is DrawingBlock -> {
+                    val matchIdx = attachments.indexOfFirst {
+                        it.id == block.attachmentId ||
+                            it.filename == block.previewFilename ||
+                            it.storageFilename() == block.previewFilename ||
+                            (block.drawingFilename.isNotBlank() &&
+                                (it.companionFilename == block.drawingFilename ||
+                                    it.companionStorageFilename() == block.drawingFilename))
+                    }
+                    val att = if (matchIdx >= 0) attachments[matchIdx] else null
+                    DrawingBlockCard(
+                        drawingBlock = block,
+                        attachment = att,
+                        imageAttachmentManager = imageAttachmentManager,
+                        vaultKey = vaultKey,
+                        readOnly = true,
+                        onOpenViewer = if (matchIdx >= 0 && onClickAttachment != null) {
+                            { onClickAttachment.invoke(matchIdx) }
+                        } else null
+                    )
+                }
+            }
+        }
+    }
+}
 
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -88,9 +625,13 @@ fun MarkdownRenderer(
     vaultKey: SecretKey? = null,
     onClickAttachment: ((Int) -> Unit)? = null,
     knownNoteIds: Set<String>? = null,
-    onOpenInternalLink: ((ParsedInternalLink) -> Unit)? = null
+    onOpenInternalLink: ((ParsedInternalLink) -> Unit)? = null,
+    highlightedSectionSlug: String? = null,
+    onHeadingPositioned: ((slug: String, yInRenderer: Float) -> Unit)? = null,
+    onCopySectionLink: ((HeadingAnchor) -> Unit)? = null
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val markdownHeadings = remember(markdown) { InternalLinkHelper.extractHeadings(markdown) }
     val uriHandler = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -201,8 +742,10 @@ fun MarkdownRenderer(
                                 baseFontSizeSp = baseFontSizeSp,
                                 isDark = isDark,
                                 linkColor = primaryColor,
+                                brokenLinkColor = errorColor,
+                                knownNoteIds = knownNoteIds,
                                 searchQuery = searchQuery,
-                                onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                                onOpenUrl = handleUrl
                             )
                         }
                     }
@@ -218,8 +761,10 @@ fun MarkdownRenderer(
                             baseFontSizeSp = baseFontSizeSp,
                             isDark = isDark,
                             linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
+                            knownNoteIds = knownNoteIds,
                             searchQuery = searchQuery,
-                            onOpenUrl = { runCatching { uriHandler.openUri(it) } }
+                            onOpenUrl = handleUrl
                         )
                     }
                 }
@@ -233,27 +778,64 @@ fun MarkdownRenderer(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        var headingCursor = 0
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Heading -> {
+                    val headingAnchor = markdownHeadings.getOrNull(headingCursor++)
+                        ?: HeadingAnchor(
+                            blockId = InternalLinkHelper.slugify(block.text),
+                            level = block.level,
+                            text = block.text,
+                            slug = InternalLinkHelper.slugify(block.text),
+                            blockIndex = headingCursor
+                        )
                     val style = when (block.level) {
                         1 -> MaterialTheme.typography.headlineMedium.copy(fontFamily = FrauncesFontFamily)
                         2 -> MaterialTheme.typography.headlineSmall.copy(fontFamily = FrauncesFontFamily)
                         else -> MaterialTheme.typography.titleLarge
                     }
-                    InlineMarkdownText(
-                        raw = block.text,
-                        style = style.copy(color = bodyColor),
-                        linkColor = primaryColor,
-                        brokenLinkColor = errorColor,
-                        codeBg = codeBg,
-                        highlightBg = highlightBg,
-                        isDark = isDark,
-                        baseFontSizeSp = style.fontSize.value.takeIf { it > 0f } ?: baseFontSizeSp,
-                        searchQuery = searchQuery,
-                        knownNoteIds = knownNoteIds,
-                        onOpenUrl = handleUrl
+                    val isTarget = highlightedSectionSlug == headingAnchor.slug
+                    val sectionBg by animateColorAsState(
+                        targetValue = if (isTarget) primaryColor.copy(alpha = 0.16f) else Color.Transparent,
+                        label = "md_section_flash"
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(sectionBg)
+                            .onGloballyPositioned { coords ->
+                                onHeadingPositioned?.invoke(headingAnchor.slug, coords.positionInParent().y)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InlineMarkdownText(
+                            raw = block.text,
+                            style = style.copy(color = bodyColor),
+                            linkColor = primaryColor,
+                            brokenLinkColor = errorColor,
+                            codeBg = codeBg,
+                            highlightBg = highlightBg,
+                            isDark = isDark,
+                            baseFontSizeSp = style.fontSize.value.takeIf { it > 0f } ?: baseFontSizeSp,
+                            searchQuery = searchQuery,
+                            knownNoteIds = knownNoteIds,
+                            onOpenUrl = handleUrl,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onCopySectionLink != null) {
+                            IconButton(onClick = { onCopySectionLink(headingAnchor) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Link,
+                                    contentDescription = "Copier le lien de section",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 is MdBlock.CodeBlock -> {
@@ -600,6 +1182,8 @@ private fun buildRichSimpleAnnotated(
     baseFontSizeSp: Float,
     isDark: Boolean,
     linkColor: Color,
+    brokenLinkColor: Color,
+    knownNoteIds: Set<String>? = null,
     searchQuery: String = ""
 ): AnnotatedString = buildAnnotatedString {
     append(line)
@@ -624,9 +1208,11 @@ private fun buildRichSimpleAnnotated(
         val e = span.end.coerceIn(0, line.length)
         if (e > s) {
             val linkHref = span.linkUrl?.let(LinkDetectorHelper::normalizeUrl)
+            val internal = linkHref?.let(InternalLinkHelper::parseLink)
+            val isBroken = internal != null && knownNoteIds != null && !knownNoteIds.contains(internal.noteId)
             val decorations = buildList {
-                if (span.underline || linkHref != null) add(TextDecoration.Underline)
-                if (span.strikethrough) add(TextDecoration.LineThrough)
+                if (span.underline || (linkHref != null && !isBroken)) add(TextDecoration.Underline)
+                if (span.strikethrough || isBroken) add(TextDecoration.LineThrough)
             }
             val scale = span.fontScale
             val family = if (span.bold && scale != null && scale >= 1.15f) {
@@ -641,7 +1227,7 @@ private fun buildRichSimpleAnnotated(
                     fontStyle = if (span.italic) FontStyle.Italic else null,
                     textDecoration = if (decorations.isEmpty()) null else TextDecoration.combine(decorations),
                     color = RichTextCodec.parseHexColor(span.textColorHex, isDark)
-                        ?: if (linkHref != null) linkColor else Color.Unspecified,
+                        ?: if (isBroken) brokenLinkColor else if (linkHref != null) linkColor else Color.Unspecified,
                     background = RichTextCodec.parseHighlightColor(span.highlightHex, isDark) ?: Color.Unspecified,
                     fontSize = scale?.takeIf { it != 1.0f }?.let { (baseFontSizeSp * it).sp }
                         ?: androidx.compose.ui.unit.TextUnit.Unspecified
@@ -674,12 +1260,14 @@ private fun InlineRichSimpleText(
     baseFontSizeSp: Float,
     isDark: Boolean,
     linkColor: Color,
+    brokenLinkColor: Color,
+    knownNoteIds: Set<String>? = null,
     searchQuery: String = "",
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(line, spans, linkColor, isDark, baseFontSizeSp, searchQuery) {
-        buildRichSimpleAnnotated(line, spans, baseFontSizeSp, isDark, linkColor, searchQuery)
+    val annotated = remember(line, spans, linkColor, brokenLinkColor, knownNoteIds, isDark, baseFontSizeSp, searchQuery) {
+        buildRichSimpleAnnotated(line, spans, baseFontSizeSp, isDark, linkColor, brokenLinkColor, knownNoteIds, searchQuery)
     }
     ClickableText(
         text = annotated,

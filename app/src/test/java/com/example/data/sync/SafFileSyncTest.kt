@@ -6,12 +6,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.PlumeDatabase
 import com.example.data.model.NoteEntity
 import com.example.data.model.NoteType
+import com.example.data.model.ParagraphBlock
+import com.example.data.model.PlumeDocument
 import com.example.data.model.SafConfig
 import com.example.data.model.SyncSettings
 import com.example.data.model.SyncStatus
+import com.example.data.model.TextMarks
+import com.example.data.model.TextRun
 import com.example.data.model.WebDavConfig
-import com.example.ui.components.RichSpan
-import com.example.ui.components.RichTextCodec
+import com.example.ui.components.BlockDocumentCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,7 +54,11 @@ class SafFileSyncTest {
             repeat(2) { assertEquals("Aucun changement", engine.sync(settings)) }
             val imported = dao.getAllNotesIncludingDeleted().single()
             assertEquals(note.id, imported.id)
-            assertEquals("**Retouche kDrive**", imported.content)
+            assertEquals("Retouche kDrive", imported.content)
+            assertEquals(
+                "**Retouche kDrive**",
+                BlockDocumentCodec.toMarkdown(BlockDocumentCodec.decode(imported.documentJson))
+            )
             assertEquals(edited, provider.contents.getValue(savedUri).second)
             assertEquals(writes, provider.writes)
             assertTrue(engine.conflicts(settings).isEmpty())
@@ -124,7 +131,12 @@ class SafFileSyncTest {
             engine.sync(settings)
             assertEquals(writes, provider.writes)
 
-            dao.upsertNote(imported.copy(content = "Local edit"))
+            dao.upsertNote(
+                imported.copy(
+                    content = "Local edit",
+                    documentJson = BlockDocumentCodec.encode(BlockDocumentCodec.fromMarkdown("Local edit"))
+                )
+            )
             provider.contents[uri] = "renamed.txt" to "Different remote edit"
             repeat(2) { assertTrue(runCatching { engine.sync(settings) }.isFailure) }
             assertEquals("Local edit", dao.getAllNotesIncludingDeleted().single().content)
@@ -200,7 +212,15 @@ class SafFileSyncTest {
             engine.sync(settings)
             val plainFile = provider.contents.entries.single { it.value.first.endsWith(".txt") }.key
             dao.upsertNote(dao.getNoteById(note.id)!!.copy(
-                formattingJson = RichTextCodec.encodeSpans(listOf(RichSpan(0, 8, bold = true)))
+                documentJson = BlockDocumentCodec.encode(
+                    PlumeDocument(
+                        blocks = listOf(
+                            ParagraphBlock(
+                                runs = listOf(TextRun(text = "Original", marks = TextMarks(bold = true)))
+                            )
+                        )
+                    )
+                )
             ))
             provider.failDeletes = true
             assertTrue(runCatching { engine.sync(settings) }.isFailure)
