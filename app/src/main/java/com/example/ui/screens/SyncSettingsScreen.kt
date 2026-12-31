@@ -195,8 +195,11 @@ fun SyncSettingsScreen(
     var secretTriggerInput by remember(uiState.uiPreferences.vaultSecretTrigger) {
         mutableStateOf(uiState.uiPreferences.vaultSecretTrigger)
     }
+    val isFr = uiState.uiPreferences.language == AppLanguage.FR
     var showChangePwdDialog by remember { mutableStateOf(false) }
     var showTrashSection by remember { mutableStateOf(false) }
+    var pendingDeleteForeverId by remember { mutableStateOf<String?>(null) }
+    var showEmptyTrashConfirm by remember { mutableStateOf(false) }
 
     fun driveAuthMessage(error: Throwable): String = when {
         error is GetCredentialCancellationException -> "Sélection du compte Google annulée."
@@ -926,7 +929,7 @@ fun SyncSettingsScreen(
                                         IconButton(onClick = { onRestoreFromTrash(note.id) }) {
                                             Icon(Icons.Default.RestoreFromTrash, contentDescription = strings.restoreAction)
                                         }
-                                        IconButton(onClick = { onDeleteForever(note.id) }) {
+                                        IconButton(onClick = { pendingDeleteForeverId = note.id }) {
                                             Icon(
                                                 Icons.Default.DeleteOutline,
                                                 contentDescription = strings.deleteForeverAction,
@@ -936,7 +939,7 @@ fun SyncSettingsScreen(
                                     }
                                 }
                                 OutlinedButton(
-                                    onClick = onEmptyTrash,
+                                    onClick = { showEmptyTrashConfirm = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1312,6 +1315,58 @@ fun SyncSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showChangePwdDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    pendingDeleteForeverId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteForeverId = null },
+            title = { Text(strings.deleteForeverAction) },
+            text = {
+                Text(
+                    if (isFr) "Cette note sera définitivement supprimée et ne pourra plus être restaurée."
+                    else "This note will be permanently deleted and cannot be restored."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteForever(targetId)
+                        pendingDeleteForeverId = null
+                    }
+                ) {
+                    Text(strings.deleteForeverAction, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteForeverId = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showEmptyTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashConfirm = false },
+            title = { Text(strings.emptyTrashAction) },
+            text = {
+                Text(
+                    if (isFr) "Vider définitivement les ${uiState.trashNotes.size} notes de la corbeille ?"
+                    else "Permanently delete all ${uiState.trashNotes.size} notes in Trash?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onEmptyTrash()
+                        showEmptyTrashConfirm = false
+                    }
+                ) {
+                    Text(strings.emptyTrashAction, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashConfirm = false }) { Text(strings.cancel) }
             }
         )
     }

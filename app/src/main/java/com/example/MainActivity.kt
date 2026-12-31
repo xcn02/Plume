@@ -73,7 +73,9 @@ data class EditorRoute(
     val initialChecklist: Boolean = false,
     val templateId: String? = null,
     val requestNonce: Long = 0L,
-    val sectionSlug: String? = null
+    val sectionSlug: String? = null,
+    val startInDrawing: Boolean = false,
+    val startInVoice: Boolean = false
 )
 
 class MainActivity : FragmentActivity() {
@@ -302,9 +304,31 @@ private fun PlumeRootNavigation(
                                     navController.navigate(
                                         EditorRoute(
                                             noteId = null,
-                                            initialType = NoteType.MARKDOWN.name,
+                                            initialType = NoteType.SIMPLE.name,
                                             initialVaulted = false,
                                             initialChecklist = true
+                                        )
+                                    )
+                                },
+                                onCreateDrawing = {
+                                    navController.navigate(
+                                        EditorRoute(
+                                            noteId = null,
+                                            initialType = NoteType.SIMPLE.name,
+                                            initialVaulted = false,
+                                            startInDrawing = true,
+                                            requestNonce = System.currentTimeMillis()
+                                        )
+                                    )
+                                },
+                                onCreateVoiceNote = {
+                                    navController.navigate(
+                                        EditorRoute(
+                                            noteId = null,
+                                            initialType = NoteType.SIMPLE.name,
+                                            initialVaulted = false,
+                                            startInVoice = true,
+                                            requestNonce = System.currentTimeMillis()
                                         )
                                     )
                                 },
@@ -363,12 +387,19 @@ private fun PlumeRootNavigation(
                                 onFlushInlineExternalContent = notesVm::flushInlineExternalContent,
                                 onUndoDelete = notesVm::undoDelete,
                                 onClearDeleted = notesVm::clearLastDeleted,
-                                onAddTask = { text, targetNoteId ->
-                                    notesVm.addTask(text, targetNoteId, homeStrings.features.tasksDefaultNoteTitle)
+                                onAddTask = { text, targetNoteId, dueAt ->
+                                    notesVm.addTask(text, targetNoteId, homeStrings.features.tasksDefaultNoteTitle, dueAt)
                                 },
                                 onToggleTask = notesVm::toggleTask,
                                 onRenameTask = notesVm::renameTask,
-                                onDeleteTask = notesVm::deleteTask
+                                onUpdateTaskMeta = notesVm::updateTaskMeta,
+                                onMoveTask = { task, targetNoteId ->
+                                    notesVm.moveTask(task, targetNoteId, homeStrings.features.tasksDefaultNoteTitle)
+                                },
+                                onDeleteTask = notesVm::deleteTask,
+                                onUndoDeleteTask = notesVm::undoDeleteTask,
+                                onClearDeletedTask = notesVm::clearLastDeletedTask,
+                                onClearNoteReminder = notesVm::clearNoteReminder
                             )
                         }
 
@@ -681,6 +712,15 @@ private fun PlumeRootNavigation(
                                         )
                                     }
                                     exists
+                                },
+                                startInDrawing = route.startInDrawing,
+                                startInVoice = route.startInVoice,
+                                onSetNoteReminder = { ts ->
+                                    editorVm.setNoteReminder(
+                                        timestamp = ts,
+                                        setMsg = if (isFr) "Rappel enregistré" else "Reminder saved",
+                                        clearedMsg = if (isFr) "Rappel supprimé" else "Reminder removed"
+                                    )
                                 }
                             )
                         }

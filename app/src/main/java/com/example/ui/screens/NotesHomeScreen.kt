@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PushPin
@@ -184,6 +186,8 @@ internal fun NotesHomeScreen(
     onOpenNote: (String) -> Unit,
     onCreateNote: (NoteType) -> Unit,
     onCreateChecklist: () -> Unit = {},
+    onCreateDrawing: () -> Unit = {},
+    onCreateVoiceNote: () -> Unit = {},
     onCreateFromTemplate: (String) -> Unit = {},
     onSaveCustomTemplate: (NoteTemplate) -> Unit = {},
     onDeleteCustomTemplate: (String) -> Unit = {},
@@ -221,10 +225,15 @@ internal fun NotesHomeScreen(
     onFlushInlineExternalContent: (String, String) -> Unit = { _, _ -> },
     onUndoDelete: () -> Unit,
     onClearDeleted: () -> Unit,
-    onAddTask: (String, String?) -> Unit = { _, _ -> },
+    onAddTask: (String, String?, Long?) -> Unit = { _, _, _ -> },
     onToggleTask: (PlumeTaskItem) -> Unit = {},
     onRenameTask: (PlumeTaskItem, String) -> Unit = { _, _ -> },
+    onUpdateTaskMeta: (PlumeTaskItem, com.example.features.tasks.TaskMetaPatch) -> Unit = { _, _ -> },
+    onMoveTask: (PlumeTaskItem, String?) -> Unit = { _, _ -> },
     onDeleteTask: (PlumeTaskItem) -> Unit = {},
+    onUndoDeleteTask: () -> Unit = {},
+    onClearDeletedTask: () -> Unit = {},
+    onClearNoteReminder: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalPlumeStrings.current
@@ -341,17 +350,37 @@ internal fun NotesHomeScreen(
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
     LaunchedEffect(uiState.lastDeletedNote?.id) {
         val deleted = uiState.lastDeletedNote ?: return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
             message = "${strings.deletedSnackbar}: ${deleted.title.ifBlank { strings.untitledNote }}",
             actionLabel = strings.undo,
-            duration = SnackbarDuration.Short
+            duration = SnackbarDuration.Long
         )
         if (result == SnackbarResult.ActionPerformed) {
             onUndoDelete()
         } else {
             onClearDeleted()
+        }
+    }
+
+    LaunchedEffect(uiState.lastDeletedTask?.itemId) {
+        val deleted = uiState.lastDeletedTask ?: return@LaunchedEffect
+        val isFr = uiState.uiPreferences.language == com.example.data.model.AppLanguage.FR
+        val msg = if (isFr) "Tâche supprimée : ${deleted.text}" else "Task deleted: ${deleted.text}"
+        val result = snackbarHostState.showSnackbar(
+            message = msg,
+            actionLabel = strings.undo,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            onUndoDeleteTask()
+        } else {
+            onClearDeletedTask()
         }
     }
 
@@ -419,12 +448,23 @@ internal fun NotesHomeScreen(
                 )
                 TasksTabContent(
                     tasks = uiState.tasks,
+                    noteReminders = uiState.noteReminders,
                     targetNotes = uiState.taskTargetNotes,
                     onAddTask = onAddTask,
                     onToggleTask = onToggleTask,
                     onRenameTask = onRenameTask,
+                    onUpdateTaskMeta = onUpdateTaskMeta,
+                    onMoveTask = onMoveTask,
                     onDeleteTask = onDeleteTask,
+                    onClearNoteReminder = onClearNoteReminder,
                     onOpenNote = onOpenNote,
+                    onRequestNotificationPermission = {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                            !com.example.features.tasks.ReminderScheduler.hasNotificationPermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1170,10 +1210,11 @@ internal fun NotesHomeScreen(
         }
 
         uiState.availableTags.forEach { tag ->
+            val count = uiState.tagCounts[tag] ?: 0
             FilterChip(
                 selected = uiState.tagFilter == tag,
                 onClick = { onToggleTagFilter(tag) },
-                label = { Text("#$tag") }
+                label = { Text(if (count > 0) "#$tag ($count)" else "#$tag") }
             )
         }
         if (uiState.searchQuery.isNotBlank() && uiState.archivedNotes.isNotEmpty()) {
@@ -1192,9 +1233,11 @@ internal fun NotesHomeScreen(
 
             val navBottomInset = if (showTasksBottomBar) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val hasStickySource = linkedStickyNotes?.uri != null
-            val stickyQuery = uiState.searchQuery.trim()
+            val stickyQuery = com.example.ui.components.InNoteSearchHelper.normalize(uiState.searchQuery.trim())
             val stickyCards = linkedStickyNotes?.notes.orEmpty().filter {
-                it.title.contains(stickyQuery, ignoreCase = true) || it.text.contains(stickyQuery, ignoreCase = true)
+                stickyQuery.isEmpty() ||
+                    com.example.ui.components.InNoteSearchHelper.normalize(it.title).contains(stickyQuery) ||
+                    com.example.ui.components.InNoteSearchHelper.normalize(it.text).contains(stickyQuery)
             }
             val allEmpty = uiState.pinnedNotes.isEmpty() &&
                 uiState.otherNotes.isEmpty() &&

@@ -49,12 +49,19 @@ object MarkdownExcerptHelper {
             .replace(italicUnderRegex, "$1$2")
             .replace(simpleHtmlTagRegex, " ")
             .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&#160;", " ")
+            .replace("&#xA0;", " ", ignoreCase = true)
             .replace("&amp;", "&", ignoreCase = true)
             .replace("&lt;", "<", ignoreCase = true)
             .replace("&gt;", ">", ignoreCase = true)
             .replace("&quot;", "\"", ignoreCase = true)
             .replace("&#39;", "'")
             .replace("&apos;", "'", ignoreCase = true)
+            .replace(Regex("&#(\\d+);")) { m ->
+                m.groupValues[1].toIntOrNull()?.let { code ->
+                    if (code == 160) " " else code.toChar().toString()
+                } ?: m.value
+            }
             .replace(multiSpaceRegex, " ")
             .replace(multiDotSepRegex, " · ")
             .replace(edgeDotSepRegex, "")

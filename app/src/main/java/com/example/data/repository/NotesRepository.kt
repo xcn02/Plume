@@ -160,7 +160,9 @@ class NotesRepository(
                     CryptoManager.encryptWithKey(rawAttachmentsJson, key)
                 } else {
                     ""
-                }
+                },
+                reminderAt = updated.reminderAt,
+                reminderNotifiedAt = updated.reminderNotifiedAt
             )
         } else {
             updated.toEntity()
@@ -485,7 +487,9 @@ fun NoteEntity.toDomain(): Note = Note(
     fontSizeOverride = fontSizeOverride,
     isReadOnly = isReadOnly,
     attachments = NoteAttachmentCodec.decode(attachmentsJson),
-    isArchived = isArchived
+    isArchived = isArchived,
+    reminderAt = reminderAt,
+    reminderNotifiedAt = reminderNotifiedAt
 )
 
 fun Note.toEntity(): NoteEntity = NoteEntity(
@@ -509,5 +513,7 @@ fun Note.toEntity(): NoteEntity = NoteEntity(
     fontStyleOverride = fontStyleOverride,
     fontSizeOverride = fontSizeOverride,
     isReadOnly = isReadOnly,
-    attachmentsJson = NoteAttachmentCodec.encode(attachments)
+    attachmentsJson = NoteAttachmentCodec.encode(attachments),
+    reminderAt = reminderAt,
+    reminderNotifiedAt = reminderNotifiedAt
 )

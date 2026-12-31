@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -253,6 +256,9 @@ fun DrawingEditorDialog(
     var movingSelection by remember { mutableStateOf(false) }
     var moveOrigin by remember { mutableStateOf<DrawingPoint?>(null) }
     var moveSnapshot by remember { mutableStateOf<List<DrawingStroke>?>(null) }
+    var unsplitSnapshot by remember { mutableStateOf<List<DrawingStroke>?>(null) }
+    var selectionDirty by remember { mutableStateOf(false) }
+    var clipboardStrokes by remember { mutableStateOf<List<DrawingStroke>>(emptyList()) }
     var eraseSnapshot by remember { mutableStateOf<List<DrawingStroke>?>(null) }
     var eraseChanged by remember { mutableStateOf(false) }
 
@@ -260,6 +266,17 @@ fun DrawingEditorDialog(
         if (undoStack.size >= 50) undoStack.removeAt(0)
         undoStack.add(snapshot)
         redoStack.clear()
+    }
+
+    fun clearSelection(restoreIfUntouched: Boolean = true) {
+        val snap = unsplitSnapshot
+        if (restoreIfUntouched && snap != null && !selectionDirty) {
+            strokes.clear()
+            strokes.addAll(snap)
+        }
+        selectedIds = emptySet()
+        unsplitSnapshot = null
+        selectionDirty = false
     }
 
     val selBounds = remember(strokes.toList(), selectedIds) {
@@ -512,6 +529,9 @@ fun DrawingEditorDialog(
                                                                 moveOrigin = pt
                                                                 moveSnapshot = strokes.toList()
                                                             } else {
+                                                                if (selectedIds.isNotEmpty()) {
+                                                                    clearSelection(restoreIfUntouched = true)
+                                                                }
                                                                 movingSelection = false
                                                                 marqueeRect = NormRect(nx, ny, nx, ny)
                                                             }
@@ -531,7 +551,7 @@ fun DrawingEditorDialog(
                                                             }
                                                         }
                                                         else -> {
-                                                            selectedIds = emptySet()
+                                                            clearSelection(restoreIfUntouched = true)
                                                             activePoints = listOf(pt)
                                                         }
                                                     }
@@ -595,7 +615,8 @@ fun DrawingEditorDialog(
                                                             if (movingSelection) {
                                                                 val snap = moveSnapshot
                                                                 if (snap != null && snap != strokes.toList()) {
-                                                                    pushUndo(snap)
+                                                                    pushUndo(unsplitSnapshot ?: snap)
+                                                                    selectionDirty = true
                                                                 }
                                                                 movingSelection = false
                                                                 moveOrigin = null
@@ -604,11 +625,24 @@ fun DrawingEditorDialog(
                                                                 val r = marqueeRect
                                                                 marqueeRect = null
                                                                 if (r != null) {
-                                                                    val hitIds = strokes
-                                                                        .filter { it.tool != DrawingTool.ERASER && strokeIntersectsRect(it, r) }
-                                                                        .map { it.id }
-                                                                        .toSet()
-                                                                    selectedIds = hitIds
+                                                                    val w = kotlin.math.abs(r.maxX - r.minX)
+                                                                    val h = kotlin.math.abs(r.maxY - r.minY)
+                                                                    if (w > 0.008f || h > 0.008f) {
+                                                                        val snapshotBeforeSplit = strokes.toList()
+                                                                        val clipped = clipStrokesByRect(
+                                                                            snapshotBeforeSplit,
+                                                                            DrawingNormRect(r.minX, r.minY, r.maxX, r.maxY)
+                                                                        )
+                                                                        if (clipped.selectedIds.isNotEmpty()) {
+                                                                            unsplitSnapshot = snapshotBeforeSplit
+                                                                            selectionDirty = false
+                                                                            strokes.clear()
+                                                                            strokes.addAll(clipped.strokes)
+                                                                            selectedIds = clipped.selectedIds
+                                                                        } else {
+                                                                            clearSelection(restoreIfUntouched = true)
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -707,10 +741,11 @@ fun DrawingEditorDialog(
                                 }
                             }
 
-                            // Floating Selection Action Pill (Delete | Close)
+                            // Floating Selection Action Pill (Copy | Cut | Paste | Delete | Close)
                             selBounds?.let { b ->
-                                val pillWidthPx = with(density) { 150.dp.toPx() }
-                                val pillHeightPx = with(density) { 46.dp.toPx() }
+                                val showPaste = clipboardStrokes.isNotEmpty()
+                                val pillWidthPx = with(density) { (if (showPaste) 264.dp else 216.dp).toPx() }
+                                val pillHeightPx = with(density) { 52.dp.toPx() }
                                 val centerX = ((b.minX + b.maxX) * 0.5f) * paperWPx - pillWidthPx * 0.5f
                                 val rawY = b.minY * paperHPx - pillHeightPx - with(density) { 8.dp.toPx() }
                                 val clampedX = centerX.coerceIn(0f, (paperWPx - pillWidthPx).coerceAtLeast(0f))
@@ -725,13 +760,70 @@ fun DrawingEditorDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     ) {
-                                        TextButton(
+                                        IconButton(
                                             onClick = {
-                                                pushUndo(strokes.toList())
+                                                val copied = strokes.filter { it.id in selectedIds }
+                                                if (copied.isNotEmpty()) {
+                                                    clipboardStrokes = copied
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("draw_selection_copy")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = if (isFrench) "Copier" else "Copy",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val cutItems = strokes.filter { it.id in selectedIds }
+                                                if (cutItems.isNotEmpty()) {
+                                                    clipboardStrokes = cutItems
+                                                    pushUndo(unsplitSnapshot ?: strokes.toList())
+                                                    val kept = strokes.filterNot { it.id in selectedIds }
+                                                    strokes.clear()
+                                                    strokes.addAll(kept)
+                                                    clearSelection(restoreIfUntouched = false)
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("draw_selection_cut")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCut,
+                                                contentDescription = if (isFrench) "Couper" else "Cut",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        if (showPaste) {
+                                            IconButton(
+                                                onClick = {
+                                                    val pasted = cloneStrokesWithOffset(clipboardStrokes)
+                                                    pushUndo(unsplitSnapshot ?: strokes.toList())
+                                                    strokes.addAll(pasted)
+                                                    unsplitSnapshot = null
+                                                    selectionDirty = true
+                                                    selectedIds = pasted.map { it.id }.toSet()
+                                                },
+                                                modifier = Modifier.testTag("draw_selection_paste")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ContentPaste,
+                                                    contentDescription = if (isFrench) "Coller" else "Paste",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                pushUndo(unsplitSnapshot ?: strokes.toList())
                                                 val kept = strokes.filterNot { it.id in selectedIds }
                                                 strokes.clear()
                                                 strokes.addAll(kept)
-                                                selectedIds = emptySet()
+                                                clearSelection(restoreIfUntouched = false)
                                             },
                                             modifier = Modifier.testTag("draw_selection_delete")
                                         ) {
@@ -741,11 +833,9 @@ fun DrawingEditorDialog(
                                                 tint = Color.White,
                                                 modifier = Modifier.size(18.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(deleteLabel, color = Color.White, fontSize = 12.sp)
                                         }
                                         IconButton(
-                                            onClick = { selectedIds = emptySet() },
+                                            onClick = { clearSelection(restoreIfUntouched = true) },
                                             modifier = Modifier.testTag("draw_selection_clear")
                                         ) {
                                             Icon(

@@ -259,6 +259,160 @@ export function translateStrokes(
   })
 }
 
+function pointInRect(p: DrawingPoint, left: number, top: number, right: number, bottom: number): boolean {
+  return p.x >= left && p.x <= right && p.y >= top && p.y <= bottom
+}
+
+function clipSegmentToRect(
+  a: DrawingPoint,
+  b: DrawingPoint,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): [number, number] | null {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  let t0 = 0
+  let t1 = 1
+
+  const checks: [number, number][] = [
+    [-dx, a.x - left],
+    [dx, right - a.x],
+    [-dy, a.y - top],
+    [dy, bottom - a.y],
+  ]
+
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return null
+    } else {
+      const r = q / p
+      if (p < 0) {
+        if (r > t1) return null
+        if (r > t0) t0 = r
+      } else {
+        if (r < t0) return null
+        if (r < t1) t1 = r
+      }
+    }
+  }
+  return t0 <= t1 ? [t0, t1] : null
+}
+
+function lerpPoint(a: DrawingPoint, b: DrawingPoint, t: number): DrawingPoint {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+function samePoint(a: DrawingPoint, b: DrawingPoint): boolean {
+  return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6
+}
+
+export interface ClipStrokesResult {
+  strokes: DrawingStroke[]
+  insideIds: Set<string>
+  insideStrokes: DrawingStroke[]
+  outsideStrokes: DrawingStroke[]
+  didSplit: boolean
+}
+
+export function clipStrokesByRect(strokes: DrawingStroke[], rect: StrokeBounds): ClipStrokesResult {
+  const left = Math.min(rect.minX, rect.maxX)
+  const right = Math.max(rect.minX, rect.maxX)
+  const top = Math.min(rect.minY, rect.maxY)
+  const bottom = Math.max(rect.minY, rect.maxY)
+
+  const combined: DrawingStroke[] = []
+  const insideStrokes: DrawingStroke[] = []
+  const outsideStrokes: DrawingStroke[] = []
+  const insideIds = new Set<string>()
+  let didSplit = false
+
+  for (const stroke of strokes) {
+    if (stroke.tool === 'ERASER' || !stroke.points.length) {
+      combined.push(stroke)
+      outsideStrokes.push(stroke)
+      continue
+    }
+
+    if (stroke.points.length === 1) {
+      const inside = pointInRect(stroke.points[0], left, top, right, bottom)
+      combined.push(stroke)
+      if (inside) {
+        insideIds.add(stroke.id)
+        insideStrokes.push(stroke)
+      } else {
+        outsideStrokes.push(stroke)
+      }
+      continue
+    }
+
+    const inRuns: DrawingPoint[][] = []
+    const outRuns: DrawingPoint[][] = []
+    const appendRun = (runs: DrawingPoint[][], p0: DrawingPoint, p1: DrawingPoint) => {
+      const last = runs[runs.length - 1]
+      if (last && samePoint(last[last.length - 1], p0)) {
+        if (!samePoint(last[last.length - 1], p1)) last.push(p1)
+      } else {
+        runs.push(samePoint(p0, p1) ? [p0] : [p0, p1])
+      }
+    }
+
+    for (let i = 1; i < stroke.points.length; i++) {
+      const a = stroke.points[i - 1]
+      const b = stroke.points[i]
+      const clipped = clipSegmentToRect(a, b, left, top, right, bottom)
+      if (!clipped) {
+        appendRun(outRuns, a, b)
+      } else {
+        const [t0, t1] = clipped
+        if (t0 > 1e-6) {
+          appendRun(outRuns, a, lerpPoint(a, b, t0))
+        }
+        appendRun(inRuns, lerpPoint(a, b, t0), lerpPoint(a, b, t1))
+        if (t1 < 1 - 1e-6) {
+          appendRun(outRuns, lerpPoint(a, b, t1), b)
+        }
+      }
+    }
+
+    if (!inRuns.length) {
+      combined.push(stroke)
+      outsideStrokes.push(stroke)
+    } else if (!outRuns.length) {
+      combined.push(stroke)
+      insideIds.add(stroke.id)
+      insideStrokes.push(stroke)
+    } else {
+      didSplit = true
+      for (const pts of outRuns) {
+        const piece: DrawingStroke = { ...stroke, id: newStrokeId(), points: pts }
+        combined.push(piece)
+        outsideStrokes.push(piece)
+      }
+      for (const pts of inRuns) {
+        const piece: DrawingStroke = { ...stroke, id: newStrokeId(), points: pts }
+        combined.push(piece)
+        insideIds.add(piece.id)
+        insideStrokes.push(piece)
+      }
+    }
+  }
+
+  return { strokes: combined, insideIds, insideStrokes, outsideStrokes, didSplit }
+}
+
+export function cloneStrokesWithOffset(strokes: DrawingStroke[], dx = 0.03, dy = 0.03): DrawingStroke[] {
+  return strokes.map(s => ({
+    ...s,
+    id: newStrokeId(),
+    points: s.points.map(p => ({
+      x: Math.max(0, Math.min(1, p.x + dx)),
+      y: Math.max(0, Math.min(1, p.y + dy)),
+    })),
+  }))
+}
+
 export function drawStrokeOnCanvas(
   ctx: CanvasRenderingContext2D,
   stroke: DrawingStroke,

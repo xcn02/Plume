@@ -797,3 +797,122 @@ test('blockDocument run-splitting helpers preserve marks across line and cursor 
   assert.equal(extracted.after.map(r => r.text).join(''), 'Ligne 3')
 })
 
+test('recursive inline parsing stacks marks and preserves s/del tags', async () => {
+  const { parseInlineMarkdownToRuns } = await import('../src/blockDocument.ts')
+  const runs = parseInlineMarkdownToRuns('<u><mark style="background-color:#FFF176">***combo***</mark></u> <s>raye</s>')
+  const combo = runs.find(r => r.text === 'combo')
+  assert.ok(combo, 'combo run should exist')
+  assert.equal(combo.marks?.bold, true)
+  assert.equal(combo.marks?.italic, true)
+  assert.equal(combo.marks?.underline, true)
+  assert.equal(combo.marks?.highlightColor, '#FFF176')
+  const strike = runs.find(r => r.text === 'raye')
+  assert.equal(strike?.marks?.strikethrough, true)
+})
+
+test('run-level formatting toggles, clears selection only, merges list items, and replaces link cleanly', async () => {
+  const {
+    listItemsToMergedRuns,
+    toggleMarkInRange,
+    clearMarksInRange,
+    applyLinkInRange,
+  } = await import('../src/blockDocument.ts')
+  const base = [{ text: 'Bonjour tout le monde' }]
+  let styled = toggleMarkInRange(base, 8, 12, 'bold')
+  styled = toggleMarkInRange(styled, 8, 12, 'italic')
+  const tout = styled.find(r => r.text === 'tout')
+  assert.equal(tout?.marks?.bold, true)
+  assert.equal(tout?.marks?.italic, true)
+
+  const partiallyCleared = clearMarksInRange(styled, 8, 10)
+  assert.equal(partiallyCleared.find(r => r.text === 'to')?.marks, undefined)
+  assert.equal(partiallyCleared.find(r => r.text === 'ut')?.marks?.bold, true)
+
+  const linked = applyLinkInRange(base, 8, 12, 'Lien test', 'https://example.com')
+  assert.equal(linked.map(r => r.text).join(''), 'Bonjour Lien test le monde')
+
+  const merged = listItemsToMergedRuns([
+    { id: '1', indent: 0, checked: false, runs: [{ text: 'A' }] },
+    { id: '2', indent: 0, checked: true, runs: [{ text: 'B' }] },
+  ])
+  assert.equal(merged.map(r => r.text).join(''), 'A\nB')
+})
+
+test('accent-insensitive search normalization matches unaccented queries', async () => {
+  const { normalizeSearchText } = await import('../src/notes.ts')
+  assert.equal(normalizeSearchText('Café résumé ÉCOLE'), 'cafe resume ecole')
+})
+
+test('clipStrokesByRect splits boundary strokes strictly at selection rectangle edge', async () => {
+  const { clipStrokesByRect } = await import('../src/drawing.ts')
+  const crossing = {
+    id: 'cross',
+    tool: 'PEN' as const,
+    colorArgb: 0xff000000,
+    strokeWidth: 0.004,
+    points: [
+      { x: 0.0, y: 0.5 },
+      { x: 1.0, y: 0.5 },
+    ],
+  }
+  const clipped = clipStrokesByRect([crossing], { minX: 0.25, minY: 0.25, maxX: 0.75, maxY: 0.75 })
+  assert.equal(clipped.insideIds.size, 1)
+  assert.equal(clipped.strokes.length, 3)
+  const inside = clipped.strokes.find(s => clipped.insideIds.has(s.id))!
+  assert.ok(Math.abs(inside.points[0].x - 0.25) < 1e-4)
+  assert.ok(Math.abs(inside.points[inside.points.length - 1].x - 0.75) < 1e-4)
+})
+
+test('tasks buckets, recurrence, toggle, and move work accurately in local time', async () => {
+  const {
+    bucketForTimestamp,
+    computeNextRecurrence,
+    toggleTaskWithRecurrence,
+    moveTaskBetweenDocuments,
+  } = await import('../src/tasks.ts')
+  const now = new Date(2026, 5, 10, 10, 0, 0).getTime()
+  const overdue = new Date(2026, 5, 10, 8, 0, 0).getTime()
+  const laterToday = new Date(2026, 5, 10, 18, 0, 0).getTime()
+  const tomorrow = new Date(2026, 5, 11, 9, 0, 0).getTime()
+  const nextWeek = new Date(2026, 5, 25, 9, 0, 0).getTime()
+  assert.equal(bucketForTimestamp(overdue, now), 'overdue')
+  assert.equal(bucketForTimestamp(laterToday, now), 'today')
+  assert.equal(bucketForTimestamp(tomorrow, now), 'tomorrow')
+  assert.equal(bucketForTimestamp(nextWeek, now), 'later')
+  assert.equal(bucketForTimestamp(undefined, now), 'none')
+
+  const nextDaily = computeNextRecurrence(overdue, 'daily')
+  assert.ok(nextDaily > now)
+
+  const doc = {
+    schemaVersion: 1,
+    blocks: [
+      {
+        id: 'b1',
+        type: 'list' as const,
+        style: 'checklist' as const,
+        items: [
+          {
+            id: 'i1',
+            indent: 0,
+            checked: false,
+            runs: [{ text: 'Sport' }],
+            dueAt: overdue,
+            recurrence: 'daily' as const,
+          },
+        ],
+      },
+    ],
+  }
+  const toggled = toggleTaskWithRecurrence(doc, 'b1', 'i1')
+  const item = toggled.doc.blocks[0].type === 'list' ? toggled.doc.blocks[0].items[0] : null
+  assert.equal(item?.checked, false)
+  assert.ok((item?.dueAt ?? 0) > now)
+  assert.equal(toggled.nextDueAt, item?.dueAt)
+
+  const target = { schemaVersion: 1, blocks: [{ id: 'p1', type: 'paragraph' as const, runs: [] }] }
+  const moved = moveTaskBetweenDocuments(doc, 'b1', 'i1', target)
+  assert.ok(moved)
+  assert.equal(moved!.targetDoc.blocks[0].type, 'list')
+})
+

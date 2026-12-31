@@ -77,6 +77,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Save
@@ -98,6 +100,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -267,7 +270,10 @@ fun NoteEditorScreen(
     onToggleArchive: (() -> Unit)? = null,
     linkableNotes: List<Note> = emptyList(),
     onJumpToSection: (String) -> Unit = {},
-    onOpenInternalNote: ((String, String?) -> Boolean)? = null
+    onOpenInternalNote: ((String, String?) -> Boolean)? = null,
+    startInDrawing: Boolean = false,
+    startInVoice: Boolean = false,
+    onSetNoteReminder: (Long?) -> Unit = {}
 ) {
     val strings = LocalPlumeStrings.current
     val context = LocalContext.current
@@ -354,6 +360,20 @@ fun NoteEditorScreen(
     var pendingInsertAfterBlockId by remember { mutableStateOf<String?>(null) }
     var pendingInsertCursorOffset by remember { mutableStateOf<Int?>(null) }
     var pendingDownloadAttachment by remember { mutableStateOf<NoteAttachment?>(null) }
+    var showReminderMenu by remember { mutableStateOf(false) }
+    var autoLaunchedAction by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Scheduled alarm will fire if granted */ }
+
+    fun ensureNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            !com.example.features.tasks.ReminderScheduler.hasNotificationPermission(context)
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val voiceRecorderManager = remember(context) { VoiceRecorderManager(context.applicationContext) }
     val voiceState by voiceRecorderManager.state.collectAsState()
@@ -462,6 +482,18 @@ fun NoteEditorScreen(
             startVoiceRecordingInternal()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(uiState is EditorUiState.Ready, startInDrawing, startInVoice) {
+        if (!autoLaunchedAction && uiState is EditorUiState.Ready && !uiState.note.isReadOnly) {
+            if (startInDrawing && uiPrefs.drawingEnabled) {
+                autoLaunchedAction = true
+                editingDrawingState = EditingDrawingState(null, null, null)
+            } else if (startInVoice && uiPrefs.voiceEnabled) {
+                autoLaunchedAction = true
+                requestVoiceRecordingWithPermission(null, null)
+            }
         }
     }
 
@@ -834,6 +866,36 @@ fun NoteEditorScreen(
                                         },
                                         modifier = Modifier.testTag("editor_find_menu")
                                     )
+                                    if (!uiState.isExternalFile && !note.isVaulted) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                val activeRem = note.reminderAt
+                                                Text(
+                                                    if (activeRem != null) {
+                                                        val formatted = com.example.features.tasks.TasksManager.formatLocalDateTimeShort(
+                                                            activeRem,
+                                                            isFrench = isFrench
+                                                        )
+                                                        if (isFrench) "Rappel · $formatted" else "Reminder · $formatted"
+                                                    } else {
+                                                        if (isFrench) "Rappel" else "Reminder"
+                                                    }
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (note.reminderAt != null) Icons.Filled.Notifications else Icons.Filled.NotificationsNone,
+                                                    contentDescription = null,
+                                                    tint = if (note.reminderAt != null) note.color.accent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showReminderMenu = true
+                                            },
+                                            modifier = Modifier.testTag("editor_reminder_menu")
+                                        )
+                                    }
                                     if (!uiState.isExternalFile && !note.isReadOnly) {
                                         DropdownMenuItem(
                                             text = { Text("${strings.features.insertMenuAction}…") },
@@ -1910,6 +1972,115 @@ fun NoteEditorScreen(
                     dismissButton = {
                         TextButton(onClick = { showAddTagDialog = false }) { Text(strings.cancel) }
                     }
+                )
+            }
+
+            if (showReminderMenu) {
+                AlertDialog(
+                    onDismissRequest = { showReminderMenu = false },
+                    title = { Text(if (isFrench) "Rappel de la note" else "Note reminder") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            note.reminderAt?.let { existingTs ->
+                                Text(
+                                    text = com.example.features.tasks.TasksManager.formatLocalDateTimeShort(
+                                        existingTs,
+                                        isFrench = isFrench
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showReminderMenu = false
+                                        ensureNotificationPermission()
+                                        onSetNoteReminder(com.example.features.tasks.TasksManager.presetLaterToday())
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(if (isFrench) "Aujourd’hui" else "Today", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = {
+                                        showReminderMenu = false
+                                        ensureNotificationPermission()
+                                        onSetNoteReminder(com.example.features.tasks.TasksManager.presetTomorrowMorning())
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(if (isFrench) "Demain 8h" else "Tomorrow", maxLines = 1) }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showReminderMenu = false
+                                        ensureNotificationPermission()
+                                        onSetNoteReminder(com.example.features.tasks.TasksManager.presetNextWeekMorning())
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(if (isFrench) "Sem. proch." else "Next week", maxLines = 1) }
+                                OutlinedButton(
+                                    onClick = {
+                                        showReminderMenu = false
+                                        val baseCal = java.util.Calendar.getInstance().apply {
+                                            timeInMillis = note.reminderAt ?: com.example.features.tasks.TasksManager.presetTomorrowMorning()
+                                        }
+                                        android.app.DatePickerDialog(
+                                            context,
+                                            { _, y, m, d ->
+                                                android.app.TimePickerDialog(
+                                                    context,
+                                                    { _, hh, mm ->
+                                                        val chosen = java.util.Calendar.getInstance().apply {
+                                                            set(y, m, d, hh, mm, 0)
+                                                            set(java.util.Calendar.MILLISECOND, 0)
+                                                        }
+                                                        ensureNotificationPermission()
+                                                        onSetNoteReminder(chosen.timeInMillis)
+                                                    },
+                                                    baseCal.get(java.util.Calendar.HOUR_OF_DAY),
+                                                    baseCal.get(java.util.Calendar.MINUTE),
+                                                    true
+                                                ).show()
+                                            },
+                                            baseCal.get(java.util.Calendar.YEAR),
+                                            baseCal.get(java.util.Calendar.MONTH),
+                                            baseCal.get(java.util.Calendar.DAY_OF_MONTH)
+                                        ).show()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(if (isFrench) "Choisir…" else "Pick…", maxLines = 1) }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showReminderMenu = false }) {
+                            Text(if (isFrench) "Fermer" else "Close", maxLines = 1, softWrap = false)
+                        }
+                    },
+                    dismissButton = if (note.reminderAt != null) {
+                        {
+                            TextButton(
+                                onClick = {
+                                    showReminderMenu = false
+                                    onSetNoteReminder(null)
+                                }
+                            ) {
+                                Text(
+                                    if (isFrench) "Retirer" else "Remove",
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    } else null
                 )
             }
 

@@ -52,19 +52,26 @@ class PlumeTypeConverters {
         value?.let { runCatching { EditorFontSize.valueOf(it) }.getOrNull() }
 }
 
-@Database(entities = [NoteEntity::class, NoteRevisionEntity::class, SafSyncRecord::class], version = 8, exportSchema = false)
+@Database(entities = [NoteEntity::class, NoteRevisionEntity::class, SafSyncRecord::class], version = 9, exportSchema = false)
 @TypeConverters(PlumeTypeConverters::class)
 abstract class PlumeDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
 
     companion object {
+        val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notes ADD COLUMN reminderAt INTEGER")
+                db.execSQL("ALTER TABLE notes ADD COLUMN reminderNotifiedAt INTEGER")
+            }
+        }
+
         fun create(context: Context): PlumeDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 PlumeDatabase::class.java,
                 "plume_notes.db"
             )
-                .fallbackToDestructiveMigration(dropAllTables = true)
+                .addMigrations(MIGRATION_8_9)
                 .build()
         }
     }

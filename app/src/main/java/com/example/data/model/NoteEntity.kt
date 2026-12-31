@@ -25,5 +25,7 @@ data class NoteEntity(
     val fontStyleOverride: EditorFontStyle? = null,
     val fontSizeOverride: EditorFontSize? = null,
     val isReadOnly: Boolean = false,
-    val attachmentsJson: String = ""
+    val attachmentsJson: String = "",
+    val reminderAt: Long? = null,
+    val reminderNotifiedAt: Long? = null
 )

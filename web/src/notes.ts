@@ -73,6 +73,8 @@ export interface Note {
   encryptedPayload?: string
   revisions?: NoteRevision[]
   connection?: NoteConnection
+  reminderAt?: number | null
+  reminderNotifiedAt?: number | null
 }
 
 export interface NoteConnection {
@@ -86,39 +88,140 @@ export interface NoteConnection {
   issue?: string
 }
 
+export function normalizeSearchText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
 interface PlumeDb extends DBSchema {
   notes: { key: string; value: Note }
   settings: { key: string; value: { id: string; handle: FileSystemDirectoryHandle } }
 }
 
-// Clean-slate v3 IndexedDB schema for structured block documents (no legacy migration)
-const db = openDB<PlumeDb>('plume-web', 3, {
-  upgrade(database, oldVersion) {
-    if (oldVersion < 3 && database.objectStoreNames.contains('notes')) {
-      database.deleteObjectStore('notes')
-    }
-    if (!database.objectStoreNames.contains('notes')) {
-      database.createObjectStore('notes', { keyPath: 'id' })
-    }
-    if (!database.objectStoreNames.contains('settings')) {
-      database.createObjectStore('settings')
-    }
-  },
-})
+// Resilient IndexedDB handle: reset cached promise on rejection so transient failures never poison the session
+let dbPromise: Promise<import('idb').IDBPDatabase<PlumeDb>> | null = null
+function getDb() {
+  if (!dbPromise) {
+    dbPromise = openDB<PlumeDb>('plume-web', 3, {
+      upgrade(database, oldVersion) {
+        if (oldVersion < 3 && database.objectStoreNames.contains('notes')) {
+          database.deleteObjectStore('notes')
+        }
+        if (!database.objectStoreNames.contains('notes')) {
+          database.createObjectStore('notes', { keyPath: 'id' })
+        }
+        if (!database.objectStoreNames.contains('settings')) {
+          database.createObjectStore('settings')
+        }
+      },
+    }).catch(err => {
+      dbPromise = null
+      throw err
+    })
+  }
+  return dbPromise
+}
 
-export const getDirectory = async () => (await db).get('settings', 'directory')
-export const rememberDirectory = async (id: string, handle: FileSystemDirectoryHandle) => (await db).put('settings', { id, handle }, 'directory')
-export const clearDirectory = async () => (await db).delete('settings', 'directory')
-export const loadNotes = async () => (await db).getAll('notes')
-export const saveNote = async (note: Note) => (await db).put('notes', note)
+function sanitizeNoteForIdb(note: Note): Note {
+  // Ensure optional fields are strictly structured-cloneable (Blobs are preserved directly)
+  const cleanImages = note.images?.map(img => ({
+    ...img,
+    ...(img.blob instanceof Blob ? { blob: img.blob } : { blob: undefined }),
+    ...(img.companionBlob instanceof Blob ? { companionBlob: img.companionBlob } : { companionBlob: undefined }),
+  }))
+  const cleanDoc = note.document ? normalizeDocument(note.document) : undefined
+  return {
+    ...note,
+    ...(cleanDoc ? { document: cleanDoc } : {}),
+    ...(cleanImages ? { images: cleanImages } : {}),
+    tags: Array.isArray(note.tags) ? [...note.tags] : [],
+    ...(note.revisions ? { revisions: note.revisions.map(r => ({ ...r })) } : {}),
+    ...(note.connection ? { connection: { ...note.connection } } : {}),
+    reminderAt: note.reminderAt ?? null,
+    reminderNotifiedAt: note.reminderNotifiedAt ?? null,
+  }
+}
+
+const DRAFT_BACKUP_PREFIX = 'plume-draft-backup:'
+
+export function saveDraftBackup(note: Note): boolean {
+  try {
+    const payload = {
+      id: note.id,
+      title: note.title,
+      content: note.content,
+      html: note.html,
+      document: note.document,
+      schemaVersion: note.schemaVersion,
+      type: note.type,
+      color: note.color,
+      tags: note.tags,
+      pinned: note.pinned,
+      archived: note.archived,
+      reminderAt: note.reminderAt ?? null,
+      updatedAt: note.updatedAt,
+    }
+    localStorage.setItem(`${DRAFT_BACKUP_PREFIX}${note.id}`, JSON.stringify(payload))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearDraftBackup(noteId: string): void {
+  try {
+    localStorage.removeItem(`${DRAFT_BACKUP_PREFIX}${noteId}`)
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadDraftBackups(): Partial<Note>[] {
+  const out: Partial<Note>[] = []
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (!k || !k.startsWith(DRAFT_BACKUP_PREFIX)) continue
+      const raw = localStorage.getItem(k)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as Partial<Note>
+      if (parsed && typeof parsed.id === 'string') out.push(parsed)
+    }
+  } catch {
+    // ignore
+  }
+  return out
+}
+
+export const getDirectory = async () => (await getDb()).get('settings', 'directory')
+export const rememberDirectory = async (id: string, handle: FileSystemDirectoryHandle) => (await getDb()).put('settings', { id, handle }, 'directory')
+export const clearDirectory = async () => (await getDb()).delete('settings', 'directory')
+export const loadNotes = async () => (await getDb()).getAll('notes')
+export const saveNote = async (note: Note) => {
+  const clean = sanitizeNoteForIdb(note)
+  try {
+    const database = await getDb()
+    await database.put('notes', clean)
+    clearDraftBackup(note.id)
+  } catch (err) {
+    saveDraftBackup(clean)
+    throw err
+  }
+}
 export async function saveNotes(notes: Note[]) {
-  const tx = (await db).transaction('notes', 'readwrite')
-  await Promise.all([...notes.map(note => tx.store.put(note)), tx.done])
+  if (!notes.length) return
+  const cleanNotes = notes.map(sanitizeNoteForIdb)
+  const tx = (await getDb()).transaction('notes', 'readwrite')
+  await Promise.all([...cleanNotes.map(note => tx.store.put(note)), tx.done])
+  cleanNotes.forEach(n => clearDraftBackup(n.id))
 }
 export async function removeNotes(ids: string[]) {
   if (!ids.length) return
-  const tx = (await db).transaction('notes', 'readwrite')
+  const tx = (await getDb()).transaction('notes', 'readwrite')
   await Promise.all([...ids.map(id => tx.store.delete(id)), tx.done])
+  ids.forEach(clearDraftBackup)
 }
 
 export function newNote(type: NoteType = 'MARKDOWN'): Note {

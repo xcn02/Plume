@@ -324,7 +324,7 @@ fun NotePropertiesSheet(
                             onDismiss()
                             onOpenAddTag()
                         },
-                        label = { Text("+ tag") },
+                        label = { Text("tag") },
                         leadingIcon = {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                         }

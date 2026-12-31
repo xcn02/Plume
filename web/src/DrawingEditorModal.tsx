@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
+  ClipboardPaste,
+  Copy,
   Eraser,
   Grid3X3,
   Highlighter,
@@ -11,6 +13,7 @@ import {
   Plus,
   Redo2,
   Rows3,
+  Scissors,
   SquareDashedMousePointer,
   Trash2,
   Undo2,
@@ -20,6 +23,8 @@ import {
   DRAWING_PALETTE,
   DRAWING_WIDTH_PRESETS,
   argbToCss,
+  clipStrokesByRect,
+  cloneStrokesWithOffset,
   createEmptyDrawingDocument,
   cssToArgb,
   encodeDrawing,
@@ -28,7 +33,6 @@ import {
   newStrokeId,
   renderDrawingToCanvas,
   renderDrawingToPngBlob,
-  strokeIntersectsRect,
   translateStrokes,
   type DrawingDocument,
   type DrawingEraserMode,
@@ -84,6 +88,9 @@ export function DrawingEditorModal({
   const dragModeRef = useRef<'none' | 'draw' | 'erase-stroke' | 'select-marquee' | 'move-selection'>('none')
   const dragOriginRef = useRef<DrawingPoint | null>(null)
   const moveSnapshotRef = useRef<DrawingStroke[] | null>(null)
+  const unsplitSnapshotRef = useRef<DrawingStroke[] | null>(null)
+  const selectionDirtyRef = useRef<boolean>(false)
+  const [clipboardStrokes, setClipboardStrokes] = useState<DrawingStroke[]>([])
   const docRef = useRef(doc)
   docRef.current = doc
 
@@ -169,9 +176,22 @@ export function DrawingEditorModal({
     })
   }, [])
 
+  const clearSelection = useCallback(() => {
+    if (unsplitSnapshotRef.current && !selectionDirtyRef.current) {
+      const original = unsplitSnapshotRef.current
+      setDoc(current => ({ ...current, strokes: original }))
+    }
+    unsplitSnapshotRef.current = null
+    selectionDirtyRef.current = false
+    setSelectedIds(new Set())
+  }, [])
+
   const handleDeleteSelection = useCallback(() => {
     if (!selectedIds.size) return
-    pushUndo(docRef.current.strokes)
+    const snapshot = unsplitSnapshotRef.current && !selectionDirtyRef.current ? unsplitSnapshotRef.current : docRef.current.strokes
+    pushUndo(snapshot)
+    unsplitSnapshotRef.current = null
+    selectionDirtyRef.current = false
     setDoc(current => ({
       ...current,
       strokes: current.strokes.filter(s => !selectedIds.has(s.id)),
@@ -179,16 +199,50 @@ export function DrawingEditorModal({
     setSelectedIds(new Set())
   }, [pushUndo, selectedIds])
 
+  const handleCopySelection = useCallback(() => {
+    if (!selectedIds.size) return
+    const picked = docRef.current.strokes.filter(s => selectedIds.has(s.id))
+    if (picked.length) setClipboardStrokes(picked)
+  }, [selectedIds])
+
+  const handleCutSelection = useCallback(() => {
+    if (!selectedIds.size) return
+    const picked = docRef.current.strokes.filter(s => selectedIds.has(s.id))
+    if (picked.length) setClipboardStrokes(picked)
+    handleDeleteSelection()
+  }, [handleDeleteSelection, selectedIds])
+
+  const handlePasteClipboard = useCallback(() => {
+    if (!clipboardStrokes.length) return
+    pushUndo(docRef.current.strokes)
+    unsplitSnapshotRef.current = null
+    selectionDirtyRef.current = true
+    const pasted = cloneStrokesWithOffset(clipboardStrokes, 0.03, 0.03)
+    setDoc(current => ({ ...current, strokes: [...current.strokes, ...pasted] }))
+    setSelectedIds(new Set(pasted.map(s => s.id)))
+    setTool('SELECT')
+  }, [clipboardStrokes, pushUndo])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+      const mod = event.ctrlKey || event.metaKey
       if (event.key === 'Escape' && !saving) {
-        if (selectedIds.size > 0) setSelectedIds(new Set())
+        if (selectedIds.size > 0) clearSelection()
         else onClose()
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedIds.size > 0) {
         event.preventDefault()
         handleDeleteSelection()
-      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+      } else if (mod && event.key.toLowerCase() === 'c' && selectedIds.size > 0) {
+        event.preventDefault()
+        handleCopySelection()
+      } else if (mod && event.key.toLowerCase() === 'x' && selectedIds.size > 0) {
+        event.preventDefault()
+        handleCutSelection()
+      } else if (mod && event.key.toLowerCase() === 'v' && clipboardStrokes.length > 0) {
+        event.preventDefault()
+        handlePasteClipboard()
+      } else if (mod && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         if (event.shiftKey) handleRedo()
         else handleUndo()
@@ -196,7 +250,7 @@ export function DrawingEditorModal({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleDeleteSelection, handleRedo, handleUndo, onClose, saving, selectedIds.size])
+  }, [clearSelection, clipboardStrokes.length, handleCopySelection, handleCutSelection, handleDeleteSelection, handlePasteClipboard, handleRedo, handleUndo, onClose, saving, selectedIds.size])
 
   const pointFromEvent = (event: React.PointerEvent<HTMLCanvasElement>): DrawingPoint => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -236,16 +290,25 @@ export function DrawingEditorModal({
       ) {
         dragModeRef.current = 'move-selection'
         dragOriginRef.current = p
-        moveSnapshotRef.current = docRef.current.strokes
+        moveSnapshotRef.current = unsplitSnapshotRef.current && !selectionDirtyRef.current ? unsplitSnapshotRef.current : docRef.current.strokes
         return
       }
-      // Single click on a stroke selects it directly
+      // Starting a new selection restores any untouched previous split
+      if (unsplitSnapshotRef.current && !selectionDirtyRef.current) {
+        const original = unsplitSnapshotRef.current
+        docRef.current = { ...docRef.current, strokes: original }
+        setDoc(current => ({ ...current, strokes: original }))
+      }
+      unsplitSnapshotRef.current = null
+      selectionDirtyRef.current = false
       dragModeRef.current = 'select-marquee'
       dragOriginRef.current = p
       setMarquee({ minX: p.x, minY: p.y, maxX: p.x, maxY: p.y })
       return
     }
 
+    unsplitSnapshotRef.current = null
+    selectionDirtyRef.current = false
     setSelectedIds(new Set())
 
     if (tool === 'ERASER' && eraserMode === 'STROKE') {
@@ -336,14 +399,23 @@ export function DrawingEditorModal({
       if (w < 0.012 && h < 0.012) {
         const hit = [...docRef.current.strokes].reverse().find(s => s.tool !== 'ERASER' && hitTestStroke(s, { x: marquee.minX, y: marquee.minY }, 0.024))
         setSelectedIds(hit ? new Set([hit.id]) : new Set())
+        unsplitSnapshotRef.current = null
+        selectionDirtyRef.current = false
       } else {
-        const nextIds = new Set<string>()
-        for (const s of docRef.current.strokes) {
-          if (s.tool !== 'ERASER' && strokeIntersectsRect(s, marquee)) {
-            nextIds.add(s.id)
+        const baseStrokes = docRef.current.strokes
+        const clipped = clipStrokesByRect(baseStrokes, marquee)
+        if (clipped.insideIds.size > 0) {
+          unsplitSnapshotRef.current = clipped.didSplit ? baseStrokes : null
+          selectionDirtyRef.current = false
+          if (clipped.didSplit) {
+            setDoc(current => ({ ...current, strokes: clipped.strokes }))
           }
+          setSelectedIds(clipped.insideIds)
+        } else {
+          unsplitSnapshotRef.current = null
+          selectionDirtyRef.current = false
+          setSelectedIds(new Set())
         }
-        setSelectedIds(nextIds)
       }
       setMarquee(null)
       dragOriginRef.current = null
@@ -355,6 +427,8 @@ export function DrawingEditorModal({
       const p = pointFromEvent(event)
       if (snapshot && dragOriginRef.current && Math.hypot(p.x - dragOriginRef.current.x, p.y - dragOriginRef.current.y) > 0.002) {
         pushUndo(snapshot)
+        selectionDirtyRef.current = true
+        unsplitSnapshotRef.current = null
       }
       moveSnapshotRef.current = null
       dragOriginRef.current = null
@@ -582,6 +656,24 @@ export function DrawingEditorModal({
                   >
                     <button
                       type="button"
+                      onClick={handleCopySelection}
+                      title={tr('Copier')}
+                      aria-label={tr('Copier')}
+                      data-testid="drawing_selection_copy"
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCutSelection}
+                      title={tr('Couper')}
+                      aria-label={tr('Couper')}
+                      data-testid="drawing_selection_cut"
+                    >
+                      <Scissors size={14} />
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleDeleteSelection}
                       data-testid="drawing_selection_delete"
                     >
@@ -591,7 +683,7 @@ export function DrawingEditorModal({
                     <button
                       type="button"
                       aria-label={tr('Fermer')}
-                      onClick={() => setSelectedIds(new Set())}
+                      onClick={clearSelection}
                       data-testid="drawing_selection_clear"
                     >
                       <X size={14} />
@@ -642,7 +734,7 @@ export function DrawingEditorModal({
                 className={`drawing-tool-btn${tool === id ? ' active' : ''}`}
                 onClick={() => {
                   setTool(id)
-                  if (id !== 'SELECT') setSelectedIds(new Set())
+                  if (id !== 'SELECT') clearSelection()
                 }}
                 title={label}
                 aria-label={label}
@@ -653,6 +745,19 @@ export function DrawingEditorModal({
                 <span>{label}</span>
               </button>
             ))}
+            {clipboardStrokes.length > 0 && (
+              <button
+                type="button"
+                className="drawing-tool-btn"
+                onClick={handlePasteClipboard}
+                title={tr('Coller')}
+                aria-label={tr('Coller')}
+                data-testid="drawing_paste_button"
+              >
+                <ClipboardPaste size={18} />
+                <span>{tr('Coller')}</span>
+              </button>
+            )}
           </div>
 
           {tool === 'ERASER' && (

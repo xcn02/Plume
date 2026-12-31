@@ -26,11 +26,16 @@ export interface TextRun {
 export type BlockListStyle = 'bullet' | 'ordered' | 'checklist'
 export type CalloutTone = 'info' | 'warning' | 'tip'
 
+export type TaskRecurrence = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
+
 export interface ListItemData {
   id: string
   indent?: number
   checked?: boolean
   runs: TextRun[]
+  dueAt?: number | null
+  reminderAt?: number | null
+  recurrence?: TaskRecurrence | null
 }
 
 export interface TableCellData {
@@ -200,6 +205,147 @@ export function extractSelectedLines(
   return { before, selected, after, lineStart, lineEnd }
 }
 
+export function listItemsToMergedRuns(items: ListItemData[]): TextRun[] {
+  const merged: TextRun[] = []
+  items.forEach((item, idx) => {
+    if (idx > 0) merged.push({ text: '\n' })
+    for (const r of item.runs ?? []) {
+      if (r.text) merged.push(r.marks ? { text: r.text, marks: { ...r.marks } } : { text: r.text })
+    }
+  })
+  return mergeAdjacentRuns(merged)
+}
+
+export function documentHasMeaningfulContent(doc: PlumeDocument): boolean {
+  for (const b of doc.blocks) {
+    if (b.type === 'image' || b.type === 'audio' || b.type === 'drawing' || b.type === 'divider') return true
+    if (b.type === 'code' && b.code.trim().length > 0) return true
+    if (b.type === 'list' && b.items.some(it => runsPlainText(it.runs).trim().length > 0)) return true
+    if (b.type === 'table' && b.rows.some(r => r.cells.some(c => runsPlainText(c.runs).trim().length > 0))) return true
+    if ((b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote' || b.type === 'callout') && runsPlainText(b.runs).trim().length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+export type InlineToggleMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code' | 'highlight'
+
+export function toggleMarkInRange(
+  runs: TextRun[],
+  selStart: number,
+  selEnd: number,
+  mark: InlineToggleMark,
+  highlightHex = '#FFF176',
+): TextRun[] {
+  const totalLen = runsPlainText(runs).length
+  const s = Math.max(0, Math.min(totalLen, Math.min(selStart, selEnd)))
+  const e = Math.max(s, Math.min(totalLen, Math.max(selStart, selEnd)))
+  if (e <= s) return runs
+
+  const [before, rest] = splitRunsAtOffset(runs, s)
+  const [mid, after] = splitRunsAtOffset(rest, e - s)
+  const nonEmptyMid = mid.filter(r => r.text.length > 0)
+  if (!nonEmptyMid.length) return runs
+
+  const allHave = nonEmptyMid.every(r => {
+    const m = r.marks
+    if (!m) return false
+    if (mark === 'highlight') return Boolean(m.highlightColor)
+    return Boolean(m[mark])
+  })
+
+  const updatedMid: TextRun[] = nonEmptyMid.map(r => {
+    const nextMarks: TextMarks = { ...(r.marks ?? {}) }
+    if (mark === 'highlight') {
+      if (allHave) delete nextMarks.highlightColor
+      else {
+        delete nextMarks.code
+        nextMarks.highlightColor = highlightHex
+      }
+    } else if (mark === 'code') {
+      if (allHave) delete nextMarks.code
+      else {
+        nextMarks.code = true
+      }
+    } else {
+      if (allHave) delete nextMarks[mark]
+      else {
+        delete nextMarks.code
+        nextMarks[mark] = true
+      }
+    }
+    return hasAnyMarks(nextMarks) ? { text: r.text, marks: nextMarks } : { text: r.text }
+  })
+
+  return mergeAdjacentRuns([...before, ...updatedMid, ...after])
+}
+
+export function setTextColorInRange(
+  runs: TextRun[],
+  selStart: number,
+  selEnd: number,
+  hex: string | undefined,
+): TextRun[] {
+  const totalLen = runsPlainText(runs).length
+  const s = Math.max(0, Math.min(totalLen, Math.min(selStart, selEnd)))
+  const e = Math.max(s, Math.min(totalLen, Math.max(selStart, selEnd)))
+  if (e <= s) return runs
+  const [before, rest] = splitRunsAtOffset(runs, s)
+  const [mid, after] = splitRunsAtOffset(rest, e - s)
+  const updatedMid: TextRun[] = mid.map(r => {
+    const nextMarks: TextMarks = { ...(r.marks ?? {}) }
+    if (hex) nextMarks.textColor = hex
+    else delete nextMarks.textColor
+    return hasAnyMarks(nextMarks) ? { text: r.text, marks: nextMarks } : { text: r.text }
+  })
+  return mergeAdjacentRuns([...before, ...updatedMid, ...after])
+}
+
+export function clearMarksInRange(runs: TextRun[], selStart: number, selEnd: number): TextRun[] {
+  const totalLen = runsPlainText(runs).length
+  const s = Math.max(0, Math.min(totalLen, Math.min(selStart, selEnd)))
+  const e = Math.max(s, Math.min(totalLen, Math.max(selStart, selEnd)))
+  if (e <= s) return runs
+  const [before, rest] = splitRunsAtOffset(runs, s)
+  const [mid, after] = splitRunsAtOffset(rest, e - s)
+  const plain = runsPlainText(mid)
+  return mergeAdjacentRuns([...before, ...(plain ? [{ text: plain }] : []), ...after])
+}
+
+export function applyLinkInRange(
+  runs: TextRun[],
+  selStart: number,
+  selEnd: number,
+  label: string,
+  link: LinkRef,
+): TextRun[] {
+  const totalLen = runsPlainText(runs).length
+  const s = Math.max(0, Math.min(totalLen, Math.min(selStart, selEnd)))
+  const e = Math.max(s, Math.min(totalLen, Math.max(selStart, selEnd)))
+  const [before, rest] = splitRunsAtOffset(runs, s)
+  const [mid, after] = splitRunsAtOffset(rest, e - s)
+  const preservedMarks: TextMarks = { ...(mid[0]?.marks ?? {}), link }
+  const text = label || runsPlainText(mid) || link.url
+  return mergeAdjacentRuns([...before, { text, marks: preservedMarks }, ...after])
+}
+
+export function removeLinkInRange(runs: TextRun[], selStart: number, selEnd: number): TextRun[] {
+  const totalLen = runsPlainText(runs).length
+  const s = Math.max(0, Math.min(totalLen, Math.min(selStart, selEnd)))
+  const e = Math.max(s, Math.min(totalLen, Math.max(selStart, selEnd)))
+  if (e <= s) return runs
+  const [before, rest] = splitRunsAtOffset(runs, s)
+  const [mid, after] = splitRunsAtOffset(rest, e - s)
+  const updatedMid: TextRun[] = mid.map(r => {
+    if (!r.marks?.link) return r
+    const nextMarks: TextMarks = { ...r.marks }
+    delete nextMarks.link
+    return hasAnyMarks(nextMarks) ? { text: r.text, marks: nextMarks } : { text: r.text }
+  })
+  return mergeAdjacentRuns([...before, ...updatedMid, ...after])
+}
+
 export function slugifyText(text: string): string {
   const normalized = text
     .trim()
@@ -269,12 +415,25 @@ export function normalizeDocument(raw: unknown): PlumeDocument {
                 type: 'list',
                 style: b.style === 'ordered' || b.style === 'checklist' ? b.style : 'bullet',
                 items: Array.isArray(b.items)
-                  ? b.items.map(it => ({
-                      id: typeof it?.id === 'string' && it.id ? it.id : newBlockId(),
-                      indent: Math.max(0, Math.min(4, Number(it?.indent) || 0)),
-                      checked: Boolean(it?.checked),
-                      runs: Array.isArray(it?.runs) ? it.runs : [],
-                    }))
+                  ? b.items.map(it => {
+                      const validRec =
+                        it?.recurrence === 'daily' ||
+                        it?.recurrence === 'weekdays' ||
+                        it?.recurrence === 'weekly' ||
+                        it?.recurrence === 'monthly' ||
+                        it?.recurrence === 'yearly'
+                          ? it.recurrence
+                          : null
+                      return {
+                        id: typeof it?.id === 'string' && it.id ? it.id : newBlockId(),
+                        indent: Math.max(0, Math.min(4, Number(it?.indent) || 0)),
+                        checked: Boolean(it?.checked),
+                        runs: Array.isArray(it?.runs) ? it.runs : [],
+                        ...(typeof it?.dueAt === 'number' && Number.isFinite(it.dueAt) ? { dueAt: it.dueAt } : {}),
+                        ...(typeof it?.reminderAt === 'number' && Number.isFinite(it.reminderAt) ? { reminderAt: it.reminderAt } : {}),
+                        ...(validRec ? { recurrence: validRec } : {}),
+                      }
+                    })
                   : [],
               }
             case 'table':
@@ -497,51 +656,56 @@ export function documentToMarkdown(doc: PlumeDocument): string {
   return parts.join('\n\n').replace(/\n{3,}/g, '\n\n').trimEnd()
 }
 
-export function parseInlineMarkdownToRuns(raw: string): TextRun[] {
+export function parseInlineMarkdownToRuns(raw: string, inherited: TextMarks = {}): TextRun[] {
   if (!raw) return []
   const tokenRegex =
-    /(<span style="color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)<\/span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)<\/mark>|<u>([\s\S]*?)<\/u>|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*\n]+)\*)/g
+    /(<span style="color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)<\/span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)<\/mark>|<u>([\s\S]*?)<\/u>|<s>([\s\S]*?)<\/s>|<del>([\s\S]*?)<\/del>|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*\*([\s\S]+?)\*\*\*|\*\*([\s\S]+?)\*\*|==([^=\n]+)==|~~([\s\S]+?)~~|\*([^*\n]+)\*)/g
   const runs: TextRun[] = []
+  const pushWithInherited = (text: string, extra?: TextMarks) => {
+    if (!text) return
+    const merged: TextMarks = { ...inherited, ...(extra ?? {}) }
+    runs.push(hasAnyMarks(merged) ? { text, marks: merged } : { text })
+  }
   let lastIdx = 0
   let m: RegExpExecArray | null
   while ((m = tokenRegex.exec(raw)) !== null) {
     if (m.index > lastIdx) {
-      runs.push({ text: raw.slice(lastIdx, m.index) })
+      pushWithInherited(raw.slice(lastIdx, m.index))
     }
     if (m[2] && m[3] !== undefined) {
-      runs.push({ text: m[3], marks: { textColor: m[2] } })
+      runs.push(...parseInlineMarkdownToRuns(m[3], { ...inherited, textColor: m[2] }))
     } else if (m[4] && m[5] !== undefined) {
-      runs.push({ text: m[5], marks: { highlightColor: m[4] } })
+      runs.push(...parseInlineMarkdownToRuns(m[5], { ...inherited, highlightColor: m[4] }))
     } else if (m[6] !== undefined) {
-      runs.push({ text: m[6], marks: { underline: true } })
-    } else if (m[7] !== undefined && m[8] !== undefined) {
-      const url = m[8].trim()
+      runs.push(...parseInlineMarkdownToRuns(m[6], { ...inherited, underline: true }))
+    } else if (m[7] !== undefined) {
+      runs.push(...parseInlineMarkdownToRuns(m[7], { ...inherited, strikethrough: true }))
+    } else if (m[8] !== undefined) {
+      runs.push(...parseInlineMarkdownToRuns(m[8], { ...inherited, strikethrough: true }))
+    } else if (m[9] !== undefined && m[10] !== undefined) {
+      const url = m[10].trim()
       const parsedInternal = parseInternalPlumeLink(url)
-      runs.push({
-        text: m[7],
-        marks: {
-          link: parsedInternal
-            ? { url, noteId: parsedInternal.noteId, blockId: parsedInternal.targetId }
-            : { url },
-        },
-      })
-    } else if (m[9] !== undefined) {
-      runs.push({ text: m[9], marks: { code: true } })
-    } else if (m[10] !== undefined) {
-      runs.push({ text: m[10], marks: { bold: true, italic: true } })
+      const link: LinkRef = parsedInternal
+        ? { url, noteId: parsedInternal.noteId, blockId: parsedInternal.targetId }
+        : { url }
+      runs.push(...parseInlineMarkdownToRuns(m[9], { ...inherited, link }))
     } else if (m[11] !== undefined) {
-      runs.push({ text: m[11], marks: { bold: true } })
+      pushWithInherited(m[11], { code: true })
     } else if (m[12] !== undefined) {
-      runs.push({ text: m[12], marks: { highlightColor: '#FFF176' } })
+      runs.push(...parseInlineMarkdownToRuns(m[12], { ...inherited, bold: true, italic: true }))
     } else if (m[13] !== undefined) {
-      runs.push({ text: m[13], marks: { strikethrough: true } })
+      runs.push(...parseInlineMarkdownToRuns(m[13], { ...inherited, bold: true }))
     } else if (m[14] !== undefined) {
-      runs.push({ text: m[14], marks: { italic: true } })
+      runs.push(...parseInlineMarkdownToRuns(m[14], { ...inherited, highlightColor: '#FFF176' }))
+    } else if (m[15] !== undefined) {
+      runs.push(...parseInlineMarkdownToRuns(m[15], { ...inherited, strikethrough: true }))
+    } else if (m[16] !== undefined) {
+      runs.push(...parseInlineMarkdownToRuns(m[16], { ...inherited, italic: true }))
     }
     lastIdx = m.index + m[0].length
   }
   if (lastIdx < raw.length) {
-    runs.push({ text: raw.slice(lastIdx) })
+    pushWithInherited(raw.slice(lastIdx))
   }
   return mergeAdjacentRuns(runs)
 }

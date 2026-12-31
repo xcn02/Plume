@@ -391,54 +391,53 @@ object BlockDocumentCodec {
     }
 
     private val inlineTokenRegex = Regex(
-        """(<span style="color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)</mark>|<u>([\s\S]*?)</u>|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|==([^=]+)==|~~([^~]+)~~|\*([^*\n]+)\*)"""
+        """(<span style="color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)</span>|<mark style="background-color:(#[0-9A-Fa-f]{6});?">([\s\S]*?)</mark>|<u>([\s\S]*?)</u>|<(?:s|del)>([\s\S]*?)</(?:s|del)>|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*\*([\s\S]+?)\*\*\*|\*\*([\s\S]+?)\*\*|==([\s\S]+?)==|~~([\s\S]+?)~~|\*([^*\n]+)\*)"""
     )
 
-    fun parseInlineMarkdownToRuns(raw: String): List<TextRun> {
+    fun parseInlineMarkdownToRuns(raw: String, inherited: TextMarks = TextMarks()): List<TextRun> {
         if (raw.isEmpty()) return emptyList()
         val runs = mutableListOf<TextRun>()
         var lastIdx = 0
         for (m in inlineTokenRegex.findAll(raw)) {
             if (m.range.first > lastIdx) {
-                runs.add(TextRun(text = raw.substring(lastIdx, m.range.first)))
+                runs.add(TextRun(text = raw.substring(lastIdx, m.range.first), marks = inherited))
             }
             when {
                 m.groups[2] != null && m.groups[3] != null -> {
-                    runs.add(TextRun(text = m.groups[3]!!.value, marks = TextMarks(textColor = m.groups[2]!!.value)))
+                    runs.addAll(parseInlineMarkdownToRuns(m.groups[3]!!.value, inherited.copy(textColor = m.groups[2]!!.value)))
                 }
                 m.groups[4] != null && m.groups[5] != null -> {
-                    runs.add(TextRun(text = m.groups[5]!!.value, marks = TextMarks(highlightColor = m.groups[4]!!.value)))
+                    runs.addAll(parseInlineMarkdownToRuns(m.groups[5]!!.value, inherited.copy(highlightColor = m.groups[4]!!.value)))
                 }
                 m.groups[6] != null -> {
-                    runs.add(TextRun(text = m.groups[6]!!.value, marks = TextMarks(underline = true)))
+                    runs.addAll(parseInlineMarkdownToRuns(m.groups[6]!!.value, inherited.copy(underline = true)))
                 }
-                m.groups[7] != null && m.groups[8] != null -> {
-                    val url = m.groups[8]!!.value.trim()
+                m.groups[7] != null -> {
+                    runs.addAll(parseInlineMarkdownToRuns(m.groups[7]!!.value, inherited.copy(strikethrough = true)))
+                }
+                m.groups[8] != null && m.groups[9] != null -> {
+                    val url = m.groups[9]!!.value.trim()
                     val parsed = InternalLinkHelper.parseLink(url)
-                    runs.add(
-                        TextRun(
-                            text = m.groups[7]!!.value,
-                            marks = TextMarks(
-                                link = LinkRef(
-                                    url = url,
-                                    noteId = parsed?.noteId,
-                                    blockId = parsed?.targetId
-                                )
-                            )
+                    val linkMarks = inherited.copy(
+                        link = LinkRef(
+                            url = url,
+                            noteId = parsed?.noteId,
+                            blockId = parsed?.targetId
                         )
                     )
+                    runs.addAll(parseInlineMarkdownToRuns(m.groups[8]!!.value, linkMarks))
                 }
-                m.groups[9] != null -> runs.add(TextRun(text = m.groups[9]!!.value, marks = TextMarks(code = true)))
-                m.groups[10] != null -> runs.add(TextRun(text = m.groups[10]!!.value, marks = TextMarks(bold = true, italic = true)))
-                m.groups[11] != null -> runs.add(TextRun(text = m.groups[11]!!.value, marks = TextMarks(bold = true)))
-                m.groups[12] != null -> runs.add(TextRun(text = m.groups[12]!!.value, marks = TextMarks(highlightColor = "#FFF176")))
-                m.groups[13] != null -> runs.add(TextRun(text = m.groups[13]!!.value, marks = TextMarks(strikethrough = true)))
-                m.groups[14] != null -> runs.add(TextRun(text = m.groups[14]!!.value, marks = TextMarks(italic = true)))
+                m.groups[10] != null -> runs.add(TextRun(text = m.groups[10]!!.value, marks = inherited.copy(code = true)))
+                m.groups[11] != null -> runs.addAll(parseInlineMarkdownToRuns(m.groups[11]!!.value, inherited.copy(bold = true, italic = true)))
+                m.groups[12] != null -> runs.addAll(parseInlineMarkdownToRuns(m.groups[12]!!.value, inherited.copy(bold = true)))
+                m.groups[13] != null -> runs.addAll(parseInlineMarkdownToRuns(m.groups[13]!!.value, inherited.copy(highlightColor = "#FFF176")))
+                m.groups[14] != null -> runs.addAll(parseInlineMarkdownToRuns(m.groups[14]!!.value, inherited.copy(strikethrough = true)))
+                m.groups[15] != null -> runs.addAll(parseInlineMarkdownToRuns(m.groups[15]!!.value, inherited.copy(italic = true)))
             }
             lastIdx = m.range.last + 1
         }
         if (lastIdx < raw.length) {
-            runs.add(TextRun(text = raw.substring(lastIdx)))
+            runs.add(TextRun(text = raw.substring(lastIdx), marks = inherited))
         }
         return mergeAdjacentRuns(runs)
     }

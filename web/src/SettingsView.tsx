@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { Download, ExternalLink, FileText, FolderOpen, KeyRound, Lock, RefreshCw, ShieldCheck, Trash2, Upload } from 'lucide-react'
 import { StorageSettings } from './StorageSettings'
 import { exportBackup } from './backup'
@@ -461,11 +461,12 @@ export function TrashView({
   onDeleteForever: (note: Note) => void
   onEmptyTrash: () => void
 }) {
+  const [confirmTarget, setConfirmTarget] = useState<'all' | Note | null>(null)
   return (
     <section className="settings-content" aria-label={tr('Notes supprimées')}>
       {trashed.length > 0 && (
         <div className="setting-actions">
-          <button type="button" className="chip danger-chip" onClick={onEmptyTrash}>
+          <button type="button" className="chip danger-chip" onClick={() => setConfirmTarget('all')}>
             <Trash2 size={15} />{tr('Vider la corbeille')}
           </button>
         </div>
@@ -479,12 +480,43 @@ export function TrashView({
           </div>
           <div className="setting-actions">
             <button type="button" className="chip" onClick={() => onRestore(note)}>{tr('Restaurer')}</button>
-            <button type="button" className="chip danger-chip" onClick={() => onDeleteForever(note)}>
+            <button type="button" className="chip danger-chip" onClick={() => setConfirmTarget(note)}>
               <Trash2 size={14} />{tr('Supprimer définitivement')}
             </button>
           </div>
         </div>
       ))}
+      {confirmTarget && (
+        <div className="comparison-backdrop" onClick={() => setConfirmTarget(null)}>
+          <section className="setting-card" role="dialog" aria-modal="true" aria-label={tr('Confirmer la suppression')} onClick={e => e.stopPropagation()}>
+            <h2>
+              {confirmTarget === 'all'
+                ? tr('Vider définitivement la corbeille ?')
+                : tr('Supprimer cette note définitivement ?')}
+            </h2>
+            <p className="subtle">
+              {confirmTarget === 'all'
+                ? `${trashed.length} ${tr('note(s) seront supprimées de façon irréversible.')}`
+                : `${confirmTarget.title || tr('Sans titre')} — ${tr('Cette action est irréversible.')}`}
+            </p>
+            <div className="setting-actions">
+              <button
+                type="button"
+                className="soft-button danger-button"
+                onClick={() => {
+                  const target = confirmTarget
+                  setConfirmTarget(null)
+                  if (target === 'all') onEmptyTrash()
+                  else onDeleteForever(target)
+                }}
+              >
+                <Trash2 size={15} />{tr('Confirmer')}
+              </button>
+              <button type="button" className="chip" onClick={() => setConfirmTarget(null)}>{tr('Annuler')}</button>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   )
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bold, Braces, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
+  Archive, ArchiveRestore, ArrowLeft, Bell, BellRing, Bold, Braces, Check, ChevronDown, ChevronUp, Clock3, Code, Copy, Download,
   EllipsisVertical, Eraser, ExternalLink, Eye, FileText, FolderOpen, Hash, Heading, Highlighter, History,
   Image as ImageIcon, IndentDecrease, IndentIncrease, Info, Italic, Link, List, ListChecks,
   ListOrdered, Lock, MessageSquareQuote, Mic, Minus, MoreHorizontal, Music, NotebookPen, Palette, PenTool, Pencil, Pin, Plus,
@@ -38,7 +38,7 @@ import {
 } from './linkUtils'
 import { language, local, tr } from './locale'
 import {
-  colors, noteDocument, noteMarkdown, type FontStyle, type Note, type NoteColor, type NoteRevision,
+  colors, normalizeSearchText, noteDocument, noteMarkdown, type FontStyle, type Note, type NoteColor, type NoteRevision,
 } from './notes'
 import {
   colorDisplayName, fontStackFor, lineHeightFor, noteStats, suggestAutoColor,
@@ -56,6 +56,8 @@ interface EditorProps {
   voiceEnabled?: boolean
   tasksEnabled?: boolean
   startInChecklist?: boolean
+  startInDrawing?: boolean
+  startInVoice?: boolean
   initialSectionSlug?: string
   external?: 'sticky' | 'markdown'
   sourceStatus?: string
@@ -95,6 +97,8 @@ export function EditorView({
   voiceEnabled = true,
   tasksEnabled = true,
   startInChecklist = false,
+  startInDrawing = false,
+  startInVoice = false,
   initialSectionSlug,
   external,
   sourceStatus,
@@ -122,9 +126,12 @@ export function EditorView({
   }, [note.images])
 
   const [preview, setPreview] = useState(Boolean(sourcePreviewHtml))
-  const [markdownSourceMode, setMarkdownSourceMode] = useState(false)
+  const [markdownSourceMode, setMarkdownSourceMode] = useState(
+    () => !external && note.type === 'MARKDOWN' && !(startInChecklist && !initialSectionSlug),
+  )
   const [checklistMode, setChecklistMode] = useState(startInChecklist && !initialSectionSlug)
-  const [panel, setPanel] = useState<'colors' | 'menu' | null>(null)
+  const [panel, setPanel] = useState<'colors' | 'menu' | 'reminder' | null>(null)
+  const [reminderCustom, setReminderCustom] = useState('')
   const [menuInsertOpen, setMenuInsertOpen] = useState(false)
   const [showFind, setShowFind] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -132,13 +139,13 @@ export function EditorView({
   const [showProperties, setShowProperties] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [dismissedAutoColor, setDismissedAutoColor] = useState(false)
-  const [voiceModalOpen, setVoiceModalOpen] = useState(false)
+  const [voiceModalOpen, setVoiceModalOpen] = useState(Boolean(startInVoice && voiceEnabled))
   const [drawingModalState, setDrawingModalState] = useState<{
     blockId?: string
     attachment?: NoteAttachment
     initialDoc?: DrawingDocument | null
     initialTitle?: string
-  } | null>(null)
+  } | null>(startInDrawing && drawingEnabled ? {} : null)
 
   const exportDialog = useRef<HTMLDialogElement>(null)
   const imagePicker = useRef<HTMLInputElement>(null)
@@ -739,13 +746,75 @@ export function EditorView({
   const findSource = isSourceEditing ? note.content : documentToPlainText(currentDoc)
   const findMatches: number[] = []
   if (showFind && findQuery.trim()) {
-    const q = findQuery.toLowerCase()
-    const haystack = findSource.toLowerCase()
+    const q = normalizeSearchText(findQuery.trim())
+    const haystack = normalizeSearchText(findSource)
     let pos = 0
     while ((pos = haystack.indexOf(q, pos)) !== -1) {
       findMatches.push(pos)
       pos += Math.max(1, q.length)
     }
+  }
+
+  function highlightHtmlMatches(html: string, query: string): string {
+    const trimmed = query.trim()
+    if (!showFind || !trimmed) return html
+    const needle = normalizeSearchText(trimmed)
+    if (!needle) return html
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
+    const nodes: Text[] = []
+    let cur = walker.nextNode()
+    while (cur) {
+      if (cur instanceof Text && cur.parentElement?.tagName !== 'SCRIPT' && cur.parentElement?.tagName !== 'STYLE') {
+        nodes.push(cur)
+      }
+      cur = walker.nextNode()
+    }
+    for (const textNode of nodes) {
+      const value = textNode.nodeValue ?? ''
+      const normalized = normalizeSearchText(value)
+      if (!normalized.includes(needle)) continue
+      const frag = document.createDocumentFragment()
+      let last = 0
+      let idx = normalized.indexOf(needle, last)
+      while (idx !== -1) {
+        if (idx > last) frag.appendChild(document.createTextNode(value.slice(last, idx)))
+        const mark = document.createElement('mark')
+        mark.className = 'find-match'
+        mark.textContent = value.slice(idx, idx + trimmed.length)
+        frag.appendChild(mark)
+        last = idx + trimmed.length
+        idx = normalized.indexOf(needle, last)
+      }
+      if (last < value.length) frag.appendChild(document.createTextNode(value.slice(last)))
+      textNode.replaceWith(frag)
+    }
+    return template.innerHTML
+  }
+
+  function formatLocalDatetimeInput(ms: number): string {
+    const d = new Date(ms)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
+
+  function presetReminder(kind: 'later' | 'tomorrow' | 'nextWeek'): number {
+    const now = new Date()
+    const d = new Date(now)
+    if (kind === 'later') {
+      if (now.getHours() < 17) d.setHours(18, 0, 0, 0)
+      else d.setTime(now.getTime() + 3 * 3600_000)
+      return d.getTime()
+    }
+    if (kind === 'tomorrow') {
+      d.setDate(d.getDate() + 1)
+      d.setHours(8, 0, 0, 0)
+      return d.getTime()
+    }
+    d.setDate(d.getDate() + 7)
+    d.setHours(8, 0, 0, 0)
+    return d.getTime()
   }
 
   function jumpToFind(nextIdx: number) {
@@ -759,9 +828,31 @@ export function EditorView({
       if (field && target) {
         const localStart = offset - target.offset
         field.focus()
-        field.setSelectionRange(localStart, localStart + findQuery.length)
+        field.setSelectionRange(localStart, localStart + findQuery.trim().length)
       }
+      return
     }
+    if (viewing) {
+      const marks = document.querySelectorAll('.markdown-preview mark.find-match')
+      const el = marks[wrapped]
+      if (el) {
+        marks.forEach(m => m.classList.remove('active'))
+        el.classList.add('active')
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      return
+    }
+    // Highlight matching block in block editor and scroll into view
+    const q = normalizeSearchText(findQuery.trim())
+    const matchingBlocks = currentDoc.blocks.filter(b => {
+      if (b.type === 'code') return normalizeSearchText(b.code).includes(q)
+      if (b.type === 'list') return b.items.some(it => normalizeSearchText(it.runs.map(r => r.text).join('')).includes(q))
+      if (b.type === 'table') return b.rows.some(r => r.cells.some(c => normalizeSearchText(c.runs.map(x => x.text).join('')).includes(q)))
+      if ('runs' in b && Array.isArray(b.runs)) return normalizeSearchText(b.runs.map(r => r.text).join('')).includes(q)
+      return false
+    })
+    const targetBlock = matchingBlocks[wrapped % Math.max(1, matchingBlocks.length)]
+    if (targetBlock) blockEditorRef.current?.scrollToBlock(targetBlock.id)
   }
 
   async function shareNote() {
@@ -805,10 +896,16 @@ export function EditorView({
         }
       }}
       onKeyDown={event => {
+        if (event.key === 'Escape') {
+          if (panel) { setPanel(null); setMenuInsertOpen(false); event.stopPropagation(); return }
+          if (showFind) { setShowFind(false); event.stopPropagation(); return }
+          if (showProperties) { setShowProperties(false); event.stopPropagation(); return }
+          if (showHistory) { setShowHistory(false); event.stopPropagation(); return }
+        }
         const mod = event.metaKey || event.ctrlKey
         if (!mod) return
         const key = event.key.toLowerCase()
-        if (key === 'f') {
+        if (key === 'f' || (key === 'k' && !event.shiftKey)) {
           event.preventDefault()
           setShowFind(true)
           return
@@ -832,7 +929,7 @@ export function EditorView({
         if (key === 'b') { event.preventDefault(); insertMarkdown(v => '**' + (v || 'texte') + '**') }
         else if (key === 'i' && !event.shiftKey) { event.preventDefault(); insertMarkdown(v => '*' + (v || 'texte') + '*') }
         else if (key === 'u') { event.preventDefault(); insertMarkdown(v => '<u>' + (v || 'texte') + '</u>') }
-        else if (key === 'k') { event.preventDefault(); openLink() }
+        else if (key === 'k' && event.shiftKey) { event.preventDefault(); openLink() }
         else if (key === 'e') { event.preventDefault(); insertMarkdown(v => '`' + (v || 'code') + '`') }
         else if (key === 'x' && event.shiftKey) { event.preventDefault(); insertMarkdown(v => '~~' + (v || 'texte') + '~~') }
         else if (key === 'h' && event.shiftKey) { event.preventDefault(); insertMarkdown(v => '<mark>' + (v || 'texte') + '</mark>') }
@@ -865,6 +962,67 @@ export function EditorView({
             <IconButton label={preview ? tr('Modifier') : tr('Aperçu')} active={preview} onClick={() => setPreview(!preview)}>
               {preview ? <NotebookPen /> : <Eye />}
             </IconButton>
+          )}
+          {!external && (
+            <div className="menu-anchor">
+              <IconButton
+                label={note.reminderAt ? tr('Modifier le rappel') : tr('Ajouter un rappel')}
+                active={Boolean(note.reminderAt) || panel === 'reminder'}
+                onClick={() => {
+                  setMenuInsertOpen(false)
+                  setReminderCustom(formatLocalDatetimeInput(note.reminderAt ?? presetReminder('tomorrow')))
+                  setPanel(panel === 'reminder' ? null : 'reminder')
+                }}
+              >
+                {note.reminderAt ? <BellRing /> : <Bell />}
+              </IconButton>
+              {panel === 'reminder' && (
+                <div className="dropdown reminder-dropdown" role="menu">
+                  <button type="button" onClick={() => { onChange({ reminderAt: presetReminder('later'), reminderNotifiedAt: null }); setPanel(null) }}>
+                    <Clock3 size={16} />{tr('Plus tard aujourd’hui')}
+                  </button>
+                  <button type="button" onClick={() => { onChange({ reminderAt: presetReminder('tomorrow'), reminderNotifiedAt: null }); setPanel(null) }}>
+                    <Clock3 size={16} />{tr('Demain (08:00)')}
+                  </button>
+                  <button type="button" onClick={() => { onChange({ reminderAt: presetReminder('nextWeek'), reminderNotifiedAt: null }); setPanel(null) }}>
+                    <Clock3 size={16} />{tr('Semaine prochaine (08:00)')}
+                  </button>
+                  <hr className="menu-divider" />
+                  <label className="reminder-custom-field">
+                    <span>{tr('Choisir date et heure')}</span>
+                    <input
+                      type="datetime-local"
+                      value={reminderCustom}
+                      onChange={e => setReminderCustom(e.target.value)}
+                    />
+                  </label>
+                  <div className="reminder-custom-actions">
+                    <button
+                      type="button"
+                      className="chip selected"
+                      onClick={() => {
+                        const ts = reminderCustom ? new Date(reminderCustom).getTime() : NaN
+                        if (Number.isFinite(ts)) {
+                          onChange({ reminderAt: ts, reminderNotifiedAt: null })
+                          setPanel(null)
+                        }
+                      }}
+                    >
+                      {tr('Appliquer')}
+                    </button>
+                    {note.reminderAt && (
+                      <button
+                        type="button"
+                        className="chip danger"
+                        onClick={() => { onChange({ reminderAt: null, reminderNotifiedAt: null }); setPanel(null) }}
+                      >
+                        {tr('Retirer')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
           {!external && (
             <IconButton
@@ -1135,9 +1293,12 @@ export function EditorView({
               }
             }}
             dangerouslySetInnerHTML={{
-              __html: external
-                ? sourcePreviewHtml ?? previewMarkdown(note.content, imageUrls, note.readOnly, widths, knownNoteIdSet)
-                : documentToPreviewHtml(currentDoc, imageUrls, knownNoteIdSet, tr('Copier le lien')),
+              __html: highlightHtmlMatches(
+                external
+                  ? sourcePreviewHtml ?? previewMarkdown(note.content, imageUrls, note.readOnly, widths, knownNoteIdSet)
+                  : documentToPreviewHtml(currentDoc, imageUrls, knownNoteIdSet, tr('Copier le lien')),
+                findQuery,
+              ),
             }}
           />
         ) : !isSourceEditing ? (
@@ -1149,7 +1310,9 @@ export function EditorView({
             readOnly={note.readOnly}
             smartPaste={smartPaste}
             linkableNotes={linkableNotes}
-            onChangeDocument={nextDoc => updateDocument(nextDoc)}
+            onChangeDocument={(nextDoc, nextAttachments) =>
+              updateDocument(nextDoc, nextAttachments !== undefined ? { images: nextAttachments } : {})
+            }
             onUpdateAttachments={nextAttachments => update({ images: nextAttachments })}
             onOpenInternalLink={openPlumeHref}
             onOpenImageViewer={imageId => setOpenImage({ id: imageId })}
@@ -1841,7 +2004,7 @@ export function EditorView({
               </select>
             </label>
             <label className="sort-field">
-              {tr('Taille du texte')}
+              {tr('Taille du texte (cette note)')}
               <select value={note.paperSize ?? 16} onChange={event => update({ paperSize: Number(event.target.value) })}>
                 {[14, 16, 18, 20, 24].map(size => <option key={size} value={size}>{size} px</option>)}
               </select>
@@ -1875,7 +2038,7 @@ export function EditorView({
               <div><span>{tr('Mots')}</span><strong>{stats.words}</strong></div>
               <div><span>{tr('Lignes')}</span><strong>{stats.lines}</strong></div>
               <div><span>{tr('Caractères')}</span><strong>{stats.chars}</strong></div>
-              <div><span>{tr('Mode')}</span><strong>v{note.schemaVersion ?? PLUME_DOCUMENT_SCHEMA_VERSION}</strong></div>
+              <div><span>{tr('Format du document')}</span><strong>{tr('Blocs')} v{note.schemaVersion ?? PLUME_DOCUMENT_SCHEMA_VERSION}</strong></div>
               <div><span>{tr('Statut')}</span><strong>{note.connection ? tr('Synchronisée') : tr('Locale')}</strong></div>
               <div><span>{tr('Créée le')}</span><strong>{new Intl.DateTimeFormat(language(), { dateStyle: 'medium', timeStyle: 'short' }).format(note.createdAt)}</strong></div>
               <div><span>{tr('Modifiée le')}</span><strong>{formattedDate}</strong></div>

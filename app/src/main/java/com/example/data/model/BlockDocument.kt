@@ -115,11 +115,32 @@ enum class CalloutTone {
 }
 
 @Serializable
+enum class TaskRecurrence {
+    @SerialName("daily")
+    DAILY,
+
+    @SerialName("weekdays")
+    WEEKDAYS,
+
+    @SerialName("weekly")
+    WEEKLY,
+
+    @SerialName("monthly")
+    MONTHLY,
+
+    @SerialName("yearly")
+    YEARLY
+}
+
+@Serializable
 data class ListItemData(
     val id: String = newBlockUuid(),
     val indent: Int = 0,
     val checked: Boolean = false,
-    val runs: List<TextRun> = emptyList()
+    val runs: List<TextRun> = emptyList(),
+    val dueAt: Long? = null,
+    val reminderAt: Long? = null,
+    val recurrence: TaskRecurrence? = null
 )
 
 @Serializable

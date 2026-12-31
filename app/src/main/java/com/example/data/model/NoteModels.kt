@@ -249,7 +249,9 @@ data class Note(
     val fontSizeOverride: EditorFontSize? = null,
     val isReadOnly: Boolean = false,
     val attachments: List<NoteAttachment> = emptyList(),
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val reminderAt: Long? = null,
+    val reminderNotifiedAt: Long? = null
 )
 
 @Serializable

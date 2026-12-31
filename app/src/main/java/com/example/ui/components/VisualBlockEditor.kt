@@ -431,6 +431,11 @@ class BlockEditorController(
                 mutable[idx] = h
                 pendingFocusId = h.id
             }
+            is ListBlock -> {
+                val h = HeadingBlock(id = current.id, level = level, runs = mergeListItemsRuns(current.items))
+                mutable[idx] = h
+                pendingFocusId = h.id
+            }
             else -> {
                 val h = HeadingBlock(level = level)
                 insertBlockAfterFocus(h, h.id)
@@ -450,9 +455,7 @@ class BlockEditorController(
             is HeadingBlock -> current.runs
             is QuoteBlock -> current.runs
             is CalloutBlock -> current.runs
-            is ListBlock -> current.items.flatMapIndexed { i, item ->
-                if (i == 0) item.runs else listOf(TextRun("\n")) + item.runs
-            }
+            is ListBlock -> mergeListItemsRuns(current.items)
             else -> return
         }
         val mutable = document.blocks.toMutableList()
@@ -476,9 +479,7 @@ class BlockEditorController(
         when (current) {
             is ListBlock -> {
                 if (current.style == style) {
-                    val flatRuns = current.items.flatMapIndexed { i, item ->
-                        if (i == 0) item.runs else listOf(TextRun("\n")) + item.runs
-                    }
+                    val flatRuns = mergeListItemsRuns(current.items)
                     val p = ParagraphBlock(id = current.id, runs = flatRuns)
                     mutable[idx] = p
                     pendingFocusId = p.id
@@ -518,6 +519,20 @@ class BlockEditorController(
                 }
             }
             is HeadingBlock -> {
+                val lineRuns = BlockDocumentCodec.splitRunsByLine(current.runs)
+                val items = lineRuns.map { runs -> ListItemData(runs = runs) }
+                    .ifEmpty { listOf(ListItemData()) }
+                mutable[idx] = ListBlock(id = current.id, style = style, items = items)
+                pendingFocusId = items.first().id
+            }
+            is QuoteBlock -> {
+                val lineRuns = BlockDocumentCodec.splitRunsByLine(current.runs)
+                val items = lineRuns.map { runs -> ListItemData(indent = current.indent, runs = runs) }
+                    .ifEmpty { listOf(ListItemData(indent = current.indent)) }
+                mutable[idx] = ListBlock(id = current.id, style = style, items = items)
+                pendingFocusId = items.first().id
+            }
+            is CalloutBlock -> {
                 val lineRuns = BlockDocumentCodec.splitRunsByLine(current.runs)
                 val items = lineRuns.map { runs -> ListItemData(runs = runs) }
                     .ifEmpty { listOf(ListItemData()) }
@@ -592,6 +607,16 @@ class BlockEditorController(
                 mutable[idx] = q
                 pendingFocusId = q.id
             }
+            is CalloutBlock -> {
+                val q = QuoteBlock(id = current.id, runs = current.runs)
+                mutable[idx] = q
+                pendingFocusId = q.id
+            }
+            is ListBlock -> {
+                val q = QuoteBlock(id = current.id, runs = mergeListItemsRuns(current.items))
+                mutable[idx] = q
+                pendingFocusId = q.id
+            }
             else -> {
                 val q = QuoteBlock()
                 insertBlockAfterFocus(q, q.id)
@@ -651,11 +676,39 @@ class BlockEditorController(
                     insertBlocksAtCursor(listOf(c), focusId = c.id, ensureTrailingParagraph = true)
                 }
             }
+            is HeadingBlock -> {
+                val c = CalloutBlock(id = current.id, tone = tone, runs = current.runs)
+                mutable[idx] = c
+                pendingFocusId = c.id
+                updateDocument(document.copy(blocks = mutable))
+            }
+            is QuoteBlock -> {
+                val c = CalloutBlock(id = current.id, tone = tone, runs = current.runs)
+                mutable[idx] = c
+                pendingFocusId = c.id
+                updateDocument(document.copy(blocks = mutable))
+            }
+            is ListBlock -> {
+                val c = CalloutBlock(id = current.id, tone = tone, runs = mergeListItemsRuns(current.items))
+                mutable[idx] = c
+                pendingFocusId = c.id
+                updateDocument(document.copy(blocks = mutable))
+            }
             else -> {
                 val c = CalloutBlock(tone = tone)
                 insertBlockAfterFocus(c, c.id)
             }
         }
+    }
+
+    private fun mergeListItemsRuns(items: List<ListItemData>): List<TextRun> {
+        if (items.isEmpty()) return emptyList()
+        val out = mutableListOf<TextRun>()
+        items.forEachIndexed { index, item ->
+            if (index > 0) out.add(TextRun("\n"))
+            out.addAll(item.runs)
+        }
+        return BlockDocumentCodec.mergeAdjacentRuns(out)
     }
 
     fun insertCodeBlock() {

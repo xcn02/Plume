@@ -148,7 +148,7 @@ class EditorViewModel(
                 _uiState.value = EditorUiState.Ready(
                     note = note,
                     isPreviewMode = false,
-                    isMarkdownSourceMode = false,
+                    isMarkdownSourceMode = payload.noteType == NoteType.MARKDOWN,
                     markdownSourceDraft = payload.content,
                     hasVaultPassword = false,
                     isVaultUnlocked = false,
@@ -294,7 +294,7 @@ class EditorViewModel(
                 _uiState.value = EditorUiState.Ready(
                     note = loadedNote,
                     isPreviewMode = false,
-                    isMarkdownSourceMode = false,
+                    isMarkdownSourceMode = loadedNote.type == NoteType.MARKDOWN && !isPureChecklist && !hasTargetSection,
                     markdownSourceDraft = BlockDocumentCodec.toMarkdown(doc),
                     isChecklistMode = isPureChecklist,
                     hasVaultPassword = hasPwd,
@@ -628,8 +628,7 @@ class EditorViewModel(
     fun togglePreviewMode() {
         val current = _uiState.value as? EditorUiState.Ready ?: return
         _uiState.value = current.copy(
-            isPreviewMode = !current.isPreviewMode,
-            isMarkdownSourceMode = if (!current.isPreviewMode) false else current.isMarkdownSourceMode
+            isPreviewMode = !current.isPreviewMode
         )
     }
 
@@ -1269,9 +1268,61 @@ class EditorViewModel(
         _uiState.value = current.copy(statusMessage = null)
     }
 
+    fun setNoteReminder(timestamp: Long?, setMsg: String = "", clearedMsg: String = "") {
+        val current = _uiState.value as? EditorUiState.Ready ?: return
+        if (current.isExternalFile || current.note.isVaulted) return
+        val updated = current.note.copy(
+            reminderAt = timestamp,
+            reminderNotifiedAt = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        _uiState.value = current.copy(
+            note = updated,
+            statusMessage = if (timestamp != null) setMsg.ifBlank { null } else clearedMsg.ifBlank { null }
+        )
+        viewModelScope.launch {
+            if (timestamp != null) {
+                com.example.features.tasks.ReminderScheduler.scheduleNoteReminder(
+                    appContext,
+                    updated.id,
+                    updated.title,
+                    timestamp
+                )
+            } else {
+                com.example.features.tasks.ReminderScheduler.cancelNoteReminder(appContext, updated.id)
+            }
+            runCatching {
+                notesRepository.saveNote(updated)
+                PlumeWidgetUpdater.refreshAll(appContext)
+            }
+        }
+    }
+
     fun saveNowOnExit() {
         autosaveJob?.cancel()
+        val current = _uiState.value as? EditorUiState.Ready ?: return
         viewModelScope.launch {
+            if (!current.isExternalFile && !current.note.isVaulted) {
+                val note = current.note
+                val doc = BlockDocumentCodec.decodeOrFromMarkdown(note.documentJson, note.content)
+                val hasStructuredContent = doc.blocks.any { blk ->
+                    when (blk) {
+                        is ParagraphBlock -> BlockDocumentCodec.runsPlainText(blk.runs).isNotBlank()
+                        is HeadingBlock -> BlockDocumentCodec.runsPlainText(blk.runs).isNotBlank()
+                        is ListBlock -> blk.items.any { BlockDocumentCodec.runsPlainText(it.runs).isNotBlank() }
+                        else -> true
+                    }
+                }
+                val isEmpty = note.title.isBlank() &&
+                    note.content.isBlank() &&
+                    !hasStructuredContent &&
+                    note.attachments.isEmpty() &&
+                    note.reminderAt == null
+                if (isEmpty) {
+                    runCatching { notesRepository.hardDeleteNote(note.id) }
+                    return@launch
+                }
+            }
             saveImmediately()
         }
     }

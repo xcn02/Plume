@@ -26,13 +26,19 @@ import {
   Underline,
 } from 'lucide-react'
 import {
+  applyLinkInRange,
+  clearMarksInRange,
   extractSelectedLines,
+  listItemsToMergedRuns,
   mergeAdjacentRuns,
   newBlockId,
   parseInternalPlumeLink,
+  removeLinkInRange,
   runsPlainText,
+  setTextColorInRange,
   splitRunsAtOffset,
   splitRunsByLine,
+  toggleMarkInRange,
   type BlockListStyle,
   type CalloutTone,
   type PlumeBlock,
@@ -103,7 +109,7 @@ interface Props {
   plainTextOnly?: boolean
   smartPaste?: boolean
   linkableNotes?: Note[]
-  onChangeDocument: (doc: PlumeDocument) => void
+  onChangeDocument: (doc: PlumeDocument, nextAttachments?: NoteAttachment[]) => void
   onUpdateAttachments: (attachments: NoteAttachment[]) => void
   onOpenInternalLink: (href: string) => void
   onOpenImageViewer: (imageId: string) => void
@@ -237,14 +243,14 @@ export function htmlToRuns(root: HTMLElement): TextRun[] {
     if (td?.includes('underline')) nextMarks.underline = true
     if (td?.includes('line-through')) nextMarks.strikethrough = true
 
-    const isBlockChild = !isTopChild && (tag === 'div' || tag === 'p')
-    if (isBlockChild && runs.length > 0 && !runs[runs.length - 1]?.text.endsWith('\n')) {
+    const isBlockDiv = tag === 'div' || tag === 'p'
+    if (isBlockDiv && runs.length > 0 && !runs[runs.length - 1]?.text.endsWith('\n')) {
       runs.push({ text: '\n', marks: { ...inherited } })
     }
 
     Array.from(el.childNodes).forEach(child => walk(child, nextMarks, false))
 
-    if ((tag === 'div' || tag === 'p') && el.nextSibling && runs.length > 0 && !runs[runs.length - 1]?.text.endsWith('\n')) {
+    if (isBlockDiv && el.nextSibling && runs.length > 0 && !runs[runs.length - 1]?.text.endsWith('\n')) {
       runs.push({ text: '\n', marks: { ...inherited } })
     }
   }
@@ -394,7 +400,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     plainTextOnly = false,
     smartPaste = true,
     onChangeDocument,
-    onUpdateAttachments,
+    onUpdateAttachments: _onUpdateAttachments,
     onOpenInternalLink,
     onOpenImageViewer,
     onPasteImages,
@@ -414,6 +420,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     doc.blocks[0] ? { kind: 'block', blockId: doc.blocks[0].id } : null,
   )
   const savedRangeRef = useRef<{ key: string; range: Range } | null>(null)
+  const savedOffsetsRef = useRef<{ key: string; start: number; end: number } | null>(null)
   const pendingFocusKeyRef = useRef<{ key: string; collapseToEnd: boolean } | null>(null)
   const [flashedBlockId, setFlashedBlockId] = useState<string | null>(null)
   const [floatingSel, setFloatingSel] = useState<{
@@ -453,11 +460,15 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     pendingFocusKeyRef.current = { key: surfaceKey(target), collapseToEnd }
   }
 
-  function updateBlocks(mutator: (blocks: PlumeBlock[]) => PlumeBlock[], bumpSync = false) {
+  function updateBlocks(
+    mutator: (blocks: PlumeBlock[]) => PlumeBlock[],
+    bumpSync = false,
+    nextAttachments?: NoteAttachment[],
+  ) {
     const nextBlocks = mutator(doc.blocks)
     const normalized = nextBlocks.length > 0 ? nextBlocks : [{ id: newBlockId(), type: 'paragraph', runs: [] } as PlumeBlock]
     if (bumpSync) setSyncVersion(v => v + 1)
-    onChangeDocument({ ...doc, blocks: normalized })
+    onChangeDocument({ ...doc, blocks: normalized }, nextAttachments)
   }
 
   function setTargetRuns(target: SurfaceTarget, runs: TextRun[], bumpSync = false) {
@@ -497,9 +508,37 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     for (const [key, el] of surfaceRefs.current.entries()) {
       if (el.contains(range.commonAncestorContainer)) {
         savedRangeRef.current = { key, range: range.cloneRange() }
+        const s = offsetWithinSurface(el, range.startContainer, range.startOffset)
+        const e = offsetWithinSurface(el, range.endContainer, range.endOffset)
+        savedOffsetsRef.current = { key, start: Math.min(s, e), end: Math.max(s, e) }
         return
       }
     }
+  }
+
+  function getSavedOffsetsForTarget(target: SurfaceTarget, fullLen: number): { start: number; end: number } | null {
+    const key = surfaceKey(target)
+    const sel = window.getSelection()
+    const el = surfaceRefs.current.get(key)
+    if (sel?.rangeCount && el) {
+      const range = sel.getRangeAt(0)
+      if (el.contains(range.commonAncestorContainer)) {
+        const s = offsetWithinSurface(el, range.startContainer, range.startOffset)
+        const e = offsetWithinSurface(el, range.endContainer, range.endOffset)
+        return {
+          start: Math.max(0, Math.min(fullLen, Math.min(s, e))),
+          end: Math.max(0, Math.min(fullLen, Math.max(s, e))),
+        }
+      }
+    }
+    const saved = savedOffsetsRef.current
+    if (saved && saved.key === key) {
+      return {
+        start: Math.max(0, Math.min(fullLen, saved.start)),
+        end: Math.max(0, Math.min(fullLen, saved.end)),
+      }
+    }
+    return null
   }
 
   function emitSelectionState(targetOverride?: SurfaceTarget | null) {
@@ -637,6 +676,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     blocksToInsert: PlumeBlock[],
     focusTargetAfter?: SurfaceTarget,
     ensureTrailingParagraph = false,
+    nextAttachments?: NoteAttachment[],
   ) {
     const targetId = activeSurface?.blockId ?? doc.blocks[doc.blocks.length - 1]?.id
     const idx = doc.blocks.findIndex(b => b.id === targetId)
@@ -654,6 +694,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         updateBlocks(
           blocks => [...blocks.slice(0, insertAt), ...blocksToInsert, ...trailing, ...blocks.slice(insertAt + 1)],
           true,
+          nextAttachments,
         )
         if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
         return
@@ -693,6 +734,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         updateBlocks(
           blocks => [...blocks.slice(0, insertAt), ...replacements, ...blocks.slice(insertAt + 1)],
           true,
+          nextAttachments,
         )
         if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
         return
@@ -706,6 +748,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     updateBlocks(
       blocks => [...blocks.slice(0, insertAt + 1), ...blocksToInsert, ...trailing, ...blocks.slice(insertAt + 1)],
       true,
+      nextAttachments,
     )
     if (focusTargetAfter) focusSurfaceLater(focusTargetAfter)
   }
@@ -820,26 +863,24 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
   function toggleMark(mark: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code' | 'highlight') {
     const active = activeEditableElement()
     if (!active || readOnly) return
+    const liveRuns = htmlToRuns(active.el)
+    const plainLen = runsPlainText(liveRuns).length
+    const offsets = getSavedOffsetsForTarget(active.target, plainLen)
+    if (offsets && offsets.end > offsets.start) {
+      const nextRuns = toggleMarkInRange(liveRuns, offsets.start, offsets.end, mark, '#FFF176')
+      setTargetRuns(active.target, nextRuns, true)
+      savedOffsetsRef.current = { key: surfaceKey(active.target), start: offsets.start, end: offsets.end }
+      window.setTimeout(() => emitSelectionState(active.target), 0)
+      return
+    }
+    // Collapsed cursor: toggle native typing state so newly typed text receives the mark
     restoreSavedSelection(active.el, surfaceKey(active.target))
     if (mark === 'bold' || mark === 'italic' || mark === 'underline') {
       document.execCommand(mark, false)
     } else if (mark === 'strikethrough') {
       document.execCommand('strikeThrough', false)
     } else if (mark === 'highlight') {
-      const sel = window.getSelection()
-      const insideMark = (sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement)?.closest('mark')
-      if (insideMark && insideMark.parentNode) {
-        const textNode = document.createTextNode(insideMark.textContent ?? '')
-        insideMark.parentNode.replaceChild(textNode, insideMark)
-        insideMark.parentNode.normalize()
-      } else {
-        const selected = sel?.toString() ?? ''
-        if (selected) {
-          document.execCommand('insertHTML', false, `<mark style="background-color:#FFF176">${escapeHtml(selected)}</mark>`)
-        } else {
-          document.execCommand('hiliteColor', false, '#FFF176')
-        }
-      }
+      document.execCommand('hiliteColor', false, '#FFF176')
     } else if (mark === 'code') {
       const sel = window.getSelection()
       const anchorEl = (sel?.anchorNode instanceof Element ? sel.anchorNode : sel?.anchorNode?.parentElement)?.closest('code')
@@ -848,8 +889,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         anchorEl.parentNode.replaceChild(textNode, anchorEl)
         anchorEl.parentNode.normalize()
       } else {
-        const selected = sel?.toString() || 'code'
-        document.execCommand('insertHTML', false, `<code>${escapeHtml(selected)}</code>`)
+        document.execCommand('insertHTML', false, '<code>\u200B</code>')
       }
     }
     setTargetRuns(active.target, htmlToRuns(active.el))
@@ -862,6 +902,16 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     setTextColor(hex) {
       const active = activeEditableElement()
       if (!active || readOnly) return
+      const liveRuns = htmlToRuns(active.el)
+      const plainLen = runsPlainText(liveRuns).length
+      const offsets = getSavedOffsetsForTarget(active.target, plainLen)
+      if (offsets && offsets.end > offsets.start) {
+        const nextRuns = setTextColorInRange(liveRuns, offsets.start, offsets.end, hex)
+        setTargetRuns(active.target, nextRuns, true)
+        savedOffsetsRef.current = { key: surfaceKey(active.target), start: offsets.start, end: offsets.end }
+        window.setTimeout(() => emitSelectionState(active.target), 0)
+        return
+      }
       restoreSavedSelection(active.el, surfaceKey(active.target))
       document.execCommand('foreColor', false, hex)
       setTargetRuns(active.target, htmlToRuns(active.el))
@@ -871,10 +921,19 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     clearMarks() {
       const active = activeEditableElement()
       if (!active || readOnly) return
+      const liveRuns = htmlToRuns(active.el)
+      const plainLen = runsPlainText(liveRuns).length
+      const offsets = getSavedOffsetsForTarget(active.target, plainLen)
+      if (offsets && offsets.end > offsets.start) {
+        const nextRuns = clearMarksInRange(liveRuns, offsets.start, offsets.end)
+        setTargetRuns(active.target, nextRuns, true)
+        savedOffsetsRef.current = { key: surfaceKey(active.target), start: offsets.start, end: offsets.end }
+        window.setTimeout(() => emitSelectionState(active.target), 0)
+        return
+      }
+      // Collapsed cursor: only clear typing marks, never wipe the whole paragraph
       restoreSavedSelection(active.el, surfaceKey(active.target))
       document.execCommand('removeFormat', false)
-      const stripped = [{ text: runsPlainText(htmlToRuns(active.el)) }].filter(r => r.text)
-      setTargetRuns(active.target, stripped, true)
       emitSelectionState(active.target)
     },
 
@@ -889,7 +948,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         current?.type === 'paragraph' || current?.type === 'heading' || current?.type === 'quote' || current?.type === 'callout'
           ? current.runs
           : current?.type === 'list'
-            ? current.items[0]?.runs ?? []
+            ? listItemsToMergedRuns(current.items)
             : []
 
       if (type === 'divider') {
@@ -1141,8 +1200,8 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         displayWidthPercent: img.displayWidthPercent ?? 92,
       }))
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
-      onUpdateAttachments([...attachments, ...added])
-      insertBlocksSplittingAtCursor([...imageBlocks, tailPara], { kind: 'block', blockId: tailPara.id }, false)
+      const nextAttachments = [...attachments, ...added]
+      insertBlocksSplittingAtCursor([...imageBlocks, tailPara], { kind: 'block', blockId: tailPara.id }, false, nextAttachments)
     },
 
     insertAudioAttachment(added) {
@@ -1156,8 +1215,8 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         durationMs: added.durationMs ?? 0,
       }
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
-      onUpdateAttachments([...attachments, added])
-      insertBlocksSplittingAtCursor([audioBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false)
+      const nextAttachments = [...attachments, added]
+      insertBlocksSplittingAtCursor([audioBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false, nextAttachments)
     },
 
     insertDrawingAttachment(added, title = '') {
@@ -1173,8 +1232,8 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
         height: added.height ?? 0,
       }
       const tailPara: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
-      onUpdateAttachments([...attachments, added])
-      insertBlocksSplittingAtCursor([drawingBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false)
+      const nextAttachments = [...attachments, added]
+      insertBlocksSplittingAtCursor([drawingBlock, tailPara], { kind: 'block', blockId: tailPara.id }, false, nextAttachments)
     },
 
     updateDrawingAttachment(blockId, updated, title) {
@@ -1182,7 +1241,6 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       const nextAttachments = attachments.some(a => a.id === updated.id)
         ? attachments.map(a => (a.id === updated.id ? updated : a))
         : [...attachments, updated]
-      onUpdateAttachments(nextAttachments)
       updateBlocks(
         blocks =>
           blocks.map(b =>
@@ -1199,6 +1257,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
               : b,
           ),
         true,
+        nextAttachments,
       )
     },
 
@@ -1213,50 +1272,31 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     applyLink(label, href, noteId, blockId) {
       const active = activeEditableElement()
       if (!active || readOnly) return
-      restoreSavedSelection(active.el, surfaceKey(active.target))
-      const sel = window.getSelection()
-      const anchorNode = sel?.anchorNode
-      const existingAnchor = (anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('a[href]')
-      if (existingAnchor instanceof HTMLAnchorElement) {
-        existingAnchor.setAttribute('href', href)
-        if (noteId) {
-          existingAnchor.classList.add('internal-link')
-          existingAnchor.setAttribute('data-plume-note', noteId)
-          if (blockId) existingAnchor.setAttribute('data-plume-slug', blockId)
-          else existingAnchor.removeAttribute('data-plume-slug')
-          existingAnchor.removeAttribute('target')
-          existingAnchor.removeAttribute('rel')
-        } else {
-          existingAnchor.classList.remove('internal-link')
-          existingAnchor.removeAttribute('data-plume-note')
-          existingAnchor.removeAttribute('data-plume-slug')
-          existingAnchor.setAttribute('target', '_blank')
-          existingAnchor.setAttribute('rel', 'noopener noreferrer')
-        }
-        existingAnchor.textContent = label
-      } else {
-        const html = noteId
-          ? `<a href="${escapeHtml(href)}" class="internal-link" data-plume-note="${escapeHtml(noteId)}"${blockId ? ` data-plume-slug="${escapeHtml(blockId)}"` : ''}>${escapeHtml(label)}</a>`
-          : `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
-        document.execCommand('insertHTML', false, html)
+      const liveRuns = htmlToRuns(active.el)
+      const plainLen = runsPlainText(liveRuns).length
+      const offsets = getSavedOffsetsForTarget(active.target, plainLen)
+      const linkRef = noteId ? { url: href, noteId, blockId } : { url: href }
+      if (offsets) {
+        const nextRuns = applyLinkInRange(liveRuns, offsets.start, offsets.end, label, linkRef)
+        setTargetRuns(active.target, nextRuns, true)
+        window.setTimeout(() => emitSelectionState(active.target), 0)
+        return
       }
-      setTargetRuns(active.target, htmlToRuns(active.el), true)
-      emitSelectionState(active.target)
+      const nextRuns = applyLinkInRange(liveRuns, plainLen, plainLen, label, linkRef)
+      setTargetRuns(active.target, nextRuns, true)
+      window.setTimeout(() => emitSelectionState(active.target), 0)
     },
 
     removeLink() {
       const active = activeEditableElement()
       if (!active || readOnly) return
-      restoreSavedSelection(active.el, surfaceKey(active.target))
-      const sel = window.getSelection()
-      const anchorNode = sel?.anchorNode
-      const anchorEl = (anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement)?.closest('a[href]')
-      if (anchorEl instanceof HTMLAnchorElement && anchorEl.parentNode) {
-        const textNode = document.createTextNode(anchorEl.textContent ?? '')
-        anchorEl.parentNode.replaceChild(textNode, anchorEl)
-        anchorEl.parentNode.normalize()
-        setTargetRuns(active.target, htmlToRuns(active.el), true)
-        emitSelectionState(active.target)
+      const liveRuns = htmlToRuns(active.el)
+      const plainLen = runsPlainText(liveRuns).length
+      const offsets = getSavedOffsetsForTarget(active.target, plainLen)
+      if (offsets) {
+        const nextRuns = removeLinkInRange(liveRuns, offsets.start, offsets.end)
+        setTargetRuns(active.target, nextRuns, true)
+        window.setTimeout(() => emitSelectionState(active.target), 0)
       }
     },
 
@@ -1281,7 +1321,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
       if (lower === 'b') { event.preventDefault(); toggleMark('bold'); return }
       if (lower === 'i' && !event.shiftKey) { event.preventDefault(); toggleMark('italic'); return }
       if (lower === 'u') { event.preventDefault(); toggleMark('underline'); return }
-      if (lower === 'k') {
+      if (lower === 'k' && event.shiftKey) {
         event.preventDefault()
         saveCurrentSelection()
         const sel = window.getSelection()
@@ -1417,15 +1457,15 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
     }
   }
 
-  function removeOrphanAttachment(filename: string, nextBlocks: PlumeBlock[]) {
+  function withoutOrphanAttachment(filename: string, nextBlocks: PlumeBlock[]): NoteAttachment[] {
     const stillUsed = nextBlocks.some(b =>
       b.type === 'drawing'
         ? b.previewFilename === filename || b.drawingFilename === filename
         : (b.type === 'image' || b.type === 'audio') && b.filename === filename,
     )
-    if (!stillUsed) {
-      onUpdateAttachments(attachments.filter(a => a.filename !== filename && a.companionFilename !== filename))
-    }
+    return stillUsed
+      ? attachments
+      : attachments.filter(a => a.filename !== filename && a.companionFilename !== filename)
   }
 
   return (
@@ -2010,10 +2050,14 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 widthPercent={block.displayWidthPercent ?? image?.displayWidthPercent ?? 92}
                 readOnly={readOnly}
                 onResize={width => {
-                  updateBlocks(blocks => blocks.map(b => (b.id === block.id && b.type === 'image' ? { ...b, displayWidthPercent: width } : b)))
-                  if (image) {
-                    onUpdateAttachments(attachments.map(a => (a.filename === image.filename ? { ...a, displayWidthPercent: width } : a)))
-                  }
+                  const nextAtts = image
+                    ? attachments.map(a => (a.filename === image.filename ? { ...a, displayWidthPercent: width } : a))
+                    : undefined
+                  updateBlocks(
+                    blocks => blocks.map(b => (b.id === block.id && b.type === 'image' ? { ...b, displayWidthPercent: width } : b)),
+                    false,
+                    nextAtts,
+                  )
                 }}
                 onShiftDown={() => {
                   const para: PlumeBlock = { id: newBlockId(), type: 'paragraph', runs: [] }
@@ -2023,8 +2067,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 onOpenViewer={() => image && onOpenImageViewer(image.id)}
                 onDelete={() => {
                   const nextBlocks = doc.blocks.filter(b => b.id !== block.id)
-                  updateBlocks(() => nextBlocks, true)
-                  removeOrphanAttachment(block.filename, nextBlocks)
+                  updateBlocks(() => nextBlocks, true, withoutOrphanAttachment(block.filename, nextBlocks))
                 }}
                 onCopy={image && onCopyImage ? () => onCopyImage(image) : undefined}
                 onCut={
@@ -2032,8 +2075,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                     ? () => {
                         onCutImage(image)
                         const nextBlocks = doc.blocks.filter(b => b.id !== block.id)
-                        updateBlocks(() => nextBlocks, true)
-                        removeOrphanAttachment(block.filename, nextBlocks)
+                        updateBlocks(() => nextBlocks, true, withoutOrphanAttachment(block.filename, nextBlocks))
                       }
                     : undefined
                 }
@@ -2070,8 +2112,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                 }
                 onDelete={() => {
                   const nextBlocks = doc.blocks.filter(b => b.id !== block.id)
-                  updateBlocks(() => nextBlocks, true)
-                  removeOrphanAttachment(block.filename, nextBlocks)
+                  updateBlocks(() => nextBlocks, true, withoutOrphanAttachment(block.filename, nextBlocks))
                 }}
               />
             </div>
@@ -2142,8 +2183,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, Props>(function BlockEd
                       aria-label={tr('Supprimer')}
                       onClick={() => {
                         const nextBlocks = doc.blocks.filter(b => b.id !== block.id)
-                        updateBlocks(() => nextBlocks, true)
-                        removeOrphanAttachment(block.previewFilename, nextBlocks)
+                        updateBlocks(() => nextBlocks, true, withoutOrphanAttachment(block.previewFilename, nextBlocks))
                       }}
                     >
                       <Trash2 size={15} />

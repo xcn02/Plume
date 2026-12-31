@@ -992,16 +992,40 @@ object LinkDetectorHelper {
 }
 
 object InNoteSearchHelper {
+    private val combiningMarksRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+    fun normalize(input: String): String {
+        if (input.isEmpty()) return ""
+        return java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
+            .replace(combiningMarksRegex, "")
+            .lowercase()
+    }
+
     fun findMatches(text: String, query: String): List<IntRange> {
-        val needle = query.trim()
+        val needle = normalize(query.trim())
         if (needle.isEmpty() || text.isEmpty()) return emptyList()
+        val normChars = StringBuilder(text.length)
+        val normToOrigStart = mutableListOf<Int>()
+        val normToOrigEnd = mutableListOf<Int>()
+        for (i in text.indices) {
+            val ch = text[i]
+            val stripped = java.text.Normalizer.normalize(ch.toString(), java.text.Normalizer.Form.NFD)
+                .replace(combiningMarksRegex, "")
+                .lowercase()
+            for (c in stripped) {
+                normChars.append(c)
+                normToOrigStart.add(i)
+                normToOrigEnd.add(i)
+            }
+        }
+        val haystack = normChars.toString()
         val matches = mutableListOf<IntRange>()
         var startIdx = 0
-        while (startIdx <= text.length - needle.length) {
-            val found = text.indexOf(needle, startIndex = startIdx, ignoreCase = true)
+        while (startIdx <= haystack.length - needle.length) {
+            val found = haystack.indexOf(needle, startIndex = startIdx)
             if (found < 0) break
-            val endInclusive = found + needle.length - 1
-            matches.add(found..endInclusive)
+            val endNorm = found + needle.length - 1
+            matches.add(normToOrigStart[found]..normToOrigEnd[endNorm])
             startIdx = found + needle.length
         }
         return matches

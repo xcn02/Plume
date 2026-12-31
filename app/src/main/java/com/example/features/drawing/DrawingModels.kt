@@ -135,3 +135,182 @@ object DrawingBitmapRenderer {
         }
     }
 }
+
+data class DrawingNormRect(
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float
+) {
+    val left: Float get() = minOf(minX, maxX)
+    val right: Float get() = maxOf(minX, maxX)
+    val top: Float get() = minOf(minY, maxY)
+    val bottom: Float get() = maxOf(minY, maxY)
+
+    fun contains(p: DrawingPoint): Boolean = p.x in left..right && p.y in top..bottom
+}
+
+data class ClipStrokesResult(
+    val strokes: List<DrawingStroke>,
+    val selectedIds: Set<String>
+)
+
+private fun liangBarskyInterval(
+    ax: Float,
+    ay: Float,
+    bx: Float,
+    by: Float,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float
+): Pair<Float, Float>? {
+    val dx = bx - ax
+    val dy = by - ay
+    var t0 = 0f
+    var t1 = 1f
+    val p = floatArrayOf(-dx, dx, -dy, dy)
+    val q = floatArrayOf(ax - left, right - ax, ay - top, bottom - ay)
+    for (i in 0 until 4) {
+        val pi = p[i]
+        val qi = q[i]
+        if (kotlin.math.abs(pi) <= 1e-9f) {
+            if (qi < 0f) return null
+        } else {
+            val r = qi / pi
+            if (pi < 0f) {
+                if (r > t1) return null
+                if (r > t0) t0 = r
+            } else {
+                if (r < t0) return null
+                if (r < t1) t1 = r
+            }
+        }
+    }
+    return if (t0 <= t1) t0 to t1 else null
+}
+
+private fun lerpPoint(a: DrawingPoint, b: DrawingPoint, t: Float): DrawingPoint =
+    DrawingPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+
+private fun appendPoint(list: MutableList<DrawingPoint>, p: DrawingPoint) {
+    val prev = list.lastOrNull()
+    if (prev == null || kotlin.math.abs(prev.x - p.x) > 1e-5f || kotlin.math.abs(prev.y - p.y) > 1e-5f) {
+        list.add(p)
+    }
+}
+
+fun clipStrokesByRect(
+    strokes: List<DrawingStroke>,
+    rect: DrawingNormRect
+): ClipStrokesResult {
+    val left = rect.left
+    val right = rect.right
+    val top = rect.top
+    val bottom = rect.bottom
+    val outStrokes = mutableListOf<DrawingStroke>()
+    val selectedIds = mutableSetOf<String>()
+    val eps = 1e-5f
+
+    for (stroke in strokes) {
+        if (stroke.tool == DrawingTool.ERASER || stroke.points.isEmpty()) {
+            outStrokes.add(stroke)
+            continue
+        }
+        if (stroke.points.size == 1) {
+            outStrokes.add(stroke)
+            if (stroke.points.first().let { it.x in left..right && it.y in top..bottom }) {
+                selectedIds.add(stroke.id)
+            }
+            continue
+        }
+
+        // Fast reject if all points strictly outside on one side
+        val allLeft = stroke.points.all { it.x < left }
+        val allRight = stroke.points.all { it.x > right }
+        val allTop = stroke.points.all { it.y < top }
+        val allBottom = stroke.points.all { it.y > bottom }
+        if (allLeft || allRight || allTop || allBottom) {
+            outStrokes.add(stroke)
+            continue
+        }
+
+        // Fast accept if all points strictly inside
+        if (stroke.points.all { it.x in left..right && it.y in top..bottom }) {
+            outStrokes.add(stroke)
+            selectedIds.add(stroke.id)
+            continue
+        }
+
+        // Split polyline into contiguous inside / outside sub-strokes using Liang-Barsky
+        val fragments = mutableListOf<Pair<Boolean, MutableList<DrawingPoint>>>()
+        fun pushSeg(inside: Boolean, p1: DrawingPoint, p2: DrawingPoint) {
+            val last = fragments.lastOrNull()
+            if (last != null && last.first == inside) {
+                val lp = last.second.lastOrNull()
+                if (lp != null && kotlin.math.abs(lp.x - p1.x) <= 1e-4f && kotlin.math.abs(lp.y - p1.y) <= 1e-4f) {
+                    appendPoint(last.second, p2)
+                    return
+                }
+            }
+            val pts = mutableListOf<DrawingPoint>()
+            appendPoint(pts, p1)
+            appendPoint(pts, p2)
+            fragments.add(inside to pts)
+        }
+
+        var anyInside = false
+        for (i in 1 until stroke.points.size) {
+            val a = stroke.points[i - 1]
+            val b = stroke.points[i]
+            val interval = liangBarskyInterval(a.x, a.y, b.x, b.y, left, top, right, bottom)
+            if (interval == null) {
+                pushSeg(false, a, b)
+            } else {
+                val (t0, t1) = interval
+                if (t0 > eps) {
+                    pushSeg(false, a, lerpPoint(a, b, t0))
+                }
+                if (t1 - t0 > eps || (t0 <= eps && t1 >= 1f - eps)) {
+                    pushSeg(true, lerpPoint(a, b, t0), lerpPoint(a, b, t1))
+                    anyInside = true
+                }
+                if (t1 < 1f - eps) {
+                    pushSeg(false, lerpPoint(a, b, t1), b)
+                }
+            }
+        }
+
+        if (!anyInside) {
+            outStrokes.add(stroke)
+            continue
+        }
+
+        var fragmentIdx = 0
+        for ((inside, pts) in fragments) {
+            if (pts.size < 2 && !(pts.size == 1 && inside)) continue
+            val newId = if (fragmentIdx == 0) stroke.id else UUID.randomUUID().toString()
+            fragmentIdx++
+            outStrokes.add(stroke.copy(id = newId, points = pts))
+            if (inside) {
+                selectedIds.add(newId)
+            }
+        }
+    }
+
+    return ClipStrokesResult(strokes = outStrokes, selectedIds = selectedIds)
+}
+
+fun cloneStrokesWithOffset(
+    strokes: List<DrawingStroke>,
+    dx: Float = 0.03f,
+    dy: Float = 0.03f
+): List<DrawingStroke> = strokes.map { s ->
+    s.copy(
+        id = UUID.randomUUID().toString(),
+        points = s.points.map { p ->
+            DrawingPoint((p.x + dx).coerceIn(0f, 1f), (p.y + dy).coerceIn(0f, 1f))
+        }
+    )
+}
+

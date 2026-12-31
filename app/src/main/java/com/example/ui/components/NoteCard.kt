@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.GraphicEq
@@ -35,6 +36,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,23 +95,8 @@ fun NoteCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Format badge (TXT / MD)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(accentColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (note.type == NoteType.MARKDOWN) "MD" else "TXT",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor
-                    )
-                }
-
-                if (checklistStats.total > 0) {
-                    Spacer(modifier = Modifier.width(6.dp))
+                val checklistStatsFirst = checklistStats.total > 0
+                if (checklistStatsFirst) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -337,6 +324,27 @@ fun NoteCard(
 
             if (checklistStats.total > 0) {
                 Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LinearProgressIndicator(
+                        progress = { checklistStats.checked.toFloat() / checklistStats.total.coerceAtLeast(1).toFloat() },
+                        color = accentColor,
+                        trackColor = accentColor.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                    Text(
+                        text = "${checklistStats.checked}/${checklistStats.total}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     checklistStats.previewItems.forEach { item ->
                         Row(
@@ -378,7 +386,7 @@ fun NoteCard(
             }
 
             val imageThumbnails = remember(note.attachments) {
-                note.attachments.filter { it.mediaType == MediaKind.IMAGE }.take(3)
+                note.attachments.filter { it.mediaType == MediaKind.IMAGE || it.mediaType == MediaKind.DRAWING }.take(3)
             }
             if (imageThumbnails.isNotEmpty() && (!note.isVaulted || vaultKey != null)) {
                 val imageManager = rememberImageAttachmentManager()
@@ -403,8 +411,42 @@ fun NoteCard(
                 }
             }
 
+            note.reminderAt?.let { remTs ->
+                val isPast = remTs < System.currentTimeMillis()
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isPast) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("note_card_reminder_${note.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = if (isFrench) "Rappel" else "Reminder",
+                        tint = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = com.example.features.tasks.TasksManager.formatLocalDateTimeShort(
+                            remTs,
+                            isFrench = isFrench
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isPast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             if (note.tags.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -427,11 +469,29 @@ fun NoteCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = formatRelativeTimestamp(note.updatedAt),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = formatRelativeTimestamp(note.updatedAt),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (note.type == NoteType.MARKDOWN) {
+                    Text(
+                        text = "· MD",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
     }
 }

@@ -1,8 +1,8 @@
 import { useLinkedNoteGrids } from './LinkedNoteGrids'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Check, CheckCircle2, EllipsisVertical,
-  FileText, FolderOpen, Grid2X2, List, ListChecks, ListFilter, Lock, NotebookPen, PanelLeft, Pin,
+  Archive, ArchiveRestore, ArrowLeft, ArrowUpDown, Bell, Check, CheckCircle2, EllipsisVertical,
+  FileText, FolderOpen, Grid2X2, List, ListChecks, ListFilter, Lock, Mic, NotebookPen, PanelLeft, PenTool, Pin,
   Plus, RefreshCw, Search, Settings, Trash2, X,
 } from 'lucide-react'
 import { EditorView } from './EditorView'
@@ -11,15 +11,17 @@ import { TemplatesModal } from './TemplatesModal'
 import { TasksView } from './TasksView'
 import { VaultModal } from './VaultModal'
 import { importBackup } from './backup'
-import { documentToPlainText, markdownToDocument } from './blockDocument'
+import { documentHasMeaningfulContent, documentToPlainText, markdownToDocument, normalizeDocument, runsPlainText } from './blockDocument'
 import { assetFolder } from './images'
 import { language, local, tr, type Language } from './locale'
 import {
-  addTaskToDocument, deleteTaskFromDocument, extractTargetNotes, extractTasks,
-  renameTaskInDocument, toggleTaskInDocument,
+  addTaskToDocument, deleteTaskFromDocument, extractNoteReminders, extractTargetNotes, extractTasks,
+  formatLocalDateTimeShort, moveTaskBetweenDocuments, renameTaskInDocument, toggleTaskWithRecurrence,
+  updateTaskMetaInDocument,
 } from './tasks'
 import {
-  cleanMarkdownExcerpt, clearDirectory, colors, getDirectory, loadNotes, newNote, noteMarkdown, readFiles, rememberDirectory,
+  cleanMarkdownExcerpt, clearDirectory, colors, downloadNote, getDirectory, loadNotes, newNote,
+  normalizeSearchText, noteMarkdown, readFiles, rememberDirectory,
   removeNotes, saveNote, saveNotes, type Note, type NoteColor, type NoteType,
 } from './notes'
 import {
@@ -59,6 +61,8 @@ export function App() {
   const [ready, setReady] = useState(false)
   const [opened, setOpened] = useState<string | null>(null)
   const [openedChecklist, setOpenedChecklist] = useState(false)
+  const [openedDrawing, setOpenedDrawing] = useState(false)
+  const [openedVoice, setOpenedVoice] = useState(false)
   const [pendingSectionSlug, setPendingSectionSlug] = useState<string | undefined>(undefined)
   const [page, setPage] = useState<Page>('notes')
   const [query, setQuery] = useState('')
@@ -66,6 +70,9 @@ export function App() {
   const [tag, setTag] = useState('')
   const [includeArchives, setIncludeArchives] = useState(false)
   const [lastDeletedId, setLastDeletedId] = useState<string | null>(null)
+  const [lastDeletedTask, setLastDeletedTask] = useState<{ noteId: string; prevDoc: NonNullable<Note['document']>; label: string } | null>(null)
+  const [failedNoteId, setFailedNoteId] = useState<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   const [layout, setLayout] = useState(() => preference<Layout>('plume-layout', ['grid', 'list', 'compact', 'tabs'], 'grid'))
   const [theme, setTheme] = useState(() => preference<Theme>('plume-theme', ['paper', 'dark', 'system'], 'paper'))
@@ -235,15 +242,96 @@ export function App() {
 
   useEffect(() => {
     if (!message) return
-    const timeout = window.setTimeout(() => { setMessage(''); setLastDeletedId(null) }, lastDeletedId ? 6500 : 4500)
+    const hasUndo = Boolean(lastDeletedId || lastDeletedTask)
+    const timeout = window.setTimeout(() => {
+      setMessage('')
+      setLastDeletedId(null)
+      setLastDeletedTask(null)
+    }, hasUndo ? 8000 : 4500)
     return () => window.clearTimeout(timeout)
-  }, [message, lastDeletedId])
+  }, [message, lastDeletedId, lastDeletedTask])
 
   useEffect(() => {
-    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenu(null) }
-    window.addEventListener('keydown', dismiss)
-    return () => window.removeEventListener('keydown', dismiss)
+    const onGlobalKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (menu) setMenu(null)
+        else if (sortDialogOpen) setSortDialogOpen(false)
+        else if (comparison) setComparison(null)
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'k' && !opened) {
+        event.preventDefault()
+        if (page !== 'notes') setPage('notes')
+        window.setTimeout(() => searchInputRef.current?.focus(), 0)
+      }
+    }
+    window.addEventListener('keydown', onGlobalKey)
+    return () => window.removeEventListener('keydown', onGlobalKey)
+  }, [menu, sortDialogOpen, comparison, opened, page])
+
+  // Browser Back button navigation inside Plume
+  const prevNavRef = useRef<string>('')
+  useEffect(() => {
+    const key = opened ? `note:${opened}` : `page:${page}`
+    if (!prevNavRef.current) {
+      prevNavRef.current = key
+      window.history.replaceState({ plumeKey: key, page, opened }, '')
+      return
+    }
+    if (prevNavRef.current !== key) {
+      prevNavRef.current = key
+      window.history.pushState({ plumeKey: key, page, opened }, '')
+    }
+  }, [page, opened])
+
+  useEffect(() => {
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { page?: Page; opened?: string | null } | null
+      if (!state) return
+      prevNavRef.current = state.opened ? `note:${state.opened}` : `page:${state.page ?? 'notes'}`
+      if (state.opened) {
+        setOpened(state.opened)
+      } else {
+        setOpened(null)
+        setOpenedChecklist(false)
+        setOpenedDrawing(false)
+        setOpenedVoice(false)
+        setPage(state.page ?? 'notes')
+      }
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
   }, [])
+
+  // Local reminder notification poller (Web Notification API when permitted)
+  useEffect(() => {
+    if (!ready) return
+    const checkReminders = () => {
+      const now = Date.now()
+      for (const note of notesRef.current) {
+        if (note.deleted || note.archived || note.vaulted) continue
+        if (typeof note.reminderAt === 'number' && note.reminderAt <= now && note.reminderNotifiedAt !== note.reminderAt) {
+          patch(note.id, { reminderNotifiedAt: note.reminderAt })
+          const title = note.title.trim() || tr('Sans titre')
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            const notif = new Notification(`Plume — ${title}`, {
+              body: tr('Rappel de note'),
+              tag: `plume-note-${note.id}`,
+            })
+            notif.onclick = () => {
+              window.focus()
+              setOpenedChecklist(false)
+              setOpened(note.id)
+            }
+          } else {
+            setMessage(`🔔 ${title} — ${formatLocalDateTimeShort(note.reminderAt, now)}`)
+          }
+        }
+      }
+    }
+    const timer = window.setInterval(checkReminders, 30_000)
+    return () => window.clearInterval(timer)
+  }, [ready])
 
   async function synchronize(storage: StorageProvider, resolution?: ConflictChoice, quiet = false) {
     if (syncLock.current || importing || !ready) {
@@ -309,7 +397,18 @@ export function App() {
     const next = [...notesRef.current.filter(item => item.id !== note.id), note]
     notesRef.current = next
     setNotes(next)
-    void saveNote(note).catch(() => setStorageError(tr('L’enregistrement local a échoué. Exporte la note pour conserver ton texte.')))
+    void saveNote(note)
+      .then(() => {
+        if (failedNoteId === note.id) {
+          setFailedNoteId(null)
+          setStorageError('')
+        }
+      })
+      .catch(err => {
+        const detail = err instanceof Error ? err.message : String(err)
+        setFailedNoteId(note.id)
+        setStorageError(`${tr('L’enregistrement local a échoué. Un brouillon de secours a été conservé.')} (${detail})`)
+      })
     if (providerRef.current?.key.startsWith('folder:') && note.connection?.storage === providerRef.current.key) {
       scheduleFolderSync(1100)
     }
@@ -360,7 +459,12 @@ export function App() {
       .catch(error => setMessage(error instanceof Error ? tr(error.message) : tr('Comparaison impossible.')))
   }
 
-  function create(type: NoteType = 'MARKDOWN', template?: NoteTemplate, asChecklist = false) {
+  function create(
+    type: NoteType = 'MARKDOWN',
+    template?: NoteTemplate,
+    asChecklist = false,
+    initialMedia?: 'drawing' | 'voice',
+  ) {
     if (!ready || syncing || importing) return
     const resolvedType = template?.type ?? type
     const note = newNote(resolvedType)
@@ -393,6 +497,8 @@ export function App() {
     apply(note)
     setMenu(null)
     setOpenedChecklist(asChecklist)
+    setOpenedDrawing(initialMedia === 'drawing')
+    setOpenedVoice(initialMedia === 'voice')
     setOpened(note.id)
   }
 
@@ -535,7 +641,23 @@ export function App() {
     const closingNote = notesRef.current.find(n => n.id === opened)
     setOpened(null)
     setOpenedChecklist(false)
+    setOpenedDrawing(false)
+    setOpenedVoice(false)
     setPendingSectionSlug(undefined)
+    if (closingNote && !closingNote.vaulted && !closingNote.archived && !closingNote.connection?.filename) {
+      const hasTitle = Boolean(closingNote.title.trim())
+      const hasImages = Boolean(closingNote.images?.length)
+      const hasContent = closingNote.document
+        ? documentHasMeaningfulContent(closingNote.document)
+        : Boolean(closingNote.content.trim())
+      if (!hasTitle && !hasImages && !hasContent) {
+        void removeNotes([closingNote.id]).catch(() => undefined)
+        const next = notesRef.current.filter(n => n.id !== closingNote.id)
+        notesRef.current = next
+        setNotes(next)
+        return
+      }
+    }
     flushFolderSyncNow()
     if (closingNote?.vaulted && vaultAutoLock === 'IMMEDIATE') {
       setVaultPassword(null)
@@ -546,20 +668,25 @@ export function App() {
   const workspace = notes.filter(note => (note.connection?.storage ?? '') === storageKey)
   const live = workspace.filter(note => !note.deleted && !note.vaulted && !note.archived)
   const tasksList = tasksEnabled ? extractTasks(workspace) : []
+  const noteRemindersList = tasksEnabled ? extractNoteReminders(workspace) : []
   const taskTargetNotes = tasksEnabled ? extractTargetNotes(workspace) : []
   const archivedNotes = workspace.filter(note => !note.deleted && !note.vaulted && note.archived).sort((a, b) => b.updatedAt - a.updatedAt)
   const vaultedNotes = notes.filter(note => !note.deleted && note.vaulted)
   const issues = live.filter(note => note.connection?.issue)
   const trashed = workspace.filter(note => note.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
   const localUnlinkedCount = notes.filter(n => !n.deleted && !n.vaulted && !n.connection).length
-  const tags = [...new Set(live.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b))
-  const words = query.trim().toLowerCase()
+  const tagCounts = new Map<string, number>()
+  for (const n of live) {
+    for (const t of n.tags) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1)
+  }
+  const tags = [...tagCounts.keys()].sort((a, b) => a.localeCompare(b))
+  const words = normalizeSearchText(query.trim())
   const searchablePool = words && includeArchives ? [...live, ...archivedNotes] : live
   const shown = searchablePool
     .filter(note =>
       (!colorFilter || note.color === colorFilter) &&
       (!tag || note.tags.includes(tag)) &&
-      (!words || [note.title, noteMarkdown(note), ...note.tags].join(' ').toLowerCase().includes(words)),
+      (!words || normalizeSearchText([note.title, noteMarkdown(note), ...note.tags].join(' ')).includes(words)),
     )
     .sort((a, b) => (pinnedFirst ? Number(b.pinned) - Number(a.pinned) : 0) || noteSort[sort](a, b))
 
@@ -694,6 +821,8 @@ export function App() {
           voiceEnabled={voiceEnabled}
           tasksEnabled={tasksEnabled}
           startInChecklist={openedChecklist}
+          startInDrawing={openedDrawing}
+          startInVoice={openedVoice}
           initialSectionSlug={pendingSectionSlug}
           onBack={closeEditor}
           onError={setMessage}
@@ -798,6 +927,9 @@ export function App() {
                     <button onClick={() => { setMenu(null); importInput.current?.click() }}><FileText size={16} />{tr('Importer des fichiers')}</button>
                     <button onClick={() => { setMenu(null); folderInput.current?.click() }}><FolderOpen size={16} />{tr('Importer un dossier Plume')}</button>
                     <button onClick={() => { setMenu(null); setVaultOpen(true) }}><Lock size={16} />{tr('Coffre-fort privé')}</button>
+                    <hr className="menu-divider" />
+                    <button onClick={() => { setMenu(null); setPage('archives') }}><Archive size={16} />{tr('Archives')} ({archivedNotes.length})</button>
+                    <button onClick={() => { setMenu(null); setPage('trash') }}><Trash2 size={16} />{tr('Corbeille')} ({trashed.length})</button>
                   </div>
                 )}
               </div>
@@ -862,9 +994,10 @@ export function App() {
               <div className="search">
                 <Search size={20} />
                 <input
+                  ref={searchInputRef}
                   type="search"
                   aria-label={tr('Rechercher des notes')}
-                  placeholder={tr('Rechercher des notes…')}
+                  placeholder={tr('Rechercher des notes… (Ctrl+K)')}
                   value={query}
                   onChange={event => {
                     const value = event.target.value
@@ -900,7 +1033,7 @@ export function App() {
                 <div className="chips" aria-label="Tags">
                   {tags.map(value => (
                     <button key={value} className={`chip ${tag === value ? 'selected' : ''}`} aria-pressed={tag === value} onClick={() => setTag(value === tag ? '' : value)}>
-                      #{value}
+                      #{value} <span className="tag-count">{tagCounts.get(value) ?? 0}</span>
                     </button>
                   ))}
                 </div>
@@ -1021,8 +1154,8 @@ export function App() {
               {menu === 'new' && (
                 <div className="fab-options">
                   <button className="soft-button secondary" onClick={() => { setMenu(null); setTemplatesOpen(true) }}><FileText size={18} />{tr('À partir d’un modèle')}</button>
-                  {tasksEnabled && <button className="soft-button secondary" onClick={() => create('MARKDOWN', undefined, true)}><ListChecks size={18} />Checklist</button>}
-                  <button className="soft-button" onClick={() => create('MARKDOWN')}><NotebookPen size={18} />{tr('Créer une note')}</button>
+                  {tasksEnabled && <button className="soft-button secondary" onClick={() => create('SIMPLE', undefined, true)}><ListChecks size={18} />Checklist</button>}
+                  <button className="soft-button" onClick={() => create('SIMPLE')}><NotebookPen size={18} />{tr('Créer une note')}</button>
                 </div>
               )}
               <button
@@ -1142,17 +1275,18 @@ export function App() {
         {page === 'tasks' && tasksEnabled && (
           <TasksView
             tasks={tasksList}
+            noteReminders={noteRemindersList}
             targetNotes={taskTargetNotes}
-            onAddTask={(text, targetNoteId) => {
+            onAddTask={(text, targetNoteId, meta) => {
               if (!text.trim()) return
               const target = targetNoteId ? notesRef.current.find(n => n.id === targetNoteId && !n.deleted) : undefined
               if (target) {
                 const currentDoc = target.document ?? markdownToDocument(target.content, null, target.images ?? [])
-                const nextDoc = addTaskToDocument(currentDoc, text)
+                const nextDoc = addTaskToDocument(currentDoc, text, meta)
                 patch(target.id, { document: nextDoc, schemaVersion: nextDoc.schemaVersion, content: documentToPlainText(nextDoc) })
               } else {
                 const fresh = newNote('MARKDOWN')
-                const nextDoc = addTaskToDocument(fresh.document!, text)
+                const nextDoc = addTaskToDocument(fresh.document!, text, meta)
                 fresh.title = tr('Tâches')
                 fresh.document = nextDoc
                 fresh.schemaVersion = nextDoc.schemaVersion
@@ -1166,8 +1300,11 @@ export function App() {
               const target = notesRef.current.find(n => n.id === task.noteId && !n.deleted)
               if (!target) return
               const currentDoc = target.document ?? markdownToDocument(target.content, null, target.images ?? [])
-              const nextDoc = toggleTaskInDocument(currentDoc, task.blockId, task.itemId)
+              const { doc: nextDoc, nextDueAt } = toggleTaskWithRecurrence(currentDoc, task.blockId, task.itemId)
               patch(target.id, { document: nextDoc, schemaVersion: nextDoc.schemaVersion, content: documentToPlainText(nextDoc) })
+              if (nextDueAt) {
+                setMessage(`${tr('Prochaine occurrence programmée :')} ${formatLocalDateTimeShort(nextDueAt)}`)
+              }
               flushFolderSyncNow()
             }}
             onRenameTask={(task, nextText) => {
@@ -1178,17 +1315,49 @@ export function App() {
               patch(target.id, { document: nextDoc, schemaVersion: nextDoc.schemaVersion, content: documentToPlainText(nextDoc) })
               flushFolderSyncNow()
             }}
+            onUpdateTaskMeta={(task, meta) => {
+              const target = notesRef.current.find(n => n.id === task.noteId && !n.deleted)
+              if (!target) return
+              const currentDoc = target.document ?? markdownToDocument(target.content, null, target.images ?? [])
+              const nextDoc = updateTaskMetaInDocument(currentDoc, task.blockId, task.itemId, meta)
+              patch(target.id, { document: nextDoc, schemaVersion: nextDoc.schemaVersion, content: documentToPlainText(nextDoc) })
+              flushFolderSyncNow()
+            }}
+            onMoveTask={(task, targetNoteId) => {
+              const source = notesRef.current.find(n => n.id === task.noteId && !n.deleted)
+              const target = notesRef.current.find(n => n.id === targetNoteId && !n.deleted)
+              if (!source || !target || source.id === target.id) return
+              const sourceDoc = source.document ?? markdownToDocument(source.content, null, source.images ?? [])
+              const targetDoc = target.document ?? markdownToDocument(target.content, null, target.images ?? [])
+              const moved = moveTaskBetweenDocuments(sourceDoc, task.blockId, task.itemId, targetDoc)
+              if (!moved) return
+              patch(source.id, { document: moved.sourceDoc, schemaVersion: moved.sourceDoc.schemaVersion, content: documentToPlainText(moved.sourceDoc) })
+              patch(target.id, { document: moved.targetDoc, schemaVersion: moved.targetDoc.schemaVersion, content: documentToPlainText(moved.targetDoc) })
+              setMessage(tr('Tâche déplacée.'))
+              flushFolderSyncNow()
+            }}
             onDeleteTask={task => {
               const target = notesRef.current.find(n => n.id === task.noteId && !n.deleted)
               if (!target) return
               const currentDoc = target.document ?? markdownToDocument(target.content, null, target.images ?? [])
+              const prevDoc = normalizeDocument(currentDoc)
               const nextDoc = deleteTaskFromDocument(currentDoc, task.blockId, task.itemId)
               patch(target.id, { document: nextDoc, schemaVersion: nextDoc.schemaVersion, content: documentToPlainText(nextDoc) })
+              setLastDeletedId(null)
+              setLastDeletedTask({ noteId: target.id, prevDoc, label: task.text })
+              setMessage(tr('Tâche supprimée.'))
+              flushFolderSyncNow()
+            }}
+            onClearNoteReminder={noteId => {
+              patch(noteId, { reminderAt: null, reminderNotifiedAt: null })
+              setMessage(tr('Rappel retiré.'))
               flushFolderSyncNow()
             }}
             onOpenNote={noteId => {
               setPendingSectionSlug(undefined)
               setOpenedChecklist(false)
+              setOpenedDrawing(false)
+              setOpenedVoice(false)
               setOpened(noteId)
             }}
           />
@@ -1268,9 +1437,45 @@ export function App() {
       </div>
     )}
 
-    {storageError && <p className="snackbar error" role="alert">{storageError}</p>}
+    {storageError && (
+      <div className="snackbar error snackbar-lifted" role="alert">
+        <span>{storageError}</span>
+        {failedNoteId && (
+          <button
+            type="button"
+            className="snackbar-action"
+            onClick={() => {
+              const target = notesRef.current.find(n => n.id === failedNoteId)
+              if (target) apply(target)
+            }}
+          >
+            {tr('Réessayer')}
+          </button>
+        )}
+        {failedNoteId && (
+          <button
+            type="button"
+            className="snackbar-action"
+            onClick={() => {
+              const target = notesRef.current.find(n => n.id === failedNoteId)
+              if (target) downloadNote(target)
+            }}
+          >
+            {tr('Exporter')}
+          </button>
+        )}
+        <button
+          type="button"
+          className="snackbar-action"
+          onClick={() => setStorageError('')}
+          aria-label={tr('Fermer')}
+        >
+          <X size={15} />
+        </button>
+      </div>
+    )}
     {message && !storageError && (
-      <div className="snackbar" role="status">
+      <div className={`snackbar${tasksEnabled && !opened && (page === 'notes' || page === 'tasks') ? ' snackbar-lifted' : ''}`} role="status">
         <span>{message}</span>
         {lastDeletedId && (
           <button
@@ -1281,6 +1486,24 @@ export function App() {
               flushFolderSyncNow()
               setLastDeletedId(null)
               setMessage(tr('Note restaurée.'))
+            }}
+          >
+            {tr('Annuler')}
+          </button>
+        )}
+        {lastDeletedTask && (
+          <button
+            type="button"
+            className="snackbar-action"
+            onClick={() => {
+              patch(lastDeletedTask.noteId, {
+                document: lastDeletedTask.prevDoc,
+                schemaVersion: lastDeletedTask.prevDoc.schemaVersion,
+                content: documentToPlainText(lastDeletedTask.prevDoc),
+              })
+              flushFolderSyncNow()
+              setLastDeletedTask(null)
+              setMessage(tr('Tâche restaurée.'))
             }}
           >
             {tr('Annuler')}
@@ -1313,8 +1536,41 @@ function NoteCard({
   onTrash?: () => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null)
+  const firstVisual = note.images?.find(img => img.blob && (img.mimeType?.startsWith('image/') || img.mediaType === 'drawing'))
+
+  useEffect(() => {
+    if (!firstVisual?.blob) {
+      setThumbUrl(null)
+      return
+    }
+    const url = URL.createObjectURL(firstVisual.blob)
+    setThumbUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [firstVisual?.blob, firstVisual?.filename])
+
   const words = showWordCount ? noteStats(note).words : 0
   const customColorName = colorLabels[note.color]?.trim()
+  const checklistStats = (() => {
+    const doc = note.document
+    if (!doc) return null
+    let total = 0
+    let done = 0
+    const previewItems: { text: string; checked: boolean }[] = []
+    for (const b of doc.blocks) {
+      if (b.type === 'list' && b.style === 'checklist') {
+        for (const it of b.items) {
+          const txt = runsPlainText(it.runs).trim()
+          if (!txt) continue
+          total += 1
+          if (it.checked) done += 1
+          if (previewItems.length < 3) previewItems.push({ text: txt, checked: Boolean(it.checked) })
+        }
+      }
+    }
+    return total > 0 ? { total, done, previewItems } : null
+  })()
+
   return (
     <article className={`note-card ${note.archived ? 'is-archived' : ''}`} style={{ ...noteStyle(note), '--preview-lines': previewLines } as CSSProperties}>
       <div className="card-top">
@@ -1354,8 +1610,33 @@ function NoteCard({
         </div>
       </div>
       <button className="note-open" onClick={onOpen} aria-label={`${local('Ouvrir', 'Open', 'Abrir')} ${note.title || tr('Sans titre')}`}>
+        {!compact && thumbUrl && (
+          <img className="note-card-thumb" src={thumbUrl} alt="" loading="lazy" />
+        )}
         <h2>{note.title || tr('Sans titre')}</h2>
-        {!compact && (note.content || note.document) && <p className="excerpt">{cleanMarkdownExcerpt(noteMarkdown(note))}</p>}
+        {!compact && checklistStats ? (
+          <div className="card-checklist-preview">
+            {checklistStats.previewItems.map((it, i) => (
+              <div key={i} className={`card-checklist-line${it.checked ? ' checked' : ''}`}>
+                <span>{it.checked ? '☑' : '☐'}</span>
+                <span>{it.text}</span>
+              </div>
+            ))}
+            <div className="card-checklist-progress">
+              <div className="card-checklist-bar" style={{ width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%` }} />
+            </div>
+            <span className="card-checklist-count">{checklistStats.done}/{checklistStats.total}</span>
+          </div>
+        ) : (
+          !compact && (note.content || note.document) && <p className="excerpt">{cleanMarkdownExcerpt(noteMarkdown(note))}</p>
+        )}
+        {typeof note.reminderAt === 'number' && !note.archived && (
+          <div className="card-reminder-row">
+            <span className={`color-label-pill reminder-pill${note.reminderAt < Date.now() ? ' overdue' : ''}`}>
+              <Bell size={11} /> {formatLocalDateTimeShort(note.reminderAt)}
+            </span>
+          </div>
+        )}
         {!compact && note.tags.length > 0 && (
           <div className="card-tags">{note.tags.slice(0, 3).map(value => <span key={value}>#{value}</span>)}</div>
         )}
